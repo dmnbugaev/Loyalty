@@ -1,0 +1,35 @@
+{
+  "mcp": {
+    "servers": {
+      "postgres": {
+        "command": "docker",
+        "args": [
+          "run",
+          "-i",
+          "--rm",
+          "crystaldba/postgres-mcp",
+          "postgresql://postgres:postgres@host.docker.internal:5432/loyalty"
+        ]
+      }
+    }
+  },
+  "hooks": {
+    "enabled": true,
+    "events": {
+      "PostToolUse": [
+        {
+          "matcher": "Edit|Write",
+          "hooks": [
+            {
+              "type": "process",
+              "command": "node",
+              "args": ["${ZCODE_PROJECT_DIR}/.zcode/hooks/format.mjs"],
+              "timeoutMs": 20000,
+              "statusMessage": "Форматирование изменённого файла (prettier)"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
