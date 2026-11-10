@@ -2,6 +2,7 @@ import { ConflictException, Inject, Injectable, NotFoundException } from "@nestj
 import { hash } from "@node-rs/argon2";
 import { eq } from "drizzle-orm";
 import { DB, type Db } from "../database/database.module.js";
+import { isUniqueViolation } from "../common/pg-errors.js";
 import { employees, employeeLoginHistory, employeeStoreAccess, tenants } from "../database/schema.js";
 import type { CreateEmployeeDto } from "./dto/create-employee.dto.js";
 
@@ -120,7 +121,7 @@ export class EmployeesService {
         .returning();
       return row;
     } catch (error) {
-      if (error instanceof Error && "code" in error && (error as { code?: string }).code === "23505") {
+      if (isUniqueViolation(error)) {
         throw new ConflictException("Login already exists");
       }
       throw error;

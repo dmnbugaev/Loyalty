@@ -1,6 +1,7 @@
 import { ConflictException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { and, eq } from "drizzle-orm";
 import { DB, type Db } from "../database/database.module.js";
+import { isUniqueViolation } from "../common/pg-errors.js";
 import { stores } from "../database/schema.js";
 import type { CreateStoreDto, UpdateStoreDto } from "./dto/store.dto.js";
 
@@ -24,7 +25,7 @@ export class StoresService {
         .returning();
       return row;
     } catch (error) {
-      if (error instanceof Error && "code" in error && (error as { code?: string }).code === "23505") {
+      if (isUniqueViolation(error)) {
         throw new ConflictException("External id already used in this network");
       }
       throw error;

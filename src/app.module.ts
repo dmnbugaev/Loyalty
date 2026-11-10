@@ -9,6 +9,7 @@ import { validateEnv } from "./config/env.validation.js";
 import { DatabaseModule } from "./database/database.module.js";
 import { EmployeesModule } from "./employees/employees.module.js";
 import { HealthModule } from "./health/health.module.js";
+import { MembersModule } from "./members/members.module.js";
 import { StoresModule } from "./stores/stores.module.js";
 import { TenantsModule } from "./tenants/tenants.module.js";
 
@@ -23,6 +24,7 @@ import { TenantsModule } from "./tenants/tenants.module.js";
     AuditModule,
     TenantsModule,
     StoresModule,
+    MembersModule,
     EmployeesModule,
     AuthModule,
     HealthModule,

@@ -1,6 +1,7 @@
 import { ConflictException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { eq } from "drizzle-orm";
 import { DB, type Db } from "../database/database.module.js";
+import { isUniqueViolation } from "../common/pg-errors.js";
 import { tenants } from "../database/schema.js";
 import type { CreateTenantDto, UpdateTenantDto } from "./dto/tenant.dto.js";
 
@@ -27,7 +28,7 @@ export class TenantsService {
         .returning();
       return toDto(row);
     } catch (error) {
-      if (error instanceof Error && "code" in error && (error as { code?: string }).code === "23505") {
+      if (isUniqueViolation(error)) {
         throw new ConflictException("Slug already exists");
       }
       throw error;
