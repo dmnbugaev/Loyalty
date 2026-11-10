@@ -1,0 +1,173 @@
+# Модель данных Loyalty
+
+Версия: 1.0 (2026-11-10). Источник решений: ADR 0002 (PostgreSQL), 0004
+(мультиарендность), 0005 (ledger, целочисленные баллы, uuidv7). Схема
+описана для Drizzle (`src/database/schema.ts`); миграции — SQL в `drizzle/`.
+
+## Принципы
+
+- PK — `uuid` c `uuidv7()` (нативная в PostgreSQL 18; в dev на PostgreSQL 16
+  создаётся совместимая функция с тем же именем). Time-ordered, без
+  фрагментации индексов, безопасны для внешнего API.
+- Все временные поля — `timestamptz`. Перечисления — `text` + CHECK
+  (расширяемость без ALTER TYPE). Имена — snake_case.
+- Каждая бизнес-сущность несёт `tenant_id` (кроме платформенных
+  employees-суперадминов и system_settings). Внешние ключи индексируются.
+- Деньги — копейки `bigint`, баллы — `integer` (ADR 0005).
+- Резервирование баллов (hold) на этапе заявки НЕ используется: заявка
+  живёт минуты, баланс проверяется повторно в момент подтверждения в той
+  же транзакции, что и проводка.
+
+## ER-диаграмма (основные сущности)
+
+```mermaid
+erDiagram
+    tenants ||--o{ stores : "торговые точки"
+    tenants ||--o{ members : "участники"
+    tenants ||--o{ employees : "сотрудники"
+    tenants ||--o{ loyalty_rules : "правила"
+    tenants ||--o{ promotions : "акции"
+    tenants ||--o{ import_batches : "импорт"
+
+    members ||--|| accounts : "1:1 бонусный счёт"
+    members ||--o{ member_identities : "telegram/max"
+    members ||--o{ member_consents : "согласия"
+    members ||--o{ purchases : "покупки"
+
+    accounts ||--o{ ledger_entries : "проводки"
+    accounts ||--o{ redemption_requests : "заявки"
+
+    stores ||--o{ ledger_entries : "где прошла"
+    stores ||--o{ purchases : "где куплено"
+    stores ||--o{ redemption_requests : "где списание"
+    employees ||--o{ ledger_entries : "инициатор"
+    employees ||--o{ redemption_requests : "создал"
+    employees ||--o{ audit_logs : "действия"
+
+    redemption_requests ||--o{ verification_challenges : "коды"
+    member_identities ||--o{ verification_challenges : "куда доставлен"
+    verification_challenges ||--o{ verification_attempts : "попытки"
+
+    promotions ||--o{ promotion_rules : "механики"
+    promotions ||--o{ promotion_stores : "магазины"
+    promotions ||--o{ promotion_applications : "срабатывания"
+    ledger_entries ||--o| promotion_applications : "применена"
+
+    loyalty_rules ||--o{ ledger_entries : "snapshot в проводке"
+    purchases ||--o{ ledger_entries : "начисления по чеку"
+    import_batches ||--o{ imported_records : "строки"
+```
+
+## Таблицы
+
+### Ядро арендаторов и людей
+
+| Таблица | Назначение / ключевые поля |
+| --- | --- |
+| `tenants` | сети: `slug` (уникальный), `name`, `status`, `settings` jsonb (курсы/лимиты по умолчанию) |
+| `stores` | точки: `tenant_id`, `external_id` (UUID МойСклад; уникален в рамках сети), `name`, `address`, `city`, `status` (active/closed — физически не удаляем) |
+| `employees` | сотрудники: `login` (уникальный), `password_hash` (argon2id), `role` (super_admin/tenant_admin/manager/cashier), `tenant_id` NULL только у super_admin, `status` |
+| `employee_store_access` | доступ кассира/менеджера к точкам (PK: employee_id+store_id) |
+| `employee_login_history` | история входов (ip, user_agent, success) |
+| `members` | участники: `tenant_id`+`phone` (уникальная пара, телефон `7XXXXXXXXXX`), ФИО (nullable — импорт может не знать), `birth_date`, `status` (active/blocked), `source`, `external_refs` jsonb (`{teycaUserId, msCounterpartyId}`) |
+| `member_identities` | привязки мессенджеров: `provider` (telegram/max), `provider_user_id`, `verified_at`; уникально `(member_id, provider)`; уникальность аккаунта НЕ глобальна — один Telegram может быть участником обеих сетей |
+| `member_consents` | согласия с версией и отзывом (`granted_at`, `revoked_at`) |
+
+### Учётная_core (ledger)
+
+| Таблица | Назначение / ключевые поля |
+| --- | --- |
+| `accounts` | бонусные счета: 1:1 с member, `tenant_id`, `status`, `balance_points integer >= 0`. Инвариант: `balance_points = Σ points` по ledger_entries |
+| `purchases` | ручные записи о покупках: `external_ref` (номер чека; уникален в рамках `(tenant_id, store_id)` — защита от повторного начисления), `amount_minor bigint` (копейки), `purchased_at`, `recorded_by` |
+| `ledger_entries` | append-only проводки: `entry_type` (accrual/redemption/refund/adjustment/expire/import_opening), `points` (целое со знаком ≠ 0), `balance_before`, `balance_after` + CHECK `balance_after = balance_before + points`, `store_id`, `employee_id`, `source`, `idempotency_key` (уникальный partial), `related_entry_id` (компенсация), `reason` (для adjustment), `rule_snapshot` jsonb (версия правила на момент применения), ссылки на purchase/redemption_request |
+| `redemption_requests` | заявки на списание: `account_id`, `store_id`, `employee_id`, `purchase_amount_minor`, `points_requested`, `status` (pending_verification/confirmed/cancelled/expired/rejected), `expires_at`, `idempotency_key` |
+| `verification_challenges` | коды подтверждения: `redemption_request_id`, `channel`, `member_identity_id`, `code_hash` (только хеш!), `attempts_used`/`max_attempts`, `expires_at`, `consumed_at`; partial unique «один активный код на заявку» |
+| `verification_attempts` | журнал попыток (ok/wrong_code/expired/no_attempts/cancelled + ip) |
+
+### Правила и акции
+
+| Таблица | Назначение / ключевые поля |
+| --- | --- |
+| `loyalty_rules` | базовые правила сети (процент начисления, лимиты списания): `rule_type`, `parameters` jsonb, `priority`, `status`, `valid_from/to`, `version` — в проводке хранится snapshot |
+| `promotions` | акции: `title`, `status` (draft/scheduled/active/suspended/finished/archived), `starts_at/ends_at`, `timezone`, `priority`, `stackable`, `limits` jsonb (по участнику/всего), `audience` jsonb, `version` |
+| `promotion_stores` | точки действия акции |
+| `promotion_rules` | механики акции (`rule_type`, `parameters`) |
+| `promotion_applications` | срабатывания: `promotion_id`+`promotion_version`, `ledger_entry_id` (1:1), `member_id` — защита от повторного срабатывания и историческая точность |
+| `system_settings` | платформенные настройки (`key` PK, `value` jsonb): `promotions.max_active = 20` (изменяемо без правки кода), TTL кодов и т.п. |
+
+### Сквозные службы
+
+| Таблица | Назначение |
+| --- | --- |
+| `audit_logs` | журнал действий сотрудников/системы: actor, action, entity, details jsonb, ip |
+| `import_batches` / `imported_records` | миграция из Тейки/МойСклад: источник, dry_run, статистика; каждая строка с исходными данными, исходом и ссылкой на созданного member/проводку |
+| `outbox_events` | транзакционный outbox: событие фиксируется в БД в той же транзакции, воркер доставляет (otp.send и др.) с ретраями |
+| `idempotency_keys` | идемпотентность HTTP API: ключ, хеш запроса, снапшот ответа, TTL |
+
+## Ключевые транзакции
+
+### Начисление (кассир, по чеку)
+
+```
+BEGIN
+  1. SELECT * FROM accounts WHERE member … FOR UPDATE        -- сериализация
+  2. Проверки: member/account active, employee имеет доступ к store,
+     eligibility правила, лимиты
+  3. INSERT INTO purchases (tenant, store, external_ref …)   -- UNIQUE
+     конфликт ⇒ 409/возврат существующего результата (идемпотентно)
+  4. Расчёт points по активным loyalty_rules/promotions (snapshot)
+  5. INSERT INTO ledger_entries (accrual, +points, before, after,
+     idempotency_key, rule_snapshot)
+  6. UPDATE accounts SET balance_points = after
+  7. INSERT audit_logs
+COMMIT
+```
+
+### Списание (с подтверждением кодом)
+
+```
+Этап 1 — заявка:
+BEGIN
+  1. INSERT redemption_requests (pending_verification, expires_at = now()+TTL)
+  2. INSERT verification_challenges (code_hash, expires 3 мин, max_attempts 5)
+     + деактивация предыдущих кодов заявки
+  3. INSERT outbox_events ('otp.send')                       -- доставка воркером
+COMMIT
+
+Этап 2 — подтверждение (ввод кода кассиром):
+BEGIN
+  1. SELECT request FOR UPDATE; статус pending? не истекла?
+  2. SELECT challenge FOR UPDATE; активен? attempts < max? hash совпал?
+     иначе: attempts_used++, INSERT verification_attempts, COMMIT, отказ
+  3. SELECT account FOR UPDATE; balance >= points_requested?   -- повторная проверка
+  4. INSERT ledger_entries (redemption, −points, before, after)
+  5. UPDATE accounts, request → confirmed, challenge → consumed
+  6. INSERT audit_logs
+COMMIT
+```
+
+Одновременные списания двух кассиров: обе заявки могут получить коды, но
+проводки сериализуются блокировкой счёта; вторая упрётся в
+`balance < points_requested` и завершится безопасным отказом. Повтор POST —
+idempotency_key. Истёкшие заявки/коды закрывает sweeper-задача
+(`@nestjs/schedule`).
+
+### Сверка (инвариант ledger)
+
+```sql
+SELECT a.id FROM accounts a
+JOIN (SELECT account_id, SUM(points) s FROM ledger_entries
+      GROUP BY account_id) l ON l.account_id = a.id
+WHERE a.balance_points <> l.s;   -- ожидаемо пусто; джоба + отчёт
+```
+
+## Индексная стратегия
+
+- FK-колонки — индексы везде (PostgreSQL не создаёт их сам).
+- Горячие выборки: `ledger_entries (account_id, created_at DESC)`,
+  `ledger_entries (tenant_id, created_at DESC)`,
+  `members (tenant_id, phone) UNIQUE`, `redemption_requests (status, expires_at)`
+  (sweeper), `outbox_events (status, next_attempt_at)`.
+- Partial unique: `idempotency_key` (WHERE NOT NULL),
+  `purchases (tenant_id, store_id, external_ref)` (WHERE NOT NULL),
+  один активный `verification_challenges` на заявку (WHERE consumed_at IS NULL).
