@@ -1,9 +1,10 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { Module } from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
+import { ServeStaticModule } from "@nestjs/serve-static";
 import { ScheduleModule } from "@nestjs/schedule";
 import { AnalyticsModule } from "./analytics/analytics.module.js";
-import { AppController } from "./app.controller.js";
-import { AppService } from "./app.service.js";
 import { AuditModule } from "./audit/audit.module.js";
 import { AuthModule } from "./auth/auth.module.js";
 import {
@@ -26,8 +27,20 @@ import { StoresModule } from "./stores/stores.module.js";
 import { TenantsModule } from "./tenants/tenants.module.js";
 import { VerificationModule } from "./verification/verification.module.js";
 
+/** The built admin SPA is served by the API when admin/dist exists. */
+const adminDist = join(process.cwd(), "admin/dist");
+const maybeServeAdmin = existsSync(join(adminDist, "index.html"))
+  ? [
+      ServeStaticModule.forRoot({
+        rootPath: adminDist,
+        exclude: ["/v1/*path", "/health"],
+      }),
+    ]
+  : [];
+
 @Module({
   imports: [
+    ...maybeServeAdmin,
     ConfigModule.forRoot({
       isGlobal: true,
       load: [
@@ -55,7 +68,5 @@ import { VerificationModule } from "./verification/verification.module.js";
     AuthModule,
     HealthModule,
   ],
-  controllers: [AppController],
-  providers: [AppService],
 })
 export class AppModule {}

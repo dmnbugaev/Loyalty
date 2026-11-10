@@ -1,29 +1,34 @@
-import { Test, TestingModule } from '@nestjs/testing';
-import { INestApplication } from '@nestjs/common';
-import request from 'supertest';
-import { App } from 'supertest/types.js';
-import { AppModule } from './../src/app.module.js';
+import { INestApplication } from "@nestjs/common";
+import { Test } from "@nestjs/testing";
+import request from "supertest";
+import { App } from "supertest/types.js";
+import { AppModule } from "../src/app.module.js";
+import { bootApp } from "./helpers.js";
 
-describe('AppController (e2e)', () => {
+describe("Health (e2e)", () => {
   let app: INestApplication<App>;
 
-  beforeEach(async () => {
-    const moduleFixture: TestingModule = await Test.createTestingModule({
+  beforeAll(async () => {
+    const moduleFixture = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
-
-    app = moduleFixture.createNestApplication();
-    await app.init();
+    app = await bootApp(moduleFixture);
   });
 
-  it('/ (GET)', () => {
+  it("GET /health answers ok with the database up", () => {
     return request(app.getHttpServer())
-      .get('/')
+      .get("/health")
       .expect(200)
-      .expect('Hello World!');
+      .expect((res) => {
+        expect(res.body).toEqual({ status: "ok", db: "up" });
+      });
   });
 
-  afterEach(async () => {
+  it("GET /v1/auth/me without a token is 401", () => {
+    return request(app.getHttpServer()).get("/v1/auth/me").expect(401);
+  });
+
+  afterAll(async () => {
     await app.close();
   });
 });
