@@ -20,6 +20,7 @@ import { validateEnv } from "./config/env.validation.js";
 import { DatabaseModule } from "./database/database.module.js";
 import { EmployeesModule } from "./employees/employees.module.js";
 import { IntegrationsModule } from "./integrations/integrations.module.js";
+import { ImportsModule } from "./imports/imports.module.js";
 import { HealthModule } from "./health/health.module.js";
 import { LedgerModule } from "./ledger/ledger.module.js";
 import { MembersModule } from "./members/members.module.js";
@@ -70,6 +71,7 @@ const maybeServeAdmin = existsSync(join(adminDist, "index.html"))
     EmployeesModule,
     AuthModule,
     IntegrationsModule,
+    ImportsModule,
     HealthModule,
   ],
 })

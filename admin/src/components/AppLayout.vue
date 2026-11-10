@@ -9,6 +9,7 @@ const links = [
   { to: "/ops", label: "Операции" },
   { to: "/members", label: "Покупатели" },
   { to: "/identity-requests", label: "Привязки Telegram" },
+  { to: "/imports", label: "Импорт данных" },
   { to: "/promotions", label: "Акции" },
   { to: "/rules", label: "Правила" },
   { to: "/stores", label: "Магазины" },

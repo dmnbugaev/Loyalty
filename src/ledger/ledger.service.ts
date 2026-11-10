@@ -464,6 +464,54 @@ export class LedgerService {
     });
   }
 
+  /**
+   * Opening balance entry for migrations (import_opening). Idempotent per
+   * account: a second call reports alreadyExisted without writing.
+   */
+  async importOpeningTx(
+    tx: Db,
+    input: {
+      tenantId: string;
+      accountId: string;
+      points: number;
+      idempotencyKey: string;
+      sourceFile?: string;
+    },
+  ): Promise<{ entryId: string | null; alreadyExisted: boolean }> {
+    if (input.points <= 0) return { entryId: null, alreadyExisted: false };
+    const [existing] = await tx
+      .select({ id: ledgerEntries.id })
+      .from(ledgerEntries)
+      .where(
+        and(
+          eq(ledgerEntries.accountId, input.accountId),
+          eq(ledgerEntries.entryType, "import_opening"),
+        ),
+      )
+      .limit(1);
+    if (existing) return { entryId: existing.id, alreadyExisted: true };
+
+    const [account] = await tx
+      .select()
+      .from(accounts)
+      .where(eq(accounts.id, input.accountId))
+      .limit(1)
+      .for("update");
+    if (!account) throw new NotFoundException("Account not found");
+
+    const entry = await this.insertEntry(tx, {
+      tenantId: input.tenantId,
+      accountId: account.id,
+      entryType: "import_opening",
+      points: input.points,
+      balanceBefore: account.balancePoints,
+      source: "import",
+      reason: input.sourceFile ? `Миграция: ${input.sourceFile}` : "Миграция баланса",
+      idempotencyKey: input.idempotencyKey,
+    });
+    return { entryId: entry.id, alreadyExisted: false };
+  }
+
   /* ---------------------------------------------------------------- */
   /* Reads                                                             */
   /* ---------------------------------------------------------------- */
