@@ -1,0 +1,403 @@
+import { INestApplication } from "@nestjs/common";
+import { Test } from "@nestjs/testing";
+import request from "supertest";
+import { App } from "supertest/types.js";
+import postgres from "postgres";
+import { AppModule } from "../src/app.module.js";
+import { RateLimitService } from "../src/auth/rate-limit.service.js";
+import { EmployeesService } from "../src/employees/employees.service.js";
+import { LedgerService } from "../src/ledger/ledger.service.js";
+import { TenantsService } from "../src/tenants/tenants.service.js";
+import { bootApp, truncateAll } from "./helpers.js";
+
+const PASSWORD = "SuperSecret1!";
+
+async function login(app: INestApplication<App>, loginName: string): Promise<string> {
+  const response = await request(app.getHttpServer())
+    .post("/v1/auth/login")
+    .send({ login: loginName, password: PASSWORD });
+  if (response.status !== 200) throw new Error(`login ${loginName}: ${response.status}`);
+  return response.body.accessToken as string;
+}
+
+describe("Ledger engine (e2e)", () => {
+  let app: INestApplication<App>;
+  let employees: EmployeesService;
+  let tenants: TenantsService;
+  let ledger: LedgerService;
+  let tenantId: string;
+  let storeId: string;
+  let adminToken: string;
+  let cashierToken: string;
+  let cashierId: string;
+  let memberId: string;
+  let accountId: string;
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = await bootApp(moduleRef);
+    employees = app.get(EmployeesService);
+    tenants = app.get(TenantsService);
+    ledger = app.get(LedgerService);
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  beforeEach(async () => {
+    await truncateAll();
+    app.get(RateLimitService).reset();
+
+    tenantId = (await tenants.create({ slug: "prohook", name: "ProHook" })).id;
+
+    await employees.create({
+      login: "ph-admin",
+      password: PASSWORD,
+      fullName: "Admin",
+      role: "tenant_admin",
+      tenantId,
+    });
+    const cashier = await employees.create({
+      login: "ph-cashier",
+      password: PASSWORD,
+      fullName: "Cashier",
+      role: "cashier",
+      tenantId,
+    });
+    cashierId = cashier.id;
+    adminToken = await login(app, "ph-admin");
+    cashierToken = await login(app, "ph-cashier");
+
+    storeId = (
+      await request(app.getHttpServer())
+        .post("/v1/stores")
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({ name: "Садовая", address: "ул. Садовая, 4", city: "Саратов" })
+        .expect(201)
+    ).body.id as string;
+
+    const rule = await request(app.getHttpServer())
+      .post("/v1/loyalty-rules")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        name: "Base 5%",
+        ruleType: "accrual_percent",
+        parameters: { percent: 5, rounding: "floor" },
+      })
+      .expect(201);
+    await request(app.getHttpServer())
+      .patch(`/v1/loyalty-rules/${rule.body.id}/status`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "active" })
+      .expect(200);
+
+    const member = await request(app.getHttpServer())
+      .post("/v1/members")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ phone: "79001112233", firstName: "Тест" })
+      .expect(201);
+    memberId = member.body.member.id as string;
+    accountId = member.body.account.id as string;
+  });
+
+  it("accrues 5% of a 1000₽ purchase exactly", async () => {
+    const result = await request(app.getHttpServer())
+      .post("/v1/ops/accruals")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId, amountMinor: 100_000, externalRef: "ЧЕК-001" })
+      .expect(201);
+
+    expect(result.body.points).toBe(50);
+    expect(result.body.entry.balanceBefore).toBe(0);
+    expect(result.body.entry.balanceAfter).toBe(50);
+
+    const card = await request(app.getHttpServer())
+      .get(`/v1/members/${memberId}`)
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .expect(200);
+    expect(card.body.account.balancePoints).toBe(50);
+  });
+
+  it("replays an idempotent accrual without duplicating points", async () => {
+    const body = {
+      memberId,
+      storeId,
+      amountMinor: 100_000,
+      externalRef: "ЧЕК-002",
+      idempotencyKey: "idem-accrual-1",
+    };
+    const first = await request(app.getHttpServer())
+      .post("/v1/ops/accruals")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send(body)
+      .expect(201);
+    const second = await request(app.getHttpServer())
+      .post("/v1/ops/accruals")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send(body)
+      .expect(201);
+
+    expect(second.body.replay).toBe(true);
+    expect(second.body.entry.id).toBe(first.body.entry.id);
+
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    const entries = (await client`select count(*)::int as n from ledger_entries`) as { n: number }[];
+    await client.end();
+    expect(entries[0].n).toBe(1);
+  });
+
+  it("rejects a reused receipt for a different member", async () => {
+    await request(app.getHttpServer())
+      .post("/v1/ops/accruals")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId, amountMinor: 100_000, externalRef: "ЧЕК-003" })
+      .expect(201);
+
+    const other = await request(app.getHttpServer())
+      .post("/v1/members")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ phone: "79004445566" })
+      .expect(201);
+
+    await request(app.getHttpServer())
+      .post("/v1/ops/accruals")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId: other.body.member.id, storeId, amountMinor: 50_000, externalRef: "ЧЕК-003" })
+      .expect(409);
+  });
+
+  it("refuses accrual without an active rule", async () => {
+    await truncateRulesOnly();
+    await request(app.getHttpServer())
+      .post("/v1/ops/accruals")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId, amountMinor: 100_000 })
+      .expect(422);
+  });
+
+  async function truncateRulesOnly(): Promise<void> {
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    await client`truncate table loyalty_rules cascade`;
+    await client.end();
+  }
+
+  it("tiny purchase accrues zero points without a ledger entry", async () => {
+    const result = await request(app.getHttpServer())
+      .post("/v1/ops/accruals")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId, amountMinor: 1_000, externalRef: "ЧЕК-004" })
+      .expect(201);
+    expect(result.body.points).toBe(0);
+    expect(result.body.entry).toBeNull();
+  });
+
+  it("blocked member cannot accrue", async () => {
+    await request(app.getHttpServer())
+      .patch(`/v1/members/${memberId}/status`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "blocked" })
+      .expect(200);
+    await request(app.getHttpServer())
+      .post("/v1/ops/accruals")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId, amountMinor: 100_000 })
+      .expect(409);
+  });
+
+  it("cashier without store access is rejected", async () => {
+    const otherStore = (
+      await request(app.getHttpServer())
+        .post("/v1/stores")
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({ name: "Вторая", address: "ул. Вторая, 2", city: "Саратов" })
+        .expect(201)
+    ).body.id as string;
+
+    await employees.setStoreAccess(cashierId, [storeId]);
+    await request(app.getHttpServer())
+      .post("/v1/ops/accruals")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId: otherStore, amountMinor: 100_000 })
+      .expect(403);
+  });
+
+  it("redemption request respects caps; completion moves the balance", async () => {
+    await accrueViaApi(100_000, "ЧЕК-010");
+
+    const cap = await request(app.getHttpServer())
+      .post("/v1/loyalty-rules")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        name: "Cap 50%",
+        ruleType: "redemption_cap",
+        parameters: { maxPercentOfPurchase: 50 },
+      })
+      .expect(201);
+    await request(app.getHttpServer())
+      .patch(`/v1/loyalty-rules/${cap.body.id}/status`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "active" })
+      .expect(200);
+
+    // 30 points on a 400₽ purchase: 50% cap = 200 points, ok.
+    const ok = await request(app.getHttpServer())
+      .post("/v1/ops/redemptions")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId, purchaseAmountMinor: 40_000, pointsRequested: 30 })
+      .expect(201);
+    expect(ok.body.status).toBe("pending_verification");
+
+    const completed = await ledger.completeRedemption(ok.body.id);
+    expect(completed.status).toBe("confirmed");
+
+    const card = await request(app.getHttpServer())
+      .get(`/v1/members/${memberId}`)
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .expect(200);
+    expect(card.body.account.balancePoints).toBe(20);
+  });
+
+  it("two concurrent completions cannot double-spend the same balance", async () => {
+    await accrueViaApi(100_000, "ЧЕК-020"); // balance 50
+
+    const createBody = { memberId, storeId, purchaseAmountMinor: 100_000 };
+    const first = await request(app.getHttpServer())
+      .post("/v1/ops/redemptions")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ ...createBody, pointsRequested: 40 })
+      .expect(201);
+    const second = await request(app.getHttpServer())
+      .post("/v1/ops/redemptions")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ ...createBody, pointsRequested: 40 })
+      .expect(201);
+
+    const results = await Promise.allSettled([
+      ledger.completeRedemption(first.body.id),
+      ledger.completeRedemption(second.body.id),
+    ]);
+    const fulfilled = results.filter((r) => r.status === "fulfilled");
+    const rejected = results.filter((r) => r.status === "rejected");
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    const balances = (await client`select balance_points from accounts where id = ${accountId}`) as {
+      balance_points: number;
+    }[];
+    const sums = (
+      await client`select coalesce(sum(points), 0)::int as s from ledger_entries where account_id = ${accountId}`
+    ) as { s: number }[];
+    await client.end();
+    expect(balances[0].balance_points).toBe(10);
+    expect(sums[0].s).toBe(10);
+  });
+
+  it("refund reverses an accrual once; double refund is rejected", async () => {
+    const accrual = await accrueViaApi(100_000, "ЧЕК-030");
+    expect(accrual.entry).not.toBeNull();
+    const entryId = accrual.entry!.id;
+
+    const refunded = await request(app.getHttpServer())
+      .post("/v1/ops/refunds")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ accrualEntryId: entryId, reason: "Возврат покупки по чеку" })
+      .expect(201);
+    expect(refunded.body.points).toBe(-50);
+
+    await request(app.getHttpServer())
+      .post("/v1/ops/refunds")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ accrualEntryId: entryId, reason: "Повторный возврат" })
+      .expect(409);
+
+    const card = await request(app.getHttpServer())
+      .get(`/v1/members/${memberId}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .expect(200);
+    expect(card.body.account.balancePoints).toBe(0);
+  });
+
+  it("manual adjustment moves the balance and keeps history", async () => {
+    await request(app.getHttpServer())
+      .post("/v1/ops/adjustments")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ memberId, points: 15, reason: "Бонус за участие в опросе" })
+      .expect(201);
+    await request(app.getHttpServer())
+      .post("/v1/ops/adjustments")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ memberId, points: -5, reason: "Корректировка ошибки кассира" })
+      .expect(201);
+    // Would go negative.
+    await request(app.getHttpServer())
+      .post("/v1/ops/adjustments")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ memberId, points: -100, reason: "Слишком много" })
+      .expect(409);
+
+    const history = await request(app.getHttpServer())
+      .get(`/v1/ops/accounts/${memberId}/entries`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .expect(200);
+    expect(history.body.total).toBe(2);
+    expect(history.body.items[0].entryType).toBe("adjustment");
+
+    const card = await request(app.getHttpServer())
+      .get(`/v1/members/${memberId}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .expect(200);
+    expect(card.body.account.balancePoints).toBe(10);
+  });
+
+  it("balance always equals the sum of ledger entries (invariant)", async () => {
+    await accrueViaApi(100_000, "ЧЕК-040");
+    await accrueViaApi(50_000, "ЧЕК-041");
+    await request(app.getHttpServer())
+      .post("/v1/ops/adjustments")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ memberId, points: 7, reason: "Добровольная компенсация" })
+      .expect(201);
+
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    const mismatched = (
+      await client`
+        select a.id from accounts a
+        join (select account_id, sum(points)::int s from ledger_entries group by account_id) l
+          on l.account_id = a.id
+        where a.balance_points <> l.s`
+    ) as { id: string }[];
+    await client.end();
+    expect(mismatched).toHaveLength(0);
+  });
+
+  it("expired redemption request cannot be completed", async () => {
+    await accrueViaApi(100_000, "ЧЕК-050");
+    const created = await request(app.getHttpServer())
+      .post("/v1/ops/redemptions")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId, purchaseAmountMinor: 100_000, pointsRequested: 10 })
+      .expect(201);
+
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    await client`update redemption_requests set expires_at = now() - interval '1 minute' where id = ${created.body.id}`;
+    await client.end();
+
+    await expect(ledger.completeRedemption(created.body.id)).rejects.toMatchObject({
+      status: 409,
+    });
+
+    const expiredCount = await ledger.expireDue();
+    expect(expiredCount).toBeGreaterThanOrEqual(1);
+  });
+
+  async function accrueViaApi(amountMinor: number, ref: string) {
+    const response = await request(app.getHttpServer())
+      .post("/v1/ops/accruals")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId, amountMinor, externalRef: ref })
+      .expect(201);
+    return response.body as { points: number; entry: { id: string } | null };
+  }
+});

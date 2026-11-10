@@ -1,0 +1,680 @@
+import {
+  ConflictException,
+  Inject,
+  Injectable,
+  NotFoundException,
+  UnprocessableEntityException,
+} from "@nestjs/common";
+import { and, desc, eq, gte, isNull, lte, or, sql } from "drizzle-orm";
+import { DB, type Db } from "../database/database.module.js";
+import {
+  accounts,
+  auditLogs,
+  ledgerEntries,
+  loyaltyRules,
+  members,
+  outboxEvents,
+  purchases,
+  redemptionRequests,
+  stores,
+} from "../database/schema.js";
+import {
+  checkRedemptionLimits,
+  computeAccrualPoints,
+  type AccrualParams,
+  type RedemptionCapParams,
+} from "./rules-engine.js";
+
+export type LedgerEntryRow = typeof ledgerEntries.$inferSelect;
+export type RedemptionRequestRow = typeof redemptionRequests.$inferSelect;
+
+export interface AccrualInput {
+  tenantId: string;
+  accountId: string;
+  memberId: string;
+  storeId: string;
+  employeeId: string;
+  amountMinor: number;
+  externalRef?: string | null;
+  purchasedAt?: Date;
+  idempotencyKey?: string | null;
+  source: "cashier_panel" | "admin_panel";
+}
+
+export interface AccrualResult {
+  replay: boolean;
+  points: number;
+  entry: LedgerEntryDto | null;
+}
+
+export interface RedemptionInput {
+  tenantId: string;
+  accountId: string;
+  storeId: string;
+  employeeId: string;
+  purchaseAmountMinor: number;
+  pointsRequested: number;
+  idempotencyKey?: string | null;
+}
+
+export interface AdjustInput {
+  tenantId: string;
+  accountId: string;
+  employeeId: string;
+  /** Signed non-zero delta. */
+  points: number;
+  reason: string;
+}
+
+export interface LedgerEntryDto {
+  id: string;
+  accountId: string;
+  entryType: string;
+  points: number;
+  balanceBefore: number;
+  balanceAfter: number;
+  storeId: string | null;
+  employeeId: string | null;
+  source: string;
+  purchaseId: string | null;
+  redemptionRequestId: string | null;
+  relatedEntryId: string | null;
+  reason: string | null;
+  ruleSnapshot: unknown;
+  idempotencyKey: string | null;
+  createdAt: Date;
+}
+
+/** Default lifetime of an unconfirmed redemption request. */
+const REDEMPTION_TTL_MINUTES = 10;
+
+@Injectable()
+export class LedgerService {
+  constructor(@Inject(DB) private readonly db: Db) {}
+
+  /* ---------------------------------------------------------------- */
+  /* Accrual                                                           */
+  /* ---------------------------------------------------------------- */
+
+  async accrue(input: AccrualInput): Promise<AccrualResult> {
+    if (input.idempotencyKey) {
+      const existing = await this.entryByIdempotencyKey(input.idempotencyKey);
+      if (existing) {
+        return { replay: true, points: existing.points, entry: toEntryDto(existing) };
+      }
+    }
+
+    return this.db.transaction(async (tx) => {
+      const account = await this.lockAccount(tx, input.accountId, input.tenantId);
+
+      const store = await this.mustStore(tx, input.storeId, input.tenantId);
+      void store;
+
+      const rule = await this.activeAccrualRule(tx, input.tenantId);
+      if (!rule) {
+        throw new UnprocessableEntityException(
+          "No active accrual rule configured for this network",
+        );
+      }
+      const params = rule.parameters as AccrualParams;
+      const points = computeAccrualPoints(input.amountMinor, params);
+
+      let purchaseId: string | null = null;
+      if (input.externalRef) {
+        const existingPurchase = await this.findPurchaseByRef(
+          tx,
+          input.tenantId,
+          input.storeId,
+          input.externalRef,
+        );
+        if (existingPurchase) {
+          const [existingEntry] = await tx
+            .select()
+            .from(ledgerEntries)
+            .where(
+              and(
+                eq(ledgerEntries.purchaseId, existingPurchase.id),
+                eq(ledgerEntries.entryType, "accrual"),
+              ),
+            )
+            .limit(1);
+          if (existingEntry && existingEntry.accountId === input.accountId) {
+            return {
+              replay: true,
+              points: existingEntry.points,
+              entry: toEntryDto(existingEntry),
+            };
+          }
+          throw new ConflictException("This receipt has already been used for accrual");
+        }
+      }
+
+      if (input.externalRef) {
+        const [purchase] = await tx
+          .insert(purchases)
+          .values({
+            tenantId: input.tenantId,
+            storeId: input.storeId,
+            memberId: input.memberId,
+            externalRef: input.externalRef,
+            amountMinor: input.amountMinor,
+            purchasedAt: input.purchasedAt ?? new Date(),
+            recordedBy: input.employeeId,
+          })
+          .returning();
+        purchaseId = purchase.id;
+      }
+
+      if (points === 0) {
+        return { replay: false, points: 0, entry: null };
+      }
+
+      const entry = await this.insertEntry(tx, {
+        tenantId: input.tenantId,
+        accountId: account.id,
+        entryType: "accrual",
+        points,
+        balanceBefore: account.balancePoints,
+        storeId: input.storeId,
+        employeeId: input.employeeId,
+        source: input.source,
+        purchaseId,
+        idempotencyKey: input.idempotencyKey ?? null,
+        ruleSnapshot: {
+          ruleId: rule.id,
+          name: rule.name,
+          version: rule.version,
+          parameters: rule.parameters,
+        },
+      });
+
+      return { replay: false, points, entry: toEntryDto(entry) };
+    });
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Redemption                                                        */
+  /* ---------------------------------------------------------------- */
+
+  async createRedemption(input: RedemptionInput): Promise<RedemptionRequestRow> {
+    if (input.idempotencyKey) {
+      const [existing] = await this.db
+        .select()
+        .from(redemptionRequests)
+        .where(eq(redemptionRequests.idempotencyKey, input.idempotencyKey))
+        .limit(1);
+      if (existing) return existing;
+    }
+
+    return this.db.transaction(async (tx) => {
+      const account = await this.lockAccount(tx, input.accountId, input.tenantId);
+      await this.mustStore(tx, input.storeId, input.tenantId);
+
+      const caps = await this.activeRedemptionCap(tx, input.tenantId);
+      const violation = checkRedemptionLimits({
+        pointsRequested: input.pointsRequested,
+        purchaseAmountMinor: input.purchaseAmountMinor,
+        balance: account.balancePoints,
+        params: caps?.parameters as RedemptionCapParams | undefined,
+      });
+      if (violation === "over_balance") {
+        throw new ConflictException("Insufficient balance");
+      }
+      if (violation) {
+        throw new UnprocessableEntityException(
+          `Redemption limit violated: ${violation}`,
+        );
+      }
+
+      const [request] = await tx
+        .insert(redemptionRequests)
+        .values({
+          accountId: account.id,
+          tenantId: input.tenantId,
+          storeId: input.storeId,
+          employeeId: input.employeeId,
+          purchaseAmountMinor: input.purchaseAmountMinor,
+          pointsRequested: input.pointsRequested,
+          expiresAt: new Date(Date.now() + REDEMPTION_TTL_MINUTES * 60 * 1000),
+          idempotencyKey: input.idempotencyKey ?? null,
+        })
+        .returning();
+      return request;
+    });
+  }
+
+  /**
+   * Completes a pending request: re-validates everything under locks and
+   * writes the compensating ledger entry. Called by the verification module
+   * after a successful code check (stage C) — the request lock serializes
+   * concurrent confirmations.
+   */
+  async completeRedemption(requestId: string): Promise<RedemptionRequestRow> {
+    return this.db.transaction(async (tx) => {
+      const request = await this.lockRequest(tx, requestId);
+
+      if (request.status !== "pending_verification") {
+        throw new ConflictException(`Request is ${request.status}, not pending`);
+      }
+      if (request.expiresAt.getTime() <= Date.now()) {
+        await tx
+          .update(redemptionRequests)
+          .set({ status: "expired", updatedAt: new Date() })
+          .where(eq(redemptionRequests.id, requestId));
+        throw new ConflictException("Request expired");
+      }
+
+      const account = await this.lockAccount(tx, request.accountId, request.tenantId);
+      const caps = await this.activeRedemptionCap(tx, request.tenantId);
+      const violation = checkRedemptionLimits({
+        pointsRequested: request.pointsRequested,
+        purchaseAmountMinor: request.purchaseAmountMinor,
+        balance: account.balancePoints,
+        params: caps?.parameters as RedemptionCapParams | undefined,
+      });
+      if (violation === "over_balance") {
+        throw new ConflictException("Insufficient balance");
+      }
+      if (violation) {
+        throw new UnprocessableEntityException(`Redemption limit violated: ${violation}`);
+      }
+
+      const entry = await this.insertEntry(tx, {
+        tenantId: request.tenantId,
+        accountId: account.id,
+        entryType: "redemption",
+        points: -request.pointsRequested,
+        balanceBefore: account.balancePoints,
+        storeId: request.storeId,
+        employeeId: request.employeeId,
+        source: "cashier_panel",
+        redemptionRequestId: request.id,
+      });
+
+      const [updated] = await tx
+        .update(redemptionRequests)
+        .set({ status: "confirmed", updatedAt: new Date() })
+        .where(eq(redemptionRequests.id, requestId))
+        .returning();
+      void entry;
+      return updated;
+    });
+  }
+
+  async cancelRedemption(
+    requestId: string,
+    reason: string | null,
+  ): Promise<RedemptionRequestRow> {
+    return this.db.transaction(async (tx) => {
+      const request = await this.lockRequest(tx, requestId);
+      if (request.status !== "pending_verification") {
+        throw new ConflictException(`Request is ${request.status}, cannot cancel`);
+      }
+      const [updated] = await tx
+        .update(redemptionRequests)
+        .set({ status: "cancelled", cancelReason: reason, updatedAt: new Date() })
+        .where(eq(redemptionRequests.id, requestId))
+        .returning();
+      return updated;
+    });
+  }
+
+  /** Sweeper: expires overdue pending requests. Returns the affected count. */
+  async expireDue(): Promise<number> {
+    const rows = await this.db
+      .update(redemptionRequests)
+      .set({ status: "expired", updatedAt: new Date() })
+      .where(
+        and(
+          eq(redemptionRequests.status, "pending_verification"),
+          lte(redemptionRequests.expiresAt, new Date()),
+        ),
+      )
+      .returning({ id: redemptionRequests.id });
+    return rows.length;
+  }
+
+  async findRequest(requestId: string): Promise<RedemptionRequestRow> {
+    const [row] = await this.db
+      .select()
+      .from(redemptionRequests)
+      .where(eq(redemptionRequests.id, requestId))
+      .limit(1);
+    if (!row) throw new NotFoundException("Redemption request not found");
+    return row;
+  }
+
+  async findEntry(entryId: string): Promise<LedgerEntryRow> {
+    const [row] = await this.db
+      .select()
+      .from(ledgerEntries)
+      .where(eq(ledgerEntries.id, entryId))
+      .limit(1);
+    if (!row) throw new NotFoundException("Ledger entry not found");
+    return row;
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Refund and manual adjustment                                      */
+  /* ---------------------------------------------------------------- */
+
+  /** Reverses an accrual: compensating negative entry, never deletes. */
+  async refundAccrual(
+    entryId: string,
+    input: { employeeId: string; reason: string },
+  ): Promise<LedgerEntryDto> {
+    return this.db.transaction(async (tx) => {
+      const [entry] = await tx
+        .select()
+        .from(ledgerEntries)
+        .where(eq(ledgerEntries.id, entryId))
+        .limit(1)
+        .for("update");
+      if (!entry) throw new NotFoundException("Entry not found");
+      if (entry.entryType !== "accrual") {
+        throw new UnprocessableEntityException("Only accrual entries can be refunded");
+      }
+
+      const [alreadyRefunded] = await tx
+        .select({ id: ledgerEntries.id })
+        .from(ledgerEntries)
+        .where(
+          and(
+            eq(ledgerEntries.relatedEntryId, entryId),
+            eq(ledgerEntries.entryType, "refund"),
+          ),
+        )
+        .limit(1);
+      if (alreadyRefunded) {
+        throw new ConflictException("Entry already refunded");
+      }
+
+      const account = await this.lockAccount(tx, entry.accountId, entry.tenantId);
+      if (account.balancePoints < entry.points) {
+        throw new ConflictException("Insufficient balance for refund");
+      }
+
+      const refund = await this.insertEntry(tx, {
+        tenantId: entry.tenantId,
+        accountId: account.id,
+        entryType: "refund",
+        points: -entry.points,
+        balanceBefore: account.balancePoints,
+        storeId: entry.storeId,
+        employeeId: input.employeeId,
+        source: "admin_panel",
+        relatedEntryId: entry.id,
+        reason: input.reason,
+      });
+      return toEntryDto(refund);
+    });
+  }
+
+  async adjust(input: AdjustInput): Promise<LedgerEntryDto> {
+    if (!Number.isInteger(input.points) || input.points === 0) {
+      throw new UnprocessableEntityException("points must be a non-zero integer");
+    }
+    return this.db.transaction(async (tx) => {
+      const account = await this.lockAccount(tx, input.accountId, input.tenantId);
+      if (account.balancePoints + input.points < 0) {
+        throw new ConflictException("Adjustment would make the balance negative");
+      }
+      const entry = await this.insertEntry(tx, {
+        tenantId: input.tenantId,
+        accountId: account.id,
+        entryType: "adjustment",
+        points: input.points,
+        balanceBefore: account.balancePoints,
+        employeeId: input.employeeId,
+        source: "admin_panel",
+        reason: input.reason,
+      });
+      return toEntryDto(entry);
+    });
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Reads                                                             */
+  /* ---------------------------------------------------------------- */
+
+  async entriesForAccount(
+    accountId: string,
+    page: number,
+    limit: number,
+  ): Promise<{ items: LedgerEntryDto[]; total: number; page: number; limit: number }> {
+    const [rows, counted] = await Promise.all([
+      this.db
+        .select()
+        .from(ledgerEntries)
+        .where(eq(ledgerEntries.accountId, accountId))
+        .orderBy(desc(ledgerEntries.createdAt))
+        .limit(limit)
+        .offset((page - 1) * limit),
+      this.db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(ledgerEntries)
+        .where(eq(ledgerEntries.accountId, accountId)),
+    ]);
+    return {
+      items: rows.map(toEntryDto),
+      total: counted[0]?.count ?? 0,
+      page,
+      limit,
+    };
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Internals                                                         */
+  /* ---------------------------------------------------------------- */
+
+  private lockAccount(tx: Db, accountId: string, tenantId: string) {
+    void tenantId;
+    return tx.transaction(async (inner) => {
+      const [row] = await inner
+        .select({ account: accounts, member: members })
+        .from(accounts)
+        .innerJoin(members, eq(members.id, accounts.memberId))
+        .where(eq(accounts.id, accountId))
+        .limit(1)
+        .for("update", { of: accounts });
+      if (!row) throw new NotFoundException("Account not found");
+      if (row.account.status !== "active" || row.member.status !== "active") {
+        throw new ConflictException("Member account is blocked");
+      }
+      return row.account;
+    });
+  }
+
+  private async mustStore(tx: Db, storeId: string, tenantId: string) {
+    const [row] = await tx
+      .select()
+      .from(stores)
+      .where(and(eq(stores.id, storeId), eq(stores.tenantId, tenantId)))
+      .limit(1);
+    if (!row) throw new NotFoundException("Store not found in this network");
+    if (row.status !== "active") {
+      throw new ConflictException("Store is closed");
+    }
+    return row;
+  }
+
+  private async activeAccrualRule(tx: Db, tenantId: string) {
+    const [row] = await tx
+      .select()
+      .from(loyaltyRules)
+      .where(
+        and(
+          eq(loyaltyRules.tenantId, tenantId),
+          eq(loyaltyRules.ruleType, "accrual_percent"),
+          eq(loyaltyRules.status, "active"),
+          this.ruleWindow(),
+        ),
+      )
+      .orderBy(loyaltyRules.priority)
+      .limit(1);
+    return row ?? null;
+  }
+
+  private async activeRedemptionCap(tx: Db, tenantId: string) {
+    const [row] = await tx
+      .select()
+      .from(loyaltyRules)
+      .where(
+        and(
+          eq(loyaltyRules.tenantId, tenantId),
+          eq(loyaltyRules.ruleType, "redemption_cap"),
+          eq(loyaltyRules.status, "active"),
+          this.ruleWindow(),
+        ),
+      )
+      .orderBy(loyaltyRules.priority)
+      .limit(1);
+    return row ?? null;
+  }
+
+  private ruleWindow() {
+    const now = new Date();
+    return and(
+      or(isNull(loyaltyRules.validFrom), lte(loyaltyRules.validFrom, now)),
+      or(isNull(loyaltyRules.validTo), gte(loyaltyRules.validTo, now)),
+    );
+  }
+
+  private lockRequest(tx: Db, requestId: string) {
+    return tx.transaction(async (inner) => {
+      const [row] = await inner
+        .select()
+        .from(redemptionRequests)
+        .where(eq(redemptionRequests.id, requestId))
+        .limit(1)
+        .for("update");
+      if (!row) throw new NotFoundException("Redemption request not found");
+      return row;
+    });
+  }
+
+  /** Writes the entry, moves the balance, records audit + outbox atomically. */
+  private async insertEntry(
+    tx: Db,
+    values: {
+      tenantId: string;
+      accountId: string;
+      entryType: LedgerEntryRow["entryType"];
+      points: number;
+      balanceBefore: number;
+      storeId?: string | null;
+      employeeId?: string | null;
+      source: LedgerEntryRow["source"];
+      purchaseId?: string | null;
+      redemptionRequestId?: string | null;
+      relatedEntryId?: string | null;
+      reason?: string | null;
+      idempotencyKey?: string | null;
+      ruleSnapshot?: unknown;
+    },
+  ): Promise<LedgerEntryRow> {
+    const balanceAfter = values.balanceBefore + values.points;
+
+    const [entry] = await tx
+      .insert(ledgerEntries)
+      .values({
+        tenantId: values.tenantId,
+        accountId: values.accountId,
+        entryType: values.entryType,
+        points: values.points,
+        balanceBefore: values.balanceBefore,
+        balanceAfter,
+        storeId: values.storeId ?? null,
+        employeeId: values.employeeId ?? null,
+        source: values.source,
+        purchaseId: values.purchaseId ?? null,
+        redemptionRequestId: values.redemptionRequestId ?? null,
+        relatedEntryId: values.relatedEntryId ?? null,
+        reason: values.reason ?? null,
+        ruleSnapshot: (values.ruleSnapshot ?? null) as Record<string, unknown> | null,
+        idempotencyKey: values.idempotencyKey ?? null,
+      })
+      .returning();
+
+    await tx
+      .update(accounts)
+      .set({ balancePoints: balanceAfter, updatedAt: new Date() })
+      .where(eq(accounts.id, values.accountId));
+
+    await tx.insert(auditLogs).values({
+      tenantId: values.tenantId,
+      actorType: "employee",
+      actorId: values.employeeId ?? null,
+      action: `ledger.${values.entryType}`,
+      entityType: "ledger_entry",
+      entityId: entry.id,
+      details: {
+        points: values.points,
+        balanceAfter,
+        reason: values.reason ?? null,
+      } as Record<string, unknown>,
+    });
+
+    await tx.insert(outboxEvents).values({
+      eventType: `points.${values.entryType}`,
+      payload: {
+        accountId: values.accountId,
+        entryId: entry.id,
+        points: values.points,
+        balanceAfter,
+      } as Record<string, unknown>,
+    });
+
+    return entry;
+  }
+
+  private async entryByIdempotencyKey(key: string): Promise<LedgerEntryRow | undefined> {
+    const [row] = await this.db
+      .select()
+      .from(ledgerEntries)
+      .where(eq(ledgerEntries.idempotencyKey, key))
+      .limit(1);
+    return row;
+  }
+
+  private async findPurchaseByRef(
+    tx: Db,
+    tenantId: string,
+    storeId: string,
+    externalRef: string,
+  ) {
+    const [row] = await tx
+      .select()
+      .from(purchases)
+      .where(
+        and(
+          eq(purchases.tenantId, tenantId),
+          eq(purchases.storeId, storeId),
+          eq(purchases.externalRef, externalRef),
+        ),
+      )
+      .limit(1);
+    return row ?? null;
+  }
+}
+
+function toEntryDto(row: LedgerEntryRow): LedgerEntryDto {
+  return {
+    id: row.id,
+    accountId: row.accountId,
+    entryType: row.entryType,
+    points: row.points,
+    balanceBefore: row.balanceBefore,
+    balanceAfter: row.balanceAfter,
+    storeId: row.storeId,
+    employeeId: row.employeeId,
+    source: row.source,
+    purchaseId: row.purchaseId,
+    redemptionRequestId: row.redemptionRequestId,
+    relatedEntryId: row.relatedEntryId,
+    reason: row.reason,
+    ruleSnapshot: row.ruleSnapshot,
+    idempotencyKey: row.idempotencyKey,
+    createdAt: row.createdAt,
+  };
+}

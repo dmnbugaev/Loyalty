@@ -1,0 +1,240 @@
+import {
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  HttpCode,
+  HttpStatus,
+  NotFoundException,
+  Param,
+  ParseIntPipe,
+  ParseUUIDPipe,
+  Post,
+  Query,
+  DefaultValuePipe,
+} from "@nestjs/common";
+import { AuditService } from "../audit/audit.service.js";
+import { CurrentEmployee, type AuthenticatedEmployee } from "../auth/decorators/current-employee.decorator.js";
+import { Roles } from "../auth/decorators/roles.decorator.js";
+import { assertTenantAccess } from "../common/tenant-scope.js";
+import { EmployeesService } from "../employees/employees.service.js";
+import { MembersService, type MemberCard } from "../members/members.service.js";
+import { LedgerService } from "./ledger.service.js";
+import { AdjustDto, AccrualDto, CancelRedemptionDto, RedemptionDto, RefundDto } from "./dto/ops.dto.js";
+
+@Controller("ops")
+export class OpsController {
+  constructor(
+    private readonly ledger: LedgerService,
+    private readonly membersService: MembersService,
+    private readonly employeesService: EmployeesService,
+    private readonly audit: AuditService,
+  ) {}
+
+  @Post("accruals")
+  @Roles("super_admin", "tenant_admin", "manager", "cashier")
+  async accrue(
+    @Body() dto: AccrualDto,
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+  ) {
+    const card = await this.resolveMember(actor, dto.memberId, dto.phone);
+    assertTenantAccess(actor, card.member.tenantId);
+    await this.assertStoreAccess(actor, dto.storeId);
+
+    const result = await this.ledger.accrue({
+      tenantId: card.member.tenantId,
+      accountId: card.account.id,
+      memberId: card.member.id,
+      storeId: dto.storeId,
+      employeeId: actor.id,
+      amountMinor: dto.amountMinor,
+      externalRef: dto.externalRef ?? null,
+      purchasedAt: dto.purchasedAt ? new Date(dto.purchasedAt) : undefined,
+      idempotencyKey: dto.idempotencyKey ?? null,
+      source: actor.role === "cashier" ? "cashier_panel" : "admin_panel",
+    });
+    if (!result.replay) {
+      this.audit.record({
+        actor,
+        tenantId: card.member.tenantId,
+        action: "ops.accrual",
+        entityType: "member",
+        entityId: card.member.id,
+        details: { points: result.points, amountMinor: dto.amountMinor },
+      });
+    }
+    return result;
+  }
+
+  @Post("redemptions")
+  @Roles("super_admin", "tenant_admin", "manager", "cashier")
+  @HttpCode(HttpStatus.CREATED)
+  async createRedemption(
+    @Body() dto: RedemptionDto,
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+  ) {
+    const card = await this.resolveMember(actor, dto.memberId, dto.phone);
+    assertTenantAccess(actor, card.member.tenantId);
+    await this.assertStoreAccess(actor, dto.storeId);
+
+    const request = await this.ledger.createRedemption({
+      tenantId: card.member.tenantId,
+      accountId: card.account.id,
+      storeId: dto.storeId,
+      employeeId: actor.id,
+      purchaseAmountMinor: dto.purchaseAmountMinor,
+      pointsRequested: dto.pointsRequested,
+      idempotencyKey: dto.idempotencyKey ?? null,
+    });
+    return {
+      id: request.id,
+      status: request.status,
+      pointsRequested: request.pointsRequested,
+      expiresAt: request.expiresAt,
+    };
+  }
+
+  @Get("redemptions/:id")
+  @Roles("super_admin", "tenant_admin", "manager", "cashier")
+  async getRedemption(
+    @Param("id", ParseUUIDPipe) id: string,
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+  ) {
+    const request = await this.ledger.findRequest(id);
+    assertTenantAccess(actor, request.tenantId);
+    return request;
+  }
+
+  @Post("redemptions/:id/cancel")
+  @Roles("super_admin", "tenant_admin", "manager", "cashier")
+  async cancelRedemption(
+    @Param("id", ParseUUIDPipe) id: string,
+    @Body() dto: CancelRedemptionDto,
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+  ) {
+    const request = await this.ledger.findRequest(id);
+    assertTenantAccess(actor, request.tenantId);
+    if (actor.role !== "super_admin" && request.employeeId !== actor.id) {
+      throw new ForbiddenException("Only the creator or an admin can cancel");
+    }
+    const cancelled = await this.ledger.cancelRedemption(id, dto.reason ?? null);
+    this.audit.record({
+      actor,
+      tenantId: request.tenantId,
+      action: "ops.redemption_cancelled",
+      entityType: "redemption_request",
+      entityId: id,
+      details: { reason: dto.reason ?? null },
+    });
+    return cancelled;
+  }
+
+  @Post("refunds")
+  @Roles("super_admin", "tenant_admin")
+  async refund(
+    @Body() dto: RefundDto,
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+  ) {
+    // Tenant check must happen before the mutation.
+    const existing = await this.ledger.findEntry(dto.accrualEntryId);
+    const card = await this.membersService.findByAccountId(existing.accountId);
+    assertTenantAccess(actor, card.member.tenantId);
+
+    const entry = await this.ledger.refundAccrual(dto.accrualEntryId, {
+      employeeId: actor.id,
+      reason: dto.reason,
+    });
+    this.audit.record({
+      actor,
+      tenantId: card.member.tenantId,
+      action: "ops.refund",
+      entityType: "ledger_entry",
+      entityId: entry.id,
+      details: { reason: dto.reason },
+    });
+    return entry;
+  }
+
+  @Post("adjustments")
+  @Roles("super_admin", "tenant_admin")
+  async adjust(
+    @Body() dto: AdjustDto,
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+  ) {
+    const { accountId, tenantId } = await this.resolveAccount(dto.memberId, dto.accountId);
+    assertTenantAccess(actor, tenantId);
+    const entry = await this.ledger.adjust({
+      tenantId,
+      accountId,
+      employeeId: actor.id,
+      points: dto.points,
+      reason: dto.reason,
+    });
+    this.audit.record({
+      actor,
+      tenantId,
+      action: "ops.adjustment",
+      entityType: "ledger_entry",
+      entityId: entry.id,
+      details: { points: dto.points, reason: dto.reason },
+    });
+    return entry;
+  }
+
+  @Get("accounts/:memberId/entries")
+  @Roles("super_admin", "tenant_admin", "manager", "cashier")
+  async entries(
+    @Param("memberId", ParseUUIDPipe) memberId: string,
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+    @Query("page", new DefaultValuePipe(1), ParseIntPipe) page = 1,
+    @Query("limit", new DefaultValuePipe(20), ParseIntPipe) limit = 20,
+  ) {
+    const card = await this.membersService.findById(memberId);
+    assertTenantAccess(actor, card.member.tenantId);
+    return this.ledger.entriesForAccount(card.account.id, Math.max(1, page), Math.min(100, Math.max(1, limit)));
+  }
+
+  private async resolveMember(
+    actor: AuthenticatedEmployee,
+    memberId?: string,
+    phone?: string,
+  ): Promise<MemberCard> {
+    if (memberId) {
+      return this.membersService.findById(memberId);
+    }
+    if (phone) {
+      const tenantId = actor.role === "super_admin" ? null : actor.tenantId;
+      if (!tenantId) {
+        throw new NotFoundException("Super admin must use memberId");
+      }
+      const found = await this.membersService.findByPhone(tenantId, phone);
+      if (found) return found;
+      throw new NotFoundException("Member not found");
+    }
+    throw new NotFoundException("memberId or phone is required");
+  }
+
+  private async resolveAccount(
+    memberId?: string,
+    accountId?: string,
+  ): Promise<{ accountId: string; tenantId: string }> {
+    if (memberId) {
+      const card = await this.membersService.findById(memberId);
+      return { accountId: card.account.id, tenantId: card.member.tenantId };
+    }
+    if (accountId) {
+      const card = await this.membersService.findByAccountId(accountId);
+      return { accountId, tenantId: card.member.tenantId };
+    }
+    throw new NotFoundException("memberId or accountId is required");
+  }
+
+  /** Store access list: empty list means unrestricted. */
+  private async assertStoreAccess(actor: AuthenticatedEmployee, storeId: string): Promise<void> {
+    if (actor.role === "super_admin") return;
+    const access = await this.employeesService.storeAccess(actor.id);
+    if (access.length > 0 && !access.includes(storeId)) {
+      throw new ForbiddenException("No access to this store");
+    }
+  }
+}

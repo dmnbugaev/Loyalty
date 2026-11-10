@@ -108,6 +108,17 @@ export class MembersService {
     return { member: row.member, account: toAccountDto(row.account), identities: [] };
   }
 
+  async findByAccountId(accountId: string): Promise<MemberCard> {
+    const [row] = await this.db
+      .select({ member: members, account: accounts })
+      .from(members)
+      .innerJoin(accounts, eq(accounts.memberId, members.id))
+      .where(eq(accounts.id, accountId))
+      .limit(1);
+    if (!row) throw new NotFoundException("Member not found");
+    return { member: row.member, account: toAccountDto(row.account), identities: [] };
+  }
+
   async search(
     tenantId: string | null,
     query: SearchQuery,
