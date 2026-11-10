@@ -23,13 +23,14 @@ export async function bootApp(moduleRef: TestingModule): Promise<INestApplicatio
   return app;
 }
 
-/** Truncates every public table (test isolation between cases). */
+/** Truncates every public table except platform config (system_settings). */
 export async function truncateAll(): Promise<void> {
   const client = postgres(process.env.DATABASE_URL!, { max: 1 });
   try {
     await client.unsafe(
       `DO $$ DECLARE t record; BEGIN
-        FOR t IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
+        FOR t IN SELECT tablename FROM pg_tables
+                 WHERE schemaname = 'public' AND tablename <> 'system_settings' LOOP
           EXECUTE format('TRUNCATE TABLE %I CASCADE', t.tablename);
         END LOOP;
       END $$;`,

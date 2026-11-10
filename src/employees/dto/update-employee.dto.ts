@@ -14,7 +14,7 @@ export class SetPasswordDto {
 
 export class SetStoreAccessDto {
   @IsArray()
-  @IsUUID("4", { each: true })
+  @IsUUID(undefined, { each: true })
   @ArrayUnique()
   storeIds!: string[];
 }

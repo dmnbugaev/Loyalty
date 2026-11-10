@@ -14,6 +14,9 @@ import {
   loyaltyRules,
   members,
   outboxEvents,
+  promotionApplications,
+  promotions,
+  promotionRules,
   purchases,
   redemptionRequests,
   stores,
@@ -116,7 +119,10 @@ export class LedgerService {
           "No active accrual rule configured for this network",
         );
       }
-      const params = rule.parameters as AccrualParams;
+      // An active promotion for this store overrides the base rule
+      // (highest priority wins); the applied version is snapshotted.
+      const promotion = await this.activeAccrualPromotion(tx, input.tenantId, input.storeId);
+      const params = (promotion?.ruleParameters ?? rule.parameters) as AccrualParams;
       const points = computeAccrualPoints(input.amountMinor, params);
 
       let purchaseId: string | null = null;
@@ -180,13 +186,30 @@ export class LedgerService {
         source: input.source,
         purchaseId,
         idempotencyKey: input.idempotencyKey ?? null,
-        ruleSnapshot: {
-          ruleId: rule.id,
-          name: rule.name,
-          version: rule.version,
-          parameters: rule.parameters,
-        },
+        ruleSnapshot: promotion
+          ? {
+              promotionId: promotion.id,
+              title: promotion.title,
+              promotionVersion: promotion.version,
+              ruleType: "promotion.accrual_percent",
+              parameters: promotion.ruleParameters,
+            }
+          : {
+              ruleId: rule.id,
+              name: rule.name,
+              version: rule.version,
+              parameters: rule.parameters,
+            },
       });
+
+      if (promotion) {
+        await tx.insert(promotionApplications).values({
+          promotionId: promotion.id,
+          promotionVersion: promotion.version,
+          ledgerEntryId: entry.id,
+          memberId: input.memberId,
+        });
+      }
 
       return { replay: false, points, entry: toEntryDto(entry) };
     });
@@ -552,6 +575,41 @@ export class LedgerService {
         ),
       )
       .orderBy(loyaltyRules.priority)
+      .limit(1);
+    return row ?? null;
+  }
+
+  /**
+   * Active promotion with an accrual_percent rule for the store
+   * (promotions without store restrictions apply everywhere).
+   */
+  private async activeAccrualPromotion(tx: Db, tenantId: string, storeId: string) {
+    const [row] = await tx
+      .select({
+        id: promotions.id,
+        title: promotions.title,
+        version: promotions.version,
+        ruleParameters: promotionRules.parameters,
+      })
+      .from(promotions)
+      .innerJoin(promotionRules, eq(promotionRules.promotionId, promotions.id))
+      .where(
+        and(
+          eq(promotions.tenantId, tenantId),
+          eq(promotions.status, "active"),
+          eq(promotionRules.ruleType, "accrual_percent"),
+          or(isNull(promotions.startsAt), lte(promotions.startsAt, new Date())),
+          or(isNull(promotions.endsAt), gte(promotions.endsAt, new Date())),
+          sql`(
+            not exists (select 1 from promotion_stores ps where ps.promotion_id = ${promotions.id})
+            or exists (
+              select 1 from promotion_stores ps2
+              where ps2.promotion_id = ${promotions.id} and ps2.store_id = ${storeId}
+            )
+          )`,
+        ),
+      )
+      .orderBy(promotions.priority)
       .limit(1);
     return row ?? null;
   }
