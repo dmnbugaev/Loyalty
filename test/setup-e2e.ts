@@ -7,6 +7,9 @@ process.env.DATABASE_URL =
 process.env.JWT_SECRET ??= "test-secret-0123456789abcdef0123456789abcdef";
 process.env.AUTH_RATE_LIMIT_MAX = "3";
 process.env.AUTH_RATE_LIMIT_WINDOW_MS = "60000";
+process.env.OTP_ENCRYPTION_KEY ??= "1111111111111111111111111111111111111111111111111111111111111111";
+process.env.OTP_HMAC_SECRET ??= "2222222222222222222222222222222222222222222222222222222222222222";
+process.env.TELEGRAM_BOT_TOKEN_PROHOOK ??= "7000000001:TEST-token-for-e2e";
 
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";

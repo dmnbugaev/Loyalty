@@ -21,3 +21,12 @@ export const authRateLimitConfig = registerAs("authRateLimit", () => ({
     ? Number.parseInt(process.env.AUTH_RATE_LIMIT_WINDOW_MS, 10)
     : 15 * 60 * 1000,
 }));
+
+export const otpConfig = registerAs("otp", () => ({
+  encryptionKey: process.env.OTP_ENCRYPTION_KEY ?? "",
+  hmacSecret: process.env.OTP_HMAC_SECRET ?? "",
+}));
+
+export const devVerificationConfig = registerAs("devVerification", () => ({
+  console: process.env.DEV_VERIFICATION_CONSOLE === "true",
+}));

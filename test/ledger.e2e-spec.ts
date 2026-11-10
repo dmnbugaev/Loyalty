@@ -99,7 +99,18 @@ describe("Ledger engine (e2e)", () => {
       .expect(201);
     memberId = member.body.member.id as string;
     accountId = member.body.account.id as string;
+
+    // Stage C: redemptions require a bound messenger identity.
+    await bindTelegramIdentity(memberId);
   });
+
+  async function bindTelegramIdentity(memberId: string): Promise<void> {
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    await client`
+      insert into member_identities (member_id, provider, provider_user_id, verified_at)
+      values (${memberId}, 'telegram', ${`tg-${memberId.slice(0, 8)}`}, now())`;
+    await client.end();
+  }
 
   it("accrues 5% of a 1000₽ purchase exactly", async () => {
     const result = await request(app.getHttpServer())

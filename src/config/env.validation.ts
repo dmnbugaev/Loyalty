@@ -1,5 +1,13 @@
 import { plainToInstance } from "class-transformer";
-import { IsDefined, IsInt, IsOptional, IsString, Min, validateSync } from "class-validator";
+import {
+  IsDefined,
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  Min,
+  validateSync,
+} from "class-validator";
 
 /** Environment variables the app refuses to boot without (see nestjs-patterns). */
 class Env {
@@ -29,6 +37,18 @@ class Env {
   @IsInt()
   @Min(1000)
   AUTH_RATE_LIMIT_WINDOW_MS?: number;
+
+  @IsDefined()
+  @IsString()
+  OTP_ENCRYPTION_KEY!: string;
+
+  @IsDefined()
+  @IsString()
+  OTP_HMAC_SECRET!: string;
+
+  @IsOptional()
+  @IsIn(["true", "false", ""])
+  DEV_VERIFICATION_CONSOLE?: string;
 }
 
 /** Validates the whole env at boot instead of failing lazily per request. */

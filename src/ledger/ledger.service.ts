@@ -205,100 +205,108 @@ export class LedgerService {
         .limit(1);
       if (existing) return existing;
     }
+    return this.db.transaction((tx) => this.createRedemptionTx(tx, input));
+  }
 
-    return this.db.transaction(async (tx) => {
-      const account = await this.lockAccount(tx, input.accountId, input.tenantId);
-      await this.mustStore(tx, input.storeId, input.tenantId);
+  /** Transactional core — composed with challenge creation by verification. */
+  async createRedemptionTx(
+    tx: Db,
+    input: RedemptionInput,
+  ): Promise<RedemptionRequestRow> {
+    const account = await this.lockAccount(tx, input.accountId, input.tenantId);
+    await this.mustStore(tx, input.storeId, input.tenantId);
 
-      const caps = await this.activeRedemptionCap(tx, input.tenantId);
-      const violation = checkRedemptionLimits({
-        pointsRequested: input.pointsRequested,
-        purchaseAmountMinor: input.purchaseAmountMinor,
-        balance: account.balancePoints,
-        params: caps?.parameters as RedemptionCapParams | undefined,
-      });
-      if (violation === "over_balance") {
-        throw new ConflictException("Insufficient balance");
-      }
-      if (violation) {
-        throw new UnprocessableEntityException(
-          `Redemption limit violated: ${violation}`,
-        );
-      }
-
-      const [request] = await tx
-        .insert(redemptionRequests)
-        .values({
-          accountId: account.id,
-          tenantId: input.tenantId,
-          storeId: input.storeId,
-          employeeId: input.employeeId,
-          purchaseAmountMinor: input.purchaseAmountMinor,
-          pointsRequested: input.pointsRequested,
-          expiresAt: new Date(Date.now() + REDEMPTION_TTL_MINUTES * 60 * 1000),
-          idempotencyKey: input.idempotencyKey ?? null,
-        })
-        .returning();
-      return request;
+    const caps = await this.activeRedemptionCap(tx, input.tenantId);
+    const violation = checkRedemptionLimits({
+      pointsRequested: input.pointsRequested,
+      purchaseAmountMinor: input.purchaseAmountMinor,
+      balance: account.balancePoints,
+      params: caps?.parameters as RedemptionCapParams | undefined,
     });
+    if (violation === "over_balance") {
+      throw new ConflictException("Insufficient balance");
+    }
+    if (violation) {
+      throw new UnprocessableEntityException(
+        `Redemption limit violated: ${violation}`,
+      );
+    }
+
+    const [request] = await tx
+      .insert(redemptionRequests)
+      .values({
+        accountId: account.id,
+        tenantId: input.tenantId,
+        storeId: input.storeId,
+        employeeId: input.employeeId,
+        purchaseAmountMinor: input.purchaseAmountMinor,
+        pointsRequested: input.pointsRequested,
+        expiresAt: new Date(Date.now() + REDEMPTION_TTL_MINUTES * 60 * 1000),
+        idempotencyKey: input.idempotencyKey ?? null,
+      })
+      .returning();
+    return request;
   }
 
   /**
    * Completes a pending request: re-validates everything under locks and
-   * writes the compensating ledger entry. Called by the verification module
-   * after a successful code check (stage C) — the request lock serializes
-   * concurrent confirmations.
+   * writes the ledger entry. Public wrapper for direct use; the verification
+   * module composes completeRedemptionTx with its code check in one tx.
    */
   async completeRedemption(requestId: string): Promise<RedemptionRequestRow> {
-    return this.db.transaction(async (tx) => {
-      const request = await this.lockRequest(tx, requestId);
+    return this.db.transaction((tx) => this.completeRedemptionTx(tx, requestId));
+  }
 
-      if (request.status !== "pending_verification") {
-        throw new ConflictException(`Request is ${request.status}, not pending`);
-      }
-      if (request.expiresAt.getTime() <= Date.now()) {
-        await tx
-          .update(redemptionRequests)
-          .set({ status: "expired", updatedAt: new Date() })
-          .where(eq(redemptionRequests.id, requestId));
-        throw new ConflictException("Request expired");
-      }
+  async completeRedemptionTx(
+    tx: Db,
+    requestId: string,
+  ): Promise<RedemptionRequestRow> {
+    const request = await this.lockRequest(tx, requestId);
 
-      const account = await this.lockAccount(tx, request.accountId, request.tenantId);
-      const caps = await this.activeRedemptionCap(tx, request.tenantId);
-      const violation = checkRedemptionLimits({
-        pointsRequested: request.pointsRequested,
-        purchaseAmountMinor: request.purchaseAmountMinor,
-        balance: account.balancePoints,
-        params: caps?.parameters as RedemptionCapParams | undefined,
-      });
-      if (violation === "over_balance") {
-        throw new ConflictException("Insufficient balance");
-      }
-      if (violation) {
-        throw new UnprocessableEntityException(`Redemption limit violated: ${violation}`);
-      }
-
-      const entry = await this.insertEntry(tx, {
-        tenantId: request.tenantId,
-        accountId: account.id,
-        entryType: "redemption",
-        points: -request.pointsRequested,
-        balanceBefore: account.balancePoints,
-        storeId: request.storeId,
-        employeeId: request.employeeId,
-        source: "cashier_panel",
-        redemptionRequestId: request.id,
-      });
-
-      const [updated] = await tx
+    if (request.status !== "pending_verification") {
+      throw new ConflictException(`Request is ${request.status}, not pending`);
+    }
+    if (request.expiresAt.getTime() <= Date.now()) {
+      await tx
         .update(redemptionRequests)
-        .set({ status: "confirmed", updatedAt: new Date() })
-        .where(eq(redemptionRequests.id, requestId))
-        .returning();
-      void entry;
-      return updated;
+        .set({ status: "expired", updatedAt: new Date() })
+        .where(eq(redemptionRequests.id, requestId));
+      throw new ConflictException("Request expired");
+    }
+
+    const account = await this.lockAccount(tx, request.accountId, request.tenantId);
+    const caps = await this.activeRedemptionCap(tx, request.tenantId);
+    const violation = checkRedemptionLimits({
+      pointsRequested: request.pointsRequested,
+      purchaseAmountMinor: request.purchaseAmountMinor,
+      balance: account.balancePoints,
+      params: caps?.parameters as RedemptionCapParams | undefined,
     });
+    if (violation === "over_balance") {
+      throw new ConflictException("Insufficient balance");
+    }
+    if (violation) {
+      throw new UnprocessableEntityException(`Redemption limit violated: ${violation}`);
+    }
+
+    await this.insertEntry(tx, {
+      tenantId: request.tenantId,
+      accountId: account.id,
+      entryType: "redemption",
+      points: -request.pointsRequested,
+      balanceBefore: account.balancePoints,
+      storeId: request.storeId,
+      employeeId: request.employeeId,
+      source: "cashier_panel",
+      redemptionRequestId: request.id,
+    });
+
+    const [updated] = await tx
+      .update(redemptionRequests)
+      .set({ status: "confirmed", updatedAt: new Date() })
+      .where(eq(redemptionRequests.id, requestId))
+      .returning();
+    return updated;
   }
 
   async cancelRedemption(

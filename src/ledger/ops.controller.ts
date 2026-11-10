@@ -21,6 +21,15 @@ import { EmployeesService } from "../employees/employees.service.js";
 import { MembersService, type MemberCard } from "../members/members.service.js";
 import { LedgerService } from "./ledger.service.js";
 import { AdjustDto, AccrualDto, CancelRedemptionDto, RedemptionDto, RefundDto } from "./dto/ops.dto.js";
+import { IsString, Length } from "class-validator";
+import { VerificationService } from "../verification/verification.service.js";
+import { Ip } from "@nestjs/common";
+
+export class ConfirmRedemptionDto {
+  @IsString()
+  @Length(4, 12)
+  code!: string;
+}
 
 @Controller("ops")
 export class OpsController {
@@ -29,6 +38,7 @@ export class OpsController {
     private readonly membersService: MembersService,
     private readonly employeesService: EmployeesService,
     private readonly audit: AuditService,
+    private readonly verification: VerificationService,
   ) {}
 
   @Post("accruals")
@@ -77,7 +87,7 @@ export class OpsController {
     assertTenantAccess(actor, card.member.tenantId);
     await this.assertStoreAccess(actor, dto.storeId);
 
-    const request = await this.ledger.createRedemption({
+    const { request, channel } = await this.verification.startRedemption({
       tenantId: card.member.tenantId,
       accountId: card.account.id,
       storeId: dto.storeId,
@@ -91,7 +101,34 @@ export class OpsController {
       status: request.status,
       pointsRequested: request.pointsRequested,
       expiresAt: request.expiresAt,
+      channel,
+      message: "Код подтверждения отправлен покупателю",
     };
+  }
+
+  /** Cashier enters the code the member received in their messenger. */
+  @Post("redemptions/:id/confirm")
+  @HttpCode(HttpStatus.OK)
+  async confirmRedemption(
+    @Param("id", ParseUUIDPipe) id: string,
+    @Body() dto: ConfirmRedemptionDto,
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+    @Ip() ip: string,
+  ) {
+    const request = await this.ledger.findRequest(id);
+    assertTenantAccess(actor, request.tenantId);
+    return this.verification.confirm(id, dto.code, { ip });
+  }
+
+  @Post("redemptions/:id/resend")
+  async resendRedemption(
+    @Param("id", ParseUUIDPipe) id: string,
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+  ) {
+    const request = await this.ledger.findRequest(id);
+    assertTenantAccess(actor, request.tenantId);
+    const result = await this.verification.resend(id);
+    return { id, ...result, message: "Новый код отправлен покупателю" };
   }
 
   @Get("redemptions/:id")

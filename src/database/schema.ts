@@ -323,8 +323,13 @@ export const verificationChallenges = pgTable(
       .references(() => redemptionRequests.id, { onDelete: "cascade" }),
     channel: text().notNull(),
     memberIdentityId: memberIdentityColumn(),
-    /** Argon2/HMAC hash of the code; the code itself is never stored. */
+    /** HMAC-SHA256 of the code — used for verification. */
     codeHash: text().notNull(),
+    /**
+     * AES-256-GCM encrypted code for the outbox delivery worker (the raw
+     * code is never stored or logged in the clear). Null once consumed.
+     */
+    codeEncrypted: text(),
     attemptsUsed: integer().notNull().default(0),
     maxAttempts: integer().notNull().default(5),
     expiresAt: timestamp({ withTimezone: true, mode: "date" }).notNull(),
@@ -441,6 +446,47 @@ export const ledgerEntries = pgTable(
       "ledger_entries_source",
       sql`${t.source} in ('cashier_panel', 'miniapp', 'website', 'admin_panel', 'import', 'system')`,
     ),
+  ],
+);
+
+/* ------------------------------------------------------------------ */
+/* Messenger identity binding                                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * A member asks to bind their messenger account (from the Mini App, with
+ * server-verified initData). Staff approves it in person — a phone number
+ * alone must never grant access to an existing bonus profile.
+ */
+export const identityRequests = pgTable(
+  "identity_requests",
+  {
+    id: id(),
+    tenantId: uuid()
+      .notNull()
+      .references(() => tenants.id, { onDelete: "restrict" }),
+    provider: text().notNull(),
+    providerUserId: text().notNull(),
+    /** For staff display only. */
+    providerUsername: text(),
+    /** Claimed loyalty phone. */
+    phone: text().notNull(),
+    status: text().notNull().default("pending"),
+    /** Short code the member shows to staff to avoid mix-ups. */
+    pairingCode: text().notNull(),
+    /** Set on approval. */
+    memberId: uuid().references(() => members.id, { onDelete: "set null" }),
+    reviewedBy: uuid().references(() => employees.id, { onDelete: "set null" }),
+    reviewNote: text(),
+    createdAt: createdAt(),
+    reviewedAt: timestamp({ withTimezone: true, mode: "date" }),
+  },
+  (t) => [
+    index("identity_requests_tenant_status_idx").on(t.tenantId, t.status, t.createdAt),
+    uniqueIndex("identity_requests_pairing_key").on(t.pairingCode),
+    check("identity_requests_provider", sql`${t.provider} in ('telegram', 'max')`),
+    check("identity_requests_status", sql`${t.status} in ('pending', 'approved', 'rejected')`),
+    check("identity_requests_phone_format", sql`${t.phone} ~ '^7[0-9]{10}$'`),
   ],
 );
 
