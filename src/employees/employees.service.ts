@@ -1,8 +1,8 @@
-import { ConflictException, Inject, Injectable } from "@nestjs/common";
+import { ConflictException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { hash } from "@node-rs/argon2";
 import { eq } from "drizzle-orm";
 import { DB, type Db } from "../database/database.module.js";
-import { employees, employeeLoginHistory, tenants } from "../database/schema.js";
+import { employees, employeeLoginHistory, employeeStoreAccess, tenants } from "../database/schema.js";
 import type { CreateEmployeeDto } from "./dto/create-employee.dto.js";
 
 /** Argon2id parameters at OWASP level (same as the retail websites). */
@@ -61,6 +61,49 @@ export class EmployeesService {
       userAgent: meta.userAgent,
       success,
     });
+  }
+
+  /** tenantId null = all employees (super admin). Excludes password hashes. */
+  async list(tenantId: string | null): Promise<Omit<EmployeeRow, "passwordHash">[]> {
+    const rows = tenantId
+      ? await this.db.select().from(employees).where(eq(employees.tenantId, tenantId))
+      : await this.db.select().from(employees);
+    return rows.map(({ passwordHash: _omit, ...rest }) => rest);
+  }
+
+  async updateStatus(id: string, status: "active" | "disabled"): Promise<void> {
+    await this.db.update(employees).set({ status, updatedAt: new Date() }).where(eq(employees.id, id));
+  }
+
+  async setPassword(id: string, newPassword: string): Promise<void> {
+    const passwordHash = await hash(newPassword, ARGON2_OPTIONS);
+    await this.db
+      .update(employees)
+      .set({ passwordHash, updatedAt: new Date() })
+      .where(eq(employees.id, id));
+  }
+
+  /** Replaces the store access list atomically. Store ids must exist. */
+  async setStoreAccess(employeeId: string, storeIds: string[]): Promise<void> {
+    const employee = await this.findById(employeeId);
+    if (!employee) throw new NotFoundException("Employee not found");
+    await this.db.transaction(async (tx) => {
+      await tx.delete(employeeStoreAccess).where(eq(employeeStoreAccess.employeeId, employeeId));
+      if (storeIds.length > 0) {
+        await tx
+          .insert(employeeStoreAccess)
+          .values(storeIds.map((storeId) => ({ employeeId, storeId })));
+      }
+    });
+  }
+
+  /** Store ids the employee may operate in (empty = no restriction). */
+  async storeAccess(employeeId: string): Promise<string[]> {
+    const rows = await this.db
+      .select({ storeId: employeeStoreAccess.storeId })
+      .from(employeeStoreAccess)
+      .where(eq(employeeStoreAccess.employeeId, employeeId));
+    return rows.map((r) => r.storeId);
   }
 
   private async insert(dto: CreateEmployeeDto, passwordHash: string): Promise<EmployeeRow> {

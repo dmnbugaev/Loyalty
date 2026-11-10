@@ -7,7 +7,7 @@ import {
 } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
 import { JwtService } from "@nestjs/jwt";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { DB, type Db } from "../../database/database.module.js";
 import { employees } from "../../database/schema.js";
 import { PUBLIC_KEY } from "../decorators/public.decorator.js";
@@ -55,9 +55,9 @@ export class JwtAuthGuard implements CanActivate {
     const [row] = await this.db
       .select({ id: employees.id })
       .from(employees)
-      .where(eq(employees.id, payload.sub))
+      .where(and(eq(employees.id, payload.sub), eq(employees.status, "active")))
       .limit(1);
-    // Unknown or deleted employee: token no longer valid.
+    // Unknown, deleted or disabled employee: token no longer valid.
     if (!row) throw new UnauthorizedException();
 
     request.employee = {
