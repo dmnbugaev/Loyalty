@@ -463,6 +463,39 @@ export class LedgerService {
     };
   }
 
+  /**
+   * Reconciliation: every account balance must equal the sum of its ledger
+   * entries (ADR 0005 invariant). Returns mismatches for the admin panel.
+   */
+  async reconciliation(tenantId: string | null): Promise<{
+    accountsChecked: number;
+    mismatchCount: number;
+    mismatches: { accountId: string; balancePoints: number; ledgerSum: number }[];
+  }> {
+    const rows = (await this.db.execute(sql`
+      with sums as (
+        select account_id, sum(points)::int as s
+        from ledger_entries
+        ${tenantId ? sql`where tenant_id = ${tenantId}` : sql``}
+        group by account_id
+      )
+      select a.id as account_id, a.balance_points, coalesce(s.s, 0)::int as ledger_sum
+      from accounts a
+      left join sums s on s.account_id = a.id
+      ${tenantId ? sql`where a.tenant_id = ${tenantId}` : sql``}
+    `)) as unknown as { rows: { account_id: string; balance_points: number; ledger_sum: number }[] };
+
+    const all = rows.rows ?? (rows as unknown as { account_id: string; balance_points: number; ledger_sum: number }[]);
+    const mismatches = all
+      .filter((r) => r.balance_points !== r.ledger_sum)
+      .map((r) => ({
+        accountId: r.account_id,
+        balancePoints: r.balance_points,
+        ledgerSum: r.ledger_sum,
+      }));
+    return { accountsChecked: all.length, mismatchCount: mismatches.length, mismatches };
+  }
+
   /* ---------------------------------------------------------------- */
   /* Internals                                                         */
   /* ---------------------------------------------------------------- */
