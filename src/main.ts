@@ -14,6 +14,7 @@ async function bootstrap() {
     }),
   );
 
+  app.setGlobalPrefix("v1", { exclude: ["health"] });
   app.enableShutdownHooks();
   await app.listen(process.env.PORT ?? 3000);
 }

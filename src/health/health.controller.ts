@@ -5,11 +5,14 @@ import {
   ServiceUnavailableException,
 } from "@nestjs/common";
 import { sql } from "drizzle-orm";
+import { Public } from "../auth/decorators/public.decorator.js";
 import { DB, type Db } from "../database/database.module.js";
 
 @Controller("health")
 export class HealthController {
   constructor(@Inject(DB) private readonly db: Db) {}
+
+  @Public()
 
   /** Liveness + database readiness for MonitorBot and the reverse proxy. */
   @Get()

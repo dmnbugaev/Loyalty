@@ -12,9 +12,23 @@ class Env {
   @Min(1)
   PORT?: number;
 
+  @IsDefined()
+  @IsString()
+  JWT_SECRET!: string;
+
   @IsOptional()
   @IsString()
-  JWT_SECRET?: string;
+  JWT_EXPIRES_IN?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  AUTH_RATE_LIMIT_MAX?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1000)
+  AUTH_RATE_LIMIT_WINDOW_MS?: number;
 }
 
 /** Validates the whole env at boot instead of failing lazily per request. */
