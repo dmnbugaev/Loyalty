@@ -4,15 +4,30 @@
 
 - Всегда отвечай пользователю на русском языке, независимо от языка промпта, кода или документации.
 - Код, идентификаторы, комментарии в коде и сообщения коммитов — на английском, если пользователь не попросил иначе.
-- Доменные термины в обсуждении — по-русски, в коде — английские эквиваленты из `GLOSSARY.md` (Member, Points, Accrual, Redemption, Reward, Tier).
+- Доменные термины в обсуждении — по-русски, в коде — английские эквиваленты из `GLOSSARY.md` (Tenant, Store, Employee, Member, Account, Points, Ledger Entry, Accrual, Redemption, Redemption Request, Verification Code, Promotion, Eligibility Policy).
 
 ## Проект
 
-Программа лояльности. Стек зафиксирован в `docs/adr/0002-nestjs-postgres-stack.md`:
+Программа лояльности для сетей ProHook и Бункер (замена «Тейки», дедлайн 2026-12-15). Стек зафиксирован в ADR `docs/adr/`:
 
-- Backend: NestJS (TypeScript, ESM — относительные импорты заканчиваются на `.js`), тесты — Vitest (`vi.fn()`, не `jest.fn()`), линтер — oxlint, форматтер — prettier
-- БД: PostgreSQL 18 в Docker Compose (`compose.yaml`, сервис `db`)
-- Локальный запуск: `cp .env.example .env` → `docker compose up -d db` → `npm run start:dev`
+- Backend: NestJS 12 (TypeScript, ESM — относительные импорты заканчиваются на `.js`), тесты — Vitest (`vi.fn()`, не `jest.fn()`), линтер — oxlint, форматтер — prettier
+- БД: PostgreSQL (prod — 18 в Docker Compose), ORM — Drizzle (ADR 0003), схема — `src/database/schema.ts`, миграции — SQL в `drizzle/`
+- Локальная БД: Docker на этой машине НЕТ. Поднят Homebrew PostgreSQL 16 на порту 5433 (базы `loyalty`, `loyalty_test`), `.env` уже указывает на него. Старт: `/opt/homebrew/opt/postgresql@16/bin/pg_ctl -D /opt/homebrew/var/postgresql@16 -o "-p 5433" -l /tmp/loyalty-pg16.log start`, стоп — то же с `stop`. На порту 5432 — чужой PostgreSQL, не трогать.
+- Схема переносима между PG16/PG18: PK — `uuidv7()` (нативная в PG18; для PG16 совместимая функция создаётся в начале `drizzle/0000_*.sql`).
+
+## Команды
+
+- `npm run start:dev` — запуск; `npm run build` — сборка; `npm test` — unit; `npm run test:e2e` — e2e
+- `npm run lint` — oxlint (type-aware); `npx tsc --noEmit -p tsconfig.json` — типчек
+- `npm run db:generate` — сгенерировать миграцию из `src/database/schema.ts` (перед этим правь схему, не SQL вручную); `npm run db:migrate` — применить (читает `DATABASE_URL`); `npm run db:studio` — Drizzle Studio
+
+## Архитектура и данные
+
+- Мультиарендность: `tenant_id` на всех бизнес-сущностях, изоляция в слое сервисов/guards (ADR 0004). Один телефон/Telegram может быть Member в обеих сетях.
+- Ledger (ADR 0005): баллы — `integer`, деньги — копейки `bigint`, float запрещён. Проводки append-only: отмены — компенсирующие записи (`related_entry_id`), ничего не удалять/не менять. CHECK-цепочка `balance_after = balance_before + points`, баланс ≥ 0. Идемпотентность — уникальный `idempotency_key`.
+- БД-слой: глобальный `DatabaseModule` (`src/database/`), инъекция `@Inject(DB) db: Db` (postgres.js + Drizzle, `casing: "snake_case"` — имена колонок в TS camelCase).
+- Конфиг: `ConfigModule` валидирует env при старте (`src/config/env.validation.ts`); ключи — `database.url`, `app.port` (`registerAs`).
+- Прежде чем менять схему/транзакции/правила лояльности — прочитай `docs/architecture/DATABASE.md` (ER, ключевые транзакции) и `docs/architecture/EXISTING_SYSTEM_AUDIT.md` (интеграции, блокеры).
 
 ## Маршрутизация скилов
 
@@ -29,6 +44,7 @@
 
 ## Правила разработки
 
+- Коммить после каждого завершённого этапа работы (стадии плана A–G, крупные вехи); сообщения коммитов — на английском. Push не делать без просьбы пользователя.
 - Новые термины предметной области фиксируй в `GLOSSARY.md` сразу, как только термин устоялся.
 - Значимые архитектурные решения оформляй как ADR в `docs/adr/` (критерии и формат — в скиле `domain-modeling`).
 - Схему БД и миграции делай до кода приложения, опираясь на скил `supabase-postgres-best-practices`.

@@ -1,0 +1,656 @@
+import { sql } from "drizzle-orm";
+import {
+  bigint,
+  boolean,
+  check,
+  date,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+  type AnyPgColumn,
+} from "drizzle-orm/pg-core";
+
+/**
+ * Loyalty platform schema (see docs/architecture/DATABASE.md, ADR 0004/0005).
+ *
+ * Conventions: uuidv7 primary keys (native in PostgreSQL 18; a compatible
+ * function with the same name is created for dev on PostgreSQL 16 in the
+ * first migration), snake_case names via drizzle casing, money as kopecks
+ * (bigint), points as integers, timestamptz everywhere.
+ */
+
+const id = () => uuid().primaryKey().default(sql`uuidv7()`);
+const createdAt = () =>
+  timestamp({ withTimezone: true, mode: "date" }).notNull().defaultNow();
+const updatedAt = () =>
+  timestamp({ withTimezone: true, mode: "date" }).notNull().defaultNow();
+
+/* ------------------------------------------------------------------ */
+/* Tenants, stores, employees                                          */
+/* ------------------------------------------------------------------ */
+
+export const tenants = pgTable(
+  "tenants",
+  {
+    id: id(),
+    slug: text().notNull(),
+    name: text().notNull(),
+    status: text().notNull().default("active"),
+    /** Network-level defaults: accrual percent, redemption caps, code TTL… */
+    settings: jsonb().notNull().default(sql`'{}'::jsonb`),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("tenants_slug_key").on(t.slug),
+    check("tenants_slug_format", sql`${t.slug} ~ '^[a-z0-9-]+$'`),
+    check("tenants_status", sql`${t.status} in ('active', 'suspended')`),
+  ],
+);
+
+export const stores = pgTable(
+  "stores",
+  {
+    id: id(),
+    tenantId: uuid()
+      .notNull()
+      .references(() => tenants.id, { onDelete: "restrict" }),
+    /** MoySklad store UUID, when the point exists there. */
+    externalId: text(),
+    name: text().notNull(),
+    address: text().notNull(),
+    city: text().notNull(),
+    status: text().notNull().default("active"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("stores_tenant_idx").on(t.tenantId),
+    uniqueIndex("stores_tenant_external_key")
+      .on(t.tenantId, t.externalId)
+      .where(sql`external_id is not null`),
+    check("stores_status", sql`${t.status} in ('active', 'closed')`),
+  ],
+);
+
+export const employees = pgTable(
+  "employees",
+  {
+    id: id(),
+    /** NULL only for platform-level super admins. */
+    tenantId: uuid().references(() => tenants.id, { onDelete: "restrict" }),
+    login: text().notNull(),
+    passwordHash: text().notNull(),
+    fullName: text().notNull(),
+    role: text().notNull(),
+    status: text().notNull().default("active"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("employees_login_key").on(t.login),
+    index("employees_tenant_idx").on(t.tenantId),
+    check(
+      "employees_role",
+      sql`${t.role} in ('super_admin', 'tenant_admin', 'manager', 'cashier')`,
+    ),
+    check("employees_status", sql`${t.status} in ('active', 'disabled')`),
+  ],
+);
+
+export const employeeStoreAccess = pgTable(
+  "employee_store_access",
+  {
+    employeeId: uuid()
+      .notNull()
+      .references(() => employees.id, { onDelete: "cascade" }),
+    storeId: uuid()
+      .notNull()
+      .references(() => stores.id, { onDelete: "cascade" }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.employeeId, t.storeId] }),
+    index("employee_store_access_store_idx").on(t.storeId),
+  ],
+);
+
+export const employeeLoginHistory = pgTable(
+  "employee_login_history",
+  {
+    id: id(),
+    employeeId: uuid()
+      .notNull()
+      .references(() => employees.id, { onDelete: "cascade" }),
+    ip: text(),
+    userAgent: text(),
+    success: boolean().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("employee_login_history_employee_idx").on(t.employeeId, t.createdAt)],
+);
+
+/* ------------------------------------------------------------------ */
+/* Members                                                             */
+/* ------------------------------------------------------------------ */
+
+export const members = pgTable(
+  "members",
+  {
+    id: id(),
+    tenantId: uuid()
+      .notNull()
+      .references(() => tenants.id, { onDelete: "restrict" }),
+    /** Normalized phone: 7XXXXXXXXXX. */
+    phone: text().notNull(),
+    lastName: text(),
+    firstName: text(),
+    middleName: text(),
+    /** ISO date, nullable: import may not know it. */
+    birthDate: date({ mode: "string" }),
+    status: text().notNull().default("active"),
+    source: text().notNull(),
+    /** External card refs: { teycaUserId?, msCounterpartyId? }. */
+    externalRefs: jsonb().notNull().default(sql`'{}'::jsonb`),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("members_tenant_phone_key").on(t.tenantId, t.phone),
+    index("members_tenant_status_idx").on(t.tenantId, t.status),
+    check("members_phone_format", sql`${t.phone} ~ '^7[0-9]{10}$'`),
+    check("members_status", sql`${t.status} in ('active', 'blocked')`),
+    check(
+      "members_source",
+      sql`${t.source} in ('miniapp_telegram', 'miniapp_max', 'website', 'admin_panel', 'import_teyca', 'import_moysklad', 'manual')`,
+    ),
+  ],
+);
+
+export const memberIdentities = pgTable(
+  "member_identities",
+  {
+    id: id(),
+    memberId: uuid()
+      .notNull()
+      .references(() => members.id, { onDelete: "cascade" }),
+    provider: text().notNull(),
+    providerUserId: text().notNull(),
+    /** When the owner proved control of the messenger account. */
+    verifiedAt: timestamp({ withTimezone: true, mode: "date" }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("member_identities_member_provider_key").on(t.memberId, t.provider),
+    index("member_identities_provider_uid_idx").on(t.provider, t.providerUserId),
+    check("member_identities_provider", sql`${t.provider} in ('telegram', 'max')`),
+  ],
+);
+
+export const memberConsents = pgTable(
+  "member_consents",
+  {
+    id: id(),
+    memberId: uuid()
+      .notNull()
+      .references(() => members.id, { onDelete: "cascade" }),
+    consentType: text().notNull(),
+    version: text().notNull(),
+    grantedAt: timestamp({ withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    revokedAt: timestamp({ withTimezone: true, mode: "date" }),
+  },
+  (t) => [index("member_consents_member_idx").on(t.memberId, t.consentType)],
+);
+
+/* ------------------------------------------------------------------ */
+/* Accounts and ledger                                                 */
+/* ------------------------------------------------------------------ */
+
+export const accounts = pgTable(
+  "accounts",
+  {
+    id: id(),
+    memberId: uuid()
+      .notNull()
+      .references(() => members.id, { onDelete: "restrict" }),
+    tenantId: uuid()
+      .notNull()
+      .references(() => tenants.id, { onDelete: "restrict" }),
+    status: text().notNull().default("active"),
+    /** Must always equal the sum of ledger entries (reconciliation job). */
+    balancePoints: integer().notNull().default(0),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("accounts_member_key").on(t.memberId),
+    index("accounts_tenant_status_idx").on(t.tenantId, t.status),
+    check("accounts_status", sql`${t.status} in ('active', 'blocked')`),
+    check("accounts_balance_non_negative", sql`${t.balancePoints} >= 0`),
+  ],
+);
+
+export const purchases = pgTable(
+  "purchases",
+  {
+    id: id(),
+    tenantId: uuid()
+      .notNull()
+      .references(() => tenants.id, { onDelete: "restrict" }),
+    storeId: uuid()
+      .notNull()
+      .references(() => stores.id, { onDelete: "restrict" }),
+    memberId: uuid()
+      .notNull()
+      .references(() => members.id, { onDelete: "restrict" }),
+    /** Receipt number or another sale identifier, unique per store. */
+    externalRef: text(),
+    /** Purchase amount in kopecks. */
+    amountMinor: bigint({ mode: "number" }).notNull(),
+    purchasedAt: timestamp({ withTimezone: true, mode: "date" }).notNull(),
+    recordedBy: uuid().references(() => employees.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("purchases_tenant_store_ref_key")
+      .on(t.tenantId, t.storeId, t.externalRef)
+      .where(sql`external_ref is not null`),
+    index("purchases_member_idx").on(t.memberId, t.purchasedAt),
+    index("purchases_store_idx").on(t.storeId, t.purchasedAt),
+    check("purchases_amount_positive", sql`${t.amountMinor} > 0`),
+  ],
+);
+
+export const redemptionRequests = pgTable(
+  "redemption_requests",
+  {
+    id: id(),
+    accountId: uuid()
+      .notNull()
+      .references(() => accounts.id, { onDelete: "restrict" }),
+    tenantId: uuid()
+      .notNull()
+      .references(() => tenants.id, { onDelete: "restrict" }),
+    storeId: uuid()
+      .notNull()
+      .references(() => stores.id, { onDelete: "restrict" }),
+    employeeId: uuid()
+      .notNull()
+      .references(() => employees.id, { onDelete: "restrict" }),
+    /** Purchase amount in kopecks (what the redemption is applied to). */
+    purchaseAmountMinor: bigint({ mode: "number" }).notNull(),
+    pointsRequested: integer().notNull(),
+    status: text().notNull().default("pending_verification"),
+    expiresAt: timestamp({ withTimezone: true, mode: "date" }).notNull(),
+    cancelReason: text(),
+    idempotencyKey: text(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("redemption_requests_account_idx").on(t.accountId, t.createdAt),
+    index("redemption_requests_status_expires_idx").on(t.status, t.expiresAt),
+    index("redemption_requests_tenant_idx").on(t.tenantId, t.createdAt),
+    uniqueIndex("redemption_requests_idempotency_key")
+      .on(t.idempotencyKey)
+      .where(sql`idempotency_key is not null`),
+    check(
+      "redemption_requests_status",
+      sql`${t.status} in ('pending_verification', 'confirmed', 'cancelled', 'expired', 'rejected')`,
+    ),
+    check("redemption_requests_points_positive", sql`${t.pointsRequested} > 0`),
+    check("redemption_requests_amount_positive", sql`${t.purchaseAmountMinor} > 0`),
+  ],
+);
+
+export const memberIdentityColumn = () =>
+  uuid()
+    .notNull()
+    .references(() => memberIdentities.id, { onDelete: "restrict" });
+
+export const verificationChallenges = pgTable(
+  "verification_challenges",
+  {
+    id: id(),
+    redemptionRequestId: uuid()
+      .notNull()
+      .references(() => redemptionRequests.id, { onDelete: "cascade" }),
+    channel: text().notNull(),
+    memberIdentityId: memberIdentityColumn(),
+    /** Argon2/HMAC hash of the code; the code itself is never stored. */
+    codeHash: text().notNull(),
+    attemptsUsed: integer().notNull().default(0),
+    maxAttempts: integer().notNull().default(5),
+    expiresAt: timestamp({ withTimezone: true, mode: "date" }).notNull(),
+    consumedAt: timestamp({ withTimezone: true, mode: "date" }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("verification_challenges_active_key")
+      .on(t.redemptionRequestId)
+      .where(sql`consumed_at is null`),
+    index("verification_challenges_expires_idx").on(t.expiresAt),
+    check("verification_challenges_channel", sql`${t.channel} in ('telegram', 'max')`),
+    check("verification_challenges_attempts", sql`${t.attemptsUsed} >= 0 and ${t.maxAttempts} between 1 and 20`),
+  ],
+);
+
+export const verificationAttempts = pgTable(
+  "verification_attempts",
+  {
+    id: id(),
+    challengeId: uuid()
+      .notNull()
+      .references(() => verificationChallenges.id, { onDelete: "cascade" }),
+    outcome: text().notNull(),
+    ip: text(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("verification_attempts_challenge_idx").on(t.challengeId, t.createdAt),
+    check(
+      "verification_attempts_outcome",
+      sql`${t.outcome} in ('ok', 'wrong_code', 'expired', 'no_attempts', 'cancelled')`,
+    ),
+  ],
+);
+
+export const loyaltyRules = pgTable(
+  "loyalty_rules",
+  {
+    id: id(),
+    tenantId: uuid()
+      .notNull()
+      .references(() => tenants.id, { onDelete: "restrict" }),
+    name: text().notNull(),
+    ruleType: text().notNull(),
+    parameters: jsonb().notNull(),
+    priority: integer().notNull().default(100),
+    status: text().notNull().default("draft"),
+    validFrom: timestamp({ withTimezone: true, mode: "date" }),
+    validTo: timestamp({ withTimezone: true, mode: "date" }),
+    version: integer().notNull().default(1),
+    createdBy: uuid().references(() => employees.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("loyalty_rules_tenant_status_idx").on(t.tenantId, t.status, t.priority),
+    check("loyalty_rules_status", sql`${t.status} in ('draft', 'active', 'archived')`),
+  ],
+);
+
+export const ledgerEntries = pgTable(
+  "ledger_entries",
+  {
+    id: id(),
+    accountId: uuid()
+      .notNull()
+      .references(() => accounts.id, { onDelete: "restrict" }),
+    tenantId: uuid()
+      .notNull()
+      .references(() => tenants.id, { onDelete: "restrict" }),
+    entryType: text().notNull(),
+    /** Signed delta, never zero. */
+    points: integer().notNull(),
+    balanceBefore: integer().notNull(),
+    balanceAfter: integer().notNull(),
+    storeId: uuid().references(() => stores.id, { onDelete: "restrict" }),
+    /** Initiator; NULL for system/import entries. */
+    employeeId: uuid().references(() => employees.id, { onDelete: "set null" }),
+    source: text().notNull(),
+    purchaseId: uuid().references(() => purchases.id, { onDelete: "restrict" }),
+    redemptionRequestId: uuid().references(() => redemptionRequests.id, {
+      onDelete: "restrict",
+    }),
+    /** Compensating entry link (refunds, corrections). */
+    relatedEntryId: uuid().references((): AnyPgColumn => ledgerEntries.id, {
+      onDelete: "restrict",
+    }),
+    /** Mandatory for manual adjustments. */
+    reason: text(),
+    /** Applied rule snapshot (loyalty rule / promotion version). */
+    ruleSnapshot: jsonb(),
+    idempotencyKey: text(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("ledger_entries_account_created_idx").on(t.accountId, t.createdAt),
+    index("ledger_entries_tenant_created_idx").on(t.tenantId, t.createdAt),
+    index("ledger_entries_store_idx").on(t.storeId, t.createdAt),
+    index("ledger_entries_employee_idx").on(t.employeeId, t.createdAt),
+    uniqueIndex("ledger_entries_idempotency_key")
+      .on(t.idempotencyKey)
+      .where(sql`idempotency_key is not null`),
+    check(
+      "ledger_entries_type",
+      sql`${t.entryType} in ('accrual', 'redemption', 'refund', 'adjustment', 'expire', 'import_opening')`,
+    ),
+    check("ledger_entries_points_nonzero", sql`${t.points} <> 0`),
+    check(
+      "ledger_entries_balance_chain",
+      sql`${t.balanceAfter} = ${t.balanceBefore} + ${t.points} and ${t.balanceBefore} >= 0 and ${t.balanceAfter} >= 0`,
+    ),
+    check(
+      "ledger_entries_source",
+      sql`${t.source} in ('cashier_panel', 'miniapp', 'website', 'admin_panel', 'import', 'system')`,
+    ),
+  ],
+);
+
+/* ------------------------------------------------------------------ */
+/* Promotions                                                          */
+/* ------------------------------------------------------------------ */
+
+export const promotions = pgTable(
+  "promotions",
+  {
+    id: id(),
+    tenantId: uuid()
+      .notNull()
+      .references(() => tenants.id, { onDelete: "restrict" }),
+    title: text().notNull(),
+    description: text(),
+    status: text().notNull().default("draft"),
+    startsAt: timestamp({ withTimezone: true, mode: "date" }),
+    endsAt: timestamp({ withTimezone: true, mode: "date" }),
+    timezone: text().notNull().default("Europe/Moscow"),
+    priority: integer().notNull().default(100),
+    stackable: boolean().notNull().default(false),
+    /** Per-member and total usage limits. */
+    limits: jsonb().notNull().default(sql`'{}'::jsonb`),
+    /** Audience segments (e.g. birth-month, new members). */
+    audience: jsonb().notNull().default(sql`'{}'::jsonb`),
+    version: integer().notNull().default(1),
+    createdBy: uuid().references(() => employees.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("promotions_tenant_status_idx").on(t.tenantId, t.status),
+    index("promotions_status_starts_idx").on(t.status, t.startsAt),
+    check(
+      "promotions_status",
+      sql`${t.status} in ('draft', 'scheduled', 'active', 'suspended', 'finished', 'archived')`,
+    ),
+    check("promotions_period", sql`${t.startsAt} is null or ${t.endsAt} is null or ${t.endsAt} > ${t.startsAt}`),
+  ],
+);
+
+export const promotionStores = pgTable(
+  "promotion_stores",
+  {
+    promotionId: uuid()
+      .notNull()
+      .references(() => promotions.id, { onDelete: "cascade" }),
+    storeId: uuid()
+      .notNull()
+      .references(() => stores.id, { onDelete: "cascade" }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.promotionId, t.storeId] }),
+    index("promotion_stores_store_idx").on(t.storeId),
+  ],
+);
+
+export const promotionRules = pgTable(
+  "promotion_rules",
+  {
+    id: id(),
+    promotionId: uuid()
+      .notNull()
+      .references(() => promotions.id, { onDelete: "cascade" }),
+    ruleType: text().notNull(),
+    parameters: jsonb().notNull(),
+  },
+  (t) => [index("promotion_rules_promotion_idx").on(t.promotionId)],
+);
+
+export const promotionApplications = pgTable(
+  "promotion_applications",
+  {
+    id: id(),
+    promotionId: uuid()
+      .notNull()
+      .references(() => promotions.id, { onDelete: "restrict" }),
+    /** Promotion version at the moment of application (historical truth). */
+    promotionVersion: integer().notNull(),
+    ledgerEntryId: uuid()
+      .notNull()
+      .references(() => ledgerEntries.id, { onDelete: "restrict" }),
+    memberId: uuid()
+      .notNull()
+      .references(() => members.id, { onDelete: "restrict" }),
+    appliedAt: timestamp({ withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("promotion_applications_entry_key").on(t.ledgerEntryId),
+    index("promotion_applications_promotion_idx").on(t.promotionId, t.memberId),
+    index("promotion_applications_member_idx").on(t.memberId),
+  ],
+);
+
+/* ------------------------------------------------------------------ */
+/* Cross-cutting services                                              */
+/* ------------------------------------------------------------------ */
+
+export const auditLogs = pgTable(
+  "audit_logs",
+  {
+    id: id(),
+    tenantId: uuid().references(() => tenants.id, { onDelete: "restrict" }),
+    actorType: text().notNull(),
+    actorId: uuid(),
+    action: text().notNull(),
+    entityType: text(),
+    entityId: uuid(),
+    details: jsonb(),
+    ip: text(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("audit_logs_tenant_created_idx").on(t.tenantId, t.createdAt),
+    index("audit_logs_entity_idx").on(t.entityType, t.entityId),
+    check("audit_logs_actor_type", sql`${t.actorType} in ('employee', 'system', 'member')`),
+  ],
+);
+
+export const importBatches = pgTable(
+  "import_batches",
+  {
+    id: id(),
+    tenantId: uuid()
+      .notNull()
+      .references(() => tenants.id, { onDelete: "restrict" }),
+    source: text().notNull(),
+    fileName: text(),
+    dryRun: boolean().notNull().default(true),
+    status: text().notNull().default("pending"),
+    stats: jsonb(),
+    createdBy: uuid().references(() => employees.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+    completedAt: timestamp({ withTimezone: true, mode: "date" }),
+  },
+  (t) => [
+    index("import_batches_tenant_idx").on(t.tenantId, t.createdAt),
+    check("import_batches_source", sql`${t.source} in ('teyca', 'moysklad')`),
+    check(
+      "import_batches_status",
+      sql`${t.status} in ('pending', 'processing', 'completed', 'failed')`,
+    ),
+  ],
+);
+
+export const importedRecords = pgTable(
+  "imported_records",
+  {
+    id: id(),
+    batchId: uuid()
+      .notNull()
+      .references(() => importBatches.id, { onDelete: "cascade" }),
+    rowIndex: integer().notNull(),
+    raw: jsonb().notNull(),
+    outcome: text().notNull(),
+    message: text(),
+    memberId: uuid().references(() => members.id, { onDelete: "set null" }),
+    openingEntryId: uuid().references(() => ledgerEntries.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("imported_records_batch_idx").on(t.batchId, t.rowIndex),
+    check(
+      "imported_records_outcome",
+      sql`${t.outcome} in ('imported', 'skipped', 'error')`,
+    ),
+  ],
+);
+
+export const outboxEvents = pgTable(
+  "outbox_events",
+  {
+    id: id(),
+    eventType: text().notNull(),
+    payload: jsonb().notNull(),
+    status: text().notNull().default("pending"),
+    attempts: integer().notNull().default(0),
+    nextAttemptAt: timestamp({ withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    lastError: text(),
+    sentAt: timestamp({ withTimezone: true, mode: "date" }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("outbox_events_status_next_idx").on(t.status, t.nextAttemptAt),
+    check(
+      "outbox_events_status",
+      sql`${t.status} in ('pending', 'processing', 'sent', 'failed')`,
+    ),
+  ],
+);
+
+export const systemSettings = pgTable("system_settings", {
+  key: text().primaryKey(),
+  value: jsonb().notNull(),
+  description: text(),
+  updatedAt: updatedAt(),
+});
+
+export const idempotencyKeys = pgTable(
+  "idempotency_keys",
+  {
+    key: text().primaryKey(),
+    requestHash: text().notNull(),
+    responseStatus: integer(),
+    responseBody: jsonb(),
+    createdAt: createdAt(),
+    expiresAt: timestamp({ withTimezone: true, mode: "date" }).notNull(),
+  },
+  (t) => [index("idempotency_keys_expires_idx").on(t.expiresAt)],
+);
