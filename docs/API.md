@@ -1,0 +1,122 @@
+# Loyalty API
+
+Версия: 1 (этапы B–E). Все эндпоинты — JSON, базовый префикс `/v1`, кроме `/health`.
+Ошибки — стандартная форма Nest (`statusCode`, `message`, `error`), сообщения
+клиентских ошибок на русском. Изменяющие операции принимают
+`idempotencyKey` (8–128 символов): повтор запроса с тем же ключом возвращает
+уже созданный результат без дублирования.
+
+## Аутентификация
+
+| Канал | Механизм | Кому |
+| --- | --- | --- |
+| Сотрудники (админка/операции) | `Authorization: Bearer <JWT>` из `POST /v1/auth/login` | админ-панель |
+| Mini App серверы | проверка подписи Telegram initData на каждом запросе | бэкенды мини-приложений |
+| Сайты (личные кабинеты) | `X-Service-Token` + `tenantSlug` (токен выдаётся в env Loyalty) | бэкенды сайтов |
+
+## Интеграции (этап E)
+
+### Mini App — данные участника
+
+Mini App бэкенд проксирует запрос, передавая `initData` как есть. Loyalty
+проверяет подпись токеном бота этой сети (`TELEGRAM_BOT_TOKEN_<SLUG>`) и
+находит участника по привязанному Telegram (см. «Привязки» ниже).
+
+```
+POST /v1/integrations/miniapp/loyalty
+  { "tenantSlug": "prohook", "initData": "..." }
+→ 200
+  { "status": "bound",
+    "member": { "id", "phone", "firstName", "lastName", "middleName", "birthDate", "status" },
+    "account": { "balancePoints", "status" },
+    "history": [ { "id", "entryType", "points", "balanceAfter", "createdAt", "reason" } ],  // последние 20
+    "pendingRedemption": { "id", "pointsRequested", "expiresAt", "storeName" } | null }
+→ 200 { "status": "not_bound", "message": "…обратитесь на кассу…" }  // Telegram не привязан
+→ 401 неверная подпись initData; 503 бот сети не настроен
+```
+
+`pendingRedemption` показывает покупателю, что прямо сейчас запрошено
+списание — защита от несанкционированных операций.
+
+### Mini App — обновление профиля участником
+
+```
+POST /v1/integrations/miniapp/profile
+  { "tenantSlug", "initData", "firstName?", "lastName?", "middleName?", "birthDate?" }
+→ 200 { "status": "updated" }
+```
+
+### Mini App — заявка на привязку Telegram (этап C)
+
+```
+POST /v1/integrations/miniapp/identity-requests
+  { "tenantSlug", "initData", "phone" }
+→ 201 { "status": "pending", "requestId", "pairingCode" }   // код показать на кассе
+→ 201 { "status": "already_bound" }
+```
+
+Привязку подтверждает администратор сети в панели (проверка личности в
+магазине) — `POST /v1/identity-requests/:id/approve`.
+
+### Сайты — баланс и история (личный кабинет)
+
+Вызывается бэкендом сайта только для его авторизованного пользователя;
+телефон сам по себе ничего не раскрывает — сервисный токен обязателен.
+
+```
+GET /v1/integrations/website/balance?tenantSlug=prohook&phone=79001112233
+  X-Service-Token: <WEBSITE_API_TOKEN_PROHOOK>
+→ 200 { "balancePoints", "status", "memberStatus", "updatedAt" }
+→ 404 участник не найден
+
+GET /v1/integrations/website/history?tenantSlug=prohook&phone=…&limit=20
+  X-Service-Token: …
+→ 200 { "items": [ { "id", "entryType", "points", "balanceAfter", "createdAt", "reason" } ] }
+```
+
+Токены: `WEBSITE_API_TOKEN_PROHOOK`, `WEBSITE_API_TOKEN_BUNKER` в env Loyalty
+и в env бэкенда сайта; ротация — перевыпуск env с обеих сторон.
+
+## Основные группы (для админ-панели)
+
+| Группа | Эндпоинты | Роли |
+| --- | --- | --- |
+| Аутентификация | `POST /v1/auth/login` (public), `GET /v1/auth/me` | — |
+| Сети | `POST/GET/PATCH /v1/tenants` | super_admin (управление), tenant_admin/manager (просмотр своей) |
+| Магазины | `POST/GET/PATCH /v1/stores` | super_admin, tenant_admin (+ чтение cashier) |
+| Сотрудники | `POST/GET /v1/employees`, `PATCH …/:id/status|password|stores` | super_admin, tenant_admin |
+| Покупатели | `POST/GET /v1/members`, `GET /v1/members/search`, `PATCH …/:id(/status)` | cashier+ (создание/поиск), tenant_admin+ (блокировка) |
+| Операции | `POST /v1/ops/accruals`, `POST /v1/ops/redemptions` (+`/confirm`, `/resend`, `/cancel`), `GET …/accounts/:memberId/entries` | cashier+ |
+| Возвраты/коррекции | `POST /v1/ops/refunds`, `POST /v1/ops/adjustments` | tenant_admin+ |
+| Правила | `POST/GET/PATCH /v1/loyalty-rules` (+`/status`) | tenant_admin+ |
+| Акции | `POST/GET/PATCH /v1/promotions` (+`/status`, `/clone`), `GET /v1/promotions/slots` | tenant_admin+ |
+| Привязки | `GET /v1/identity-requests`, `POST …/:id/approve|reject` | approve — tenant_admin+ |
+| Аналитика | `GET /v1/admin/analytics?from&to&tenantId` | tenant_admin+ |
+| Сверка | `GET /v1/admin/reconciliation` | tenant_admin+ |
+| Аудит | `GET /v1/audit-logs?action&entityType&page` | tenant_admin+ |
+| Здоровье | `GET /health` (без префикса, public) | — |
+
+## Сценарий списания (главный)
+
+1. `POST /v1/ops/redemptions` — кассир указывает покупателя, магазин, сумму
+   покупки и баллы. Создаётся заявка + код подтверждения уходит покупателю
+   в Telegram (outbox с ретраями). Ответ: `{ id, status: "pending_verification",
+   expiresAt, channel, message }`.
+2. Покупатель назаёт код кассиру. `POST /v1/ops/redemptions/:id/confirm
+   { "code": "123456" }` — одна транзакция: проверка кода (5 попыток, TTL
+   3 мин), погашение кода, проводка. Успех: `{ status: "confirmed",
+   balanceAfter }`.
+3. Ошибки: неверный код (409, «осталось попыток: N»), истёкший код (409),
+   нет привязанного Telegram (422), недостаточно баланса (409), лимит
+   списания (422).
+
+## Правила начисления/списания (v1)
+
+- `accrual_percent`: `percent` 0–100, `rounding` floor|round|ceil,
+  `maxPointsPerPurchase?`. Баллы = floor(сумма_в_копейках × % / 10000).
+- `redemption_cap`: `maxPercentOfPurchase?` (доля покупки, %),
+  `maxPointsPerPurchase?`.
+- Активная акция с правилом `accrual_percent` для магазина перекрывает
+  базовое правило; версия акции фиксируется в проводке.
+- Нет активного правила — начисление невозможно (422): баллы не
+  начисляются «по умолчанию».

@@ -1,0 +1,80 @@
+import {
+  Controller,
+  DefaultValuePipe,
+  Get,
+  Inject,
+  NotFoundException,
+  ParseIntPipe,
+  Query,
+  UseGuards,
+} from "@nestjs/common";
+import { desc, eq } from "drizzle-orm";
+import { Public } from "../auth/decorators/public.decorator.js";
+import { DB, type Db } from "../database/database.module.js";
+import { accounts, ledgerEntries, members } from "../database/schema.js";
+import { normalizePhone } from "../common/phone.js";
+import { ServiceTokenGuard } from "./service-token.guard.js";
+import { tenantBySlug } from "./telegram-tenant.js";
+
+/**
+ * Website personal-cabinet integration. The website backend calls these for
+ * ITS authenticated user only; the phone must never be the sole public
+ * credential — the service token is the server-side secret.
+ */
+@Controller("integrations/website")
+@Public() // authenticated by the per-network service token instead of JWT
+@UseGuards(ServiceTokenGuard)
+export class WebsiteLoyaltyController {
+  constructor(@Inject(DB) private readonly db: Db) {}
+
+  @Get("balance")
+  async balance(@Query("tenantSlug") tenantSlug: string, @Query("phone") phone: string) {
+    const member = await this.findMember(tenantSlug, phone);
+    return {
+      balancePoints: member.account.balancePoints,
+      status: member.account.status,
+      memberStatus: member.member.status,
+      updatedAt: member.account.updatedAt,
+    };
+  }
+
+  @Get("history")
+  async history(
+    @Query("tenantSlug") tenantSlug: string,
+    @Query("phone") phone: string,
+    @Query("limit", new DefaultValuePipe(20), ParseIntPipe) limit = 20,
+  ) {
+    const member = await this.findMember(tenantSlug, phone);
+    const rows = await this.db
+      .select()
+      .from(ledgerEntries)
+      .where(eq(ledgerEntries.accountId, member.account.id))
+      .orderBy(desc(ledgerEntries.createdAt))
+      .limit(Math.min(100, Math.max(1, limit)));
+    return {
+      items: rows.map((entry) => ({
+        id: entry.id,
+        entryType: entry.entryType,
+        points: entry.points,
+        balanceAfter: entry.balanceAfter,
+        createdAt: entry.createdAt,
+        reason: entry.reason,
+      })),
+    };
+  }
+
+  private async findMember(tenantSlug: string, phoneInput: string) {
+    const tenant = await tenantBySlug(this.db, tenantSlug);
+    const phone = normalizePhone(phoneInput);
+    const [row] = await this.db
+      .select({ member: members, account: accounts })
+      .from(members)
+      .innerJoin(accounts, eq(accounts.memberId, members.id))
+      .where(eq(members.phone, phone))
+      .limit(1);
+    if (!row || row.member.tenantId !== tenant.id) {
+      throw new NotFoundException("Member not found");
+    }
+    return row;
+  }
+}

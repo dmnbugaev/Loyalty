@@ -30,3 +30,18 @@ export const otpConfig = registerAs("otp", () => ({
 export const devVerificationConfig = registerAs("devVerification", () => ({
   console: process.env.DEV_VERIFICATION_CONSOLE === "true",
 }));
+
+/**
+ * Per-network service tokens for website backends:
+ * WEBSITE_API_TOKEN_<SLUG> → tokens.<slug>. Secrets live in env only.
+ */
+export const serviceTokensConfig = registerAs("serviceTokens", () => {
+  const prefix = "WEBSITE_API_TOKEN_";
+  const tokens: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (key.startsWith(prefix) && value && value.trim()) {
+      tokens[key.slice(prefix.length).toLowerCase().replace(/_/g, "-")] = value.trim();
+    }
+  }
+  return { tokens };
+});
