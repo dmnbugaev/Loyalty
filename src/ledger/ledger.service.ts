@@ -5,7 +5,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from "@nestjs/common";
-import { and, desc, eq, gte, isNull, lte, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { DB, type Db } from "../database/database.module.js";
 import {
   accounts,
@@ -13,6 +13,7 @@ import {
   ledgerEntries,
   loyaltyRules,
   members,
+  memberPeriodStats,
   outboxEvents,
   promotionApplications,
   promotions,
@@ -21,11 +22,14 @@ import {
   redemptionRequests,
   stores,
 } from "../database/schema.js";
+import { periodOf } from "./period.js";
 import {
   checkRedemptionLimits,
   computeAccrualPoints,
+  computeCashbackPercent,
   type AccrualParams,
   type RedemptionCapParams,
+  type TieredCashbackParams,
 } from "./rules-engine.js";
 
 export type LedgerEntryRow = typeof ledgerEntries.$inferSelect;
@@ -122,8 +126,6 @@ export class LedgerService {
       // An active promotion for this store overrides the base rule
       // (highest priority wins); the applied version is snapshotted.
       const promotion = await this.activeAccrualPromotion(tx, input.tenantId, input.storeId);
-      const params = (promotion?.ruleParameters ?? rule.parameters) as AccrualParams;
-      const points = computeAccrualPoints(input.amountMinor, params);
 
       let purchaseId: string | null = null;
       if (input.externalRef) {
@@ -153,6 +155,42 @@ export class LedgerService {
           }
           throw new ConflictException("This receipt has already been used for accrual");
         }
+      }
+
+      // Money paid this month moves tiers regardless of which rule pays
+      // out, so the stats bump happens before any percent math — but after
+      // the replay checks, so a replay never double-counts spend (ADR 0006).
+      const stats = await this.bumpPeriodSpend(tx, {
+        tenantId: input.tenantId,
+        memberId: input.memberId,
+        amountMinor: input.amountMinor,
+        purchasedAt: input.purchasedAt,
+      });
+
+      let points: number;
+      const cashbackSnapshot: Record<string, unknown> = {
+        period: stats.period,
+        spendSoFarMinor: stats.spendMinor,
+      };
+      if (promotion) {
+        points = computeAccrualPoints(
+          input.amountMinor,
+          promotion.ruleParameters as AccrualParams,
+        );
+      } else if (rule.ruleType === "tiered_cashback") {
+        // Personal percent includes the current purchase: the very purchase
+        // that completes a step is already paid out at the higher percent.
+        const ruleParams = rule.parameters as TieredCashbackParams;
+        const percent = computeCashbackPercent(stats.spendMinor, ruleParams);
+        points = computeAccrualPoints(input.amountMinor, {
+          ruleType: "accrual_percent",
+          percent,
+          rounding: ruleParams.rounding,
+          maxPointsPerPurchase: ruleParams.maxPointsPerPurchase,
+        });
+        cashbackSnapshot.cashbackPercent = percent;
+      } else {
+        points = computeAccrualPoints(input.amountMinor, rule.parameters as AccrualParams);
       }
 
       if (input.externalRef) {
@@ -193,12 +231,14 @@ export class LedgerService {
               promotionVersion: promotion.version,
               ruleType: "promotion.accrual_percent",
               parameters: promotion.ruleParameters,
+              cashback: cashbackSnapshot,
             }
           : {
               ruleId: rule.id,
               name: rule.name,
               version: rule.version,
               parameters: rule.parameters,
+              cashback: cashbackSnapshot,
             },
       });
 
@@ -610,6 +650,7 @@ export class LedgerService {
     return row;
   }
 
+  /** Flat or tiered accrual rule — either type may serve as the base rule. */
   private async activeAccrualRule(tx: Db, tenantId: string) {
     const [row] = await tx
       .select()
@@ -617,7 +658,7 @@ export class LedgerService {
       .where(
         and(
           eq(loyaltyRules.tenantId, tenantId),
-          eq(loyaltyRules.ruleType, "accrual_percent"),
+          inArray(loyaltyRules.ruleType, ["accrual_percent", "tiered_cashback"]),
           eq(loyaltyRules.status, "active"),
           this.ruleWindow(),
         ),
@@ -625,6 +666,41 @@ export class LedgerService {
       .orderBy(loyaltyRules.priority)
       .limit(1);
     return row ?? null;
+  }
+
+  /**
+   * Adds the purchase to the member's monthly spend aggregate and returns
+   * the updated row. Money only: points spent never move tiers (ADR 0006).
+   */
+  private async bumpPeriodSpend(
+    tx: Db,
+    input: {
+      tenantId: string;
+      memberId: string;
+      amountMinor: number;
+      purchasedAt?: Date;
+    },
+  ): Promise<{ period: string; spendMinor: number }> {
+    const period = periodOf(input.purchasedAt ?? new Date());
+    const [row] = await tx
+      .insert(memberPeriodStats)
+      .values({
+        memberId: input.memberId,
+        tenantId: input.tenantId,
+        period,
+        spendMinor: input.amountMinor,
+        purchasesCount: 1,
+      })
+      .onConflictDoUpdate({
+        target: [memberPeriodStats.memberId, memberPeriodStats.period],
+        set: {
+          spendMinor: sql`${memberPeriodStats.spendMinor} + ${input.amountMinor}`,
+          purchasesCount: sql`${memberPeriodStats.purchasesCount} + 1`,
+          updatedAt: new Date(),
+        },
+      })
+      .returning();
+    return { period: row.period, spendMinor: Number(row.spendMinor) };
   }
 
   /**

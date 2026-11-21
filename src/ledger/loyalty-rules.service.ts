@@ -95,6 +95,68 @@ export class LoyaltyRulesService {
       return;
     }
 
+    if (ruleType === "tiered_cashback") {
+      const base = int(params.basePercent);
+      if (base === undefined || base < 0 || base > 100) {
+        throw new BadRequestException("tiered_cashback requires integer basePercent 0..100");
+      }
+      const step = int(params.stepMinor);
+      if (step === undefined || step < 1) {
+        throw new BadRequestException("tiered_cashback requires integer stepMinor >= 1 (kopecks)");
+      }
+      const stepPercent = int(params.stepPercent);
+      if (stepPercent === undefined || stepPercent < 1 || stepPercent > 100) {
+        throw new BadRequestException("tiered_cashback requires integer stepPercent 1..100");
+      }
+      if (
+        params.maxPercent !== undefined &&
+        (int(params.maxPercent) === undefined || int(params.maxPercent)! < base || int(params.maxPercent)! > 100)
+      ) {
+        throw new BadRequestException("maxPercent must be an integer between basePercent and 100");
+      }
+      if (
+        params.rounding !== undefined &&
+        (typeof params.rounding !== "string" ||
+          !["floor", "round", "ceil"].includes(params.rounding))
+      ) {
+        throw new BadRequestException("rounding must be floor|round|ceil");
+      }
+      const cap = int(params.maxPointsPerPurchase);
+      if (cap !== undefined && cap < 0) {
+        throw new BadRequestException("maxPointsPerPurchase must be >= 0");
+      }
+      if (!Array.isArray(params.tiers) || params.tiers.length < 1 || params.tiers.length > 10) {
+        throw new BadRequestException("tiered_cashback requires 1..10 tiers");
+      }
+      const keys = new Set<string>();
+      let previousThreshold = -1;
+      for (const tier of params.tiers) {
+        if (typeof tier !== "object" || tier === null) {
+          throw new BadRequestException("each tier must be an object");
+        }
+        const record = tier as Record<string, unknown>;
+        if (typeof record.key !== "string" || !/^[a-z][a-z0-9_]{0,39}$/.test(record.key)) {
+          throw new BadRequestException("tier.key must be a lowercase snake_case identifier");
+        }
+        if (keys.has(record.key)) {
+          throw new BadRequestException(`duplicate tier key: ${record.key}`);
+        }
+        keys.add(record.key);
+        if (typeof record.name !== "string" || record.name.length < 1 || record.name.length > 80) {
+          throw new BadRequestException("tier.name must be 1..80 characters");
+        }
+        const threshold = int(record.thresholdMinor);
+        if (threshold === undefined || threshold < 0) {
+          throw new BadRequestException("tier.thresholdMinor must be an integer >= 0 (kopecks)");
+        }
+        if (threshold <= previousThreshold) {
+          throw new BadRequestException("tier thresholds must strictly increase");
+        }
+        previousThreshold = threshold;
+      }
+      return;
+    }
+
     if (ruleType === "redemption_cap") {
       const share = int(params.maxPercentOfPurchase);
       if (share !== undefined && (share < 1 || share > 100)) {

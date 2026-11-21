@@ -21,7 +21,34 @@ export interface RedemptionCapParams {
   maxPointsPerPurchase?: number;
 }
 
-export type LoyaltyRuleParameters = AccrualParams | RedemptionCapParams;
+export interface TierDefinition {
+  /** Stable key, e.g. friend | insider | boss. */
+  key: string;
+  /** Display name (Russian by default). */
+  name: string;
+  /** Monthly money-paid spend threshold in kopecks; the first tier is 0. */
+  thresholdMinor: number;
+}
+
+export interface TieredCashbackParams {
+  ruleType: "tiered_cashback";
+  /** Percent at zero monthly spend, integer 0..100 (Loya default: 3). */
+  basePercent: number;
+  /** Spend that grants +stepPercent, kopecks (Loya default: 3000 ₽ = 300000). */
+  stepMinor: number;
+  /** Percent added per full step, integer >= 1. */
+  stepPercent: number;
+  /** Optional total percent cap. */
+  maxPercent?: number;
+  /** 'floor' by default. */
+  rounding?: "floor" | "round" | "ceil";
+  /** Optional cap per single accrual. */
+  maxPointsPerPurchase?: number;
+  /** Tiers ordered by threshold ascending; the first one must be 0. */
+  tiers: TierDefinition[];
+}
+
+export type LoyaltyRuleParameters = AccrualParams | RedemptionCapParams | TieredCashbackParams;
 
 export function computeAccrualPoints(
   amountMinor: bigint | number,
@@ -87,4 +114,60 @@ export function checkRedemptionLimits(input: {
     return "over_purchase_cap";
   }
   return null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Tiered cashback (Loya: 3% base + 1% per 3000 ₽ monthly spend)        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Personal cashback percent for a calendar month: basePercent plus
+ * stepPercent per full step of the money-paid spend. Integer math only.
+ */
+export function computeCashbackPercent(
+  spendMinor: bigint | number,
+  params: TieredCashbackParams,
+): number {
+  const spend = typeof spendMinor === "bigint" ? spendMinor : BigInt(Math.max(0, spendMinor));
+  const step = BigInt(Math.max(1, params.stepMinor));
+  const steps = spend / step; // full steps only
+  let percent = params.basePercent + Number(steps) * params.stepPercent;
+  if (params.maxPercent !== undefined) percent = Math.min(percent, params.maxPercent);
+  return Math.max(0, Math.min(100, percent));
+}
+
+/** Highest tier whose threshold the monthly spend has reached. */
+export function tierFromSpend(
+  spendMinor: bigint | number,
+  tiers: TierDefinition[],
+): TierDefinition | null {
+  if (tiers.length === 0) return null;
+  const spend =
+    typeof spendMinor === "bigint" ? spendMinor : BigInt(Math.max(0, spendMinor));
+  let current: TierDefinition | null = null;
+  for (const tier of tiers) {
+    if (spend >= BigInt(Math.max(0, tier.thresholdMinor))) current = tier;
+    else break;
+  }
+  return current;
+}
+
+/**
+ * Progress (0..1) towards the next +stepPercent, for the client-facing
+ * progress bar. Null when the percent is already capped — nothing to grow to.
+ */
+export function cashbackStepProgress(
+  spendMinor: bigint | number,
+  params: TieredCashbackParams,
+): number | null {
+  const spend = typeof spendMinor === "bigint" ? spendMinor : BigInt(Math.max(0, spendMinor));
+  const step = BigInt(Math.max(1, params.stepMinor));
+  if (
+    params.maxPercent !== undefined &&
+    computeCashbackPercent(spend, params) >= params.maxPercent
+  ) {
+    return null;
+  }
+  const inStep = spend % step;
+  return Number((inStep * 10_000n) / step) / 10_000;
 }

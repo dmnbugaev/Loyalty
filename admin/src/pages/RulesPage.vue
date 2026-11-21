@@ -22,10 +22,18 @@ const ruleType = ref("accrual_percent");
 const percent = ref("5");
 const rounding = ref("floor");
 const capPercent = ref("50");
+// tiered_cashback (Loya) fields, rubles in the form — kopecks on the wire
+const basePercent = ref("3");
+const stepRub = ref("3000");
+const stepPercent = ref("1");
+const insiderRub = ref("10000");
+const bossRub = ref("20000");
+const maxPercent = ref("");
 const busy = ref(false);
 
 const typeLabel: Record<string, string> = {
   accrual_percent: "процент начисления",
+  tiered_cashback: "личный кешбэк «Лоя»",
   redemption_cap: "лимит списания",
 };
 
@@ -43,10 +51,24 @@ async function createRule(): Promise<void> {
   actionError.value = "";
   busy.value = true;
   try {
-    const parameters =
-      ruleType.value === "accrual_percent"
-        ? { percent: Number(percent.value), rounding: rounding.value }
-        : { maxPercentOfPurchase: Number(capPercent.value) };
+    let parameters: Record<string, unknown>;
+    if (ruleType.value === "accrual_percent") {
+      parameters = { percent: Number(percent.value), rounding: rounding.value };
+    } else if (ruleType.value === "tiered_cashback") {
+      parameters = {
+        basePercent: Number(basePercent.value),
+        stepMinor: Math.round(Number(stepRub.value) * 100),
+        stepPercent: Number(stepPercent.value),
+        tiers: [
+          { key: "friend", name: "Друг", thresholdMinor: 0 },
+          { key: "insider", name: "Свой", thresholdMinor: Math.round(Number(insiderRub.value) * 100) },
+          { key: "boss", name: "Босс", thresholdMinor: Math.round(Number(bossRub.value) * 100) },
+        ],
+        ...(maxPercent.value ? { maxPercent: Number(maxPercent.value) } : {}),
+      };
+    } else {
+      parameters = { maxPercentOfPurchase: Number(capPercent.value) };
+    }
     const created = await api.post<Rule>("/v1/loyalty-rules", {
       name: name.value,
       ruleType: ruleType.value,
@@ -80,6 +102,16 @@ function describe(rule: Rule): string {
     return `${p.percent}% · округление: ${p.rounding ?? "floor"}${
       p.maxPointsPerPurchase !== undefined ? ` · максимум ${p.maxPointsPerPurchase} б.` : ""
     }`;
+  }
+  if (rule.ruleType === "tiered_cashback") {
+    const tiers = (p.tiers as { name: string; thresholdMinor: number }[] | undefined) ?? [];
+    const tierText = tiers
+      .filter((t) => t.thresholdMinor > 0)
+      .map((t) => `${t.name} от ${t.thresholdMinor / 100} ₽/мес`)
+      .join(" · ");
+    return `${p.basePercent}% + ${p.stepPercent}% за каждые ${Number(p.stepMinor) / 100} ₽/мес${
+      p.maxPercent !== undefined ? ` · потолок ${p.maxPercent}%` : ""
+    }${tierText ? ` · ${tierText}` : ""}`;
   }
   if (rule.ruleType === "redemption_cap") {
     return `не больше ${p.maxPercentOfPurchase}% покупки${
@@ -128,7 +160,8 @@ function describe(rule: Rule): string {
       <div class="field">
         <label for="r-type">Тип</label>
         <select id="r-type" v-model="ruleType">
-          <option value="accrual_percent">Процент начисления</option>
+          <option value="accrual_percent">Процент начисления (плоский)</option>
+          <option value="tiered_cashback">Личный кешбэк «Лоя» (тиры + шаг)</option>
           <option value="redemption_cap">Лимит списания (доля покупки)</option>
         </select>
       </div>
@@ -146,6 +179,42 @@ function describe(rule: Rule): string {
           </select>
         </div>
       </div>
+      <template v-else-if="ruleType === 'tiered_cashback'">
+        <div class="grid-2">
+          <div class="field">
+            <label for="r-base">Базовый процент (при нуле трат)</label>
+            <input id="r-base" v-model="basePercent" inputmode="numeric" />
+          </div>
+          <div class="field">
+            <label for="r-max">Потолок процента (необязательно)</label>
+            <input id="r-max" v-model="maxPercent" inputmode="numeric" placeholder="без потолка" />
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="r-step">Шаг трат за месяц, ₽</label>
+            <input id="r-step" v-model="stepRub" inputmode="numeric" />
+          </div>
+          <div class="field">
+            <label for="r-stepp">+ процентов за каждый шаг</label>
+            <input id="r-stepp" v-model="stepPercent" inputmode="numeric" />
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="r-insider">Статус «Свой» от трат, ₽/мес</label>
+            <input id="r-insider" v-model="insiderRub" inputmode="numeric" />
+          </div>
+          <div class="field">
+            <label for="r-boss">Статус «Босс» от трат, ₽/мес</label>
+            <input id="r-boss" v-model="bossRub" inputmode="numeric" />
+          </div>
+        </div>
+        <p class="muted" style="font-size: 13px; margin-top: -4px;">
+          Статус показывается по тратам прошлого месяца и продлевается, пока траты его поддерживают.
+          Процент растёт в течение месяца от каждой полной тысячи шага.
+        </p>
+      </template>
       <div class="field" v-else>
         <label for="r-cap">Максимум от суммы покупки, %</label>
         <input id="r-cap" v-model="capPercent" inputmode="numeric" />

@@ -403,6 +403,85 @@ describe("Ledger engine (e2e)", () => {
     expect(expiredCount).toBeGreaterThanOrEqual(1);
   });
 
+  it("tiered cashback: 3% base, 4% once the monthly spend crosses 3000₽", async () => {
+    await activateTieredRule();
+
+    // 1500 ₽ at the base 3% = 45 points
+    const first = await accrueViaApi(150_000, "ЛОЯ-001");
+    expect(first.points).toBe(45);
+    // Another 1500 ₽: the month reached 3000 ₽, this purchase pays 4% = 60
+    const second = await accrueViaApi(150_000, "ЛОЯ-002");
+    expect(second.points).toBe(60);
+
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    const stats = (await client`
+      select spend_minor, purchases_count from member_period_stats
+      where member_id = ${memberId}`) as { spend_minor: number; purchases_count: number }[];
+    await client.end();
+    expect(Number(stats[0].spend_minor)).toBe(300_000);
+    expect(stats[0].purchases_count).toBe(2);
+  });
+
+  it("tiered cashback snapshots the personal percent and spend", async () => {
+    await activateTieredRule();
+
+    const response = await request(app.getHttpServer())
+      .post("/v1/ops/accruals")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId, amountMinor: 300_000, externalRef: "ЛОЯ-003" })
+      .expect(201);
+
+    // The purchase that completes the step is itself paid at 4%
+    expect(response.body.points).toBe(120);
+    expect(response.body.entry.ruleSnapshot.cashback).toMatchObject({
+      cashbackPercent: 4,
+      spendSoFarMinor: 300_000,
+    });
+  });
+
+  it("replayed receipt does not double-count the monthly spend", async () => {
+    await activateTieredRule();
+
+    await accrueViaApi(300_000, "ЛОЯ-004");
+    const replay = await accrueViaApi(300_000, "ЛОЯ-004");
+    expect(replay.points).toBe(120);
+
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    const stats = (await client`
+      select spend_minor, purchases_count from member_period_stats
+      where member_id = ${memberId}`) as { spend_minor: number; purchases_count: number }[];
+    await client.end();
+    expect(Number(stats[0].spend_minor)).toBe(300_000);
+    expect(stats[0].purchases_count).toBe(1);
+  });
+
+  async function activateTieredRule(): Promise<void> {
+    const rule = await request(app.getHttpServer())
+      .post("/v1/loyalty-rules")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        name: "Loya tiered",
+        ruleType: "tiered_cashback",
+        priority: 1,
+        parameters: {
+          basePercent: 3,
+          stepMinor: 300_000,
+          stepPercent: 1,
+          tiers: [
+            { key: "friend", name: "Друг", thresholdMinor: 0 },
+            { key: "insider", name: "Свой", thresholdMinor: 1_000_000 },
+            { key: "boss", name: "Босс", thresholdMinor: 2_000_000 },
+          ],
+        },
+      })
+      .expect(201);
+    await request(app.getHttpServer())
+      .patch(`/v1/loyalty-rules/${rule.body.id}/status`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "active" })
+      .expect(200);
+  }
+
   async function accrueViaApi(amountMinor: number, ref: string) {
     const response = await request(app.getHttpServer())
       .post("/v1/ops/accruals")

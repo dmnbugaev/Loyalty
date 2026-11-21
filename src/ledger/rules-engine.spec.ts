@@ -1,4 +1,24 @@
-import { checkRedemptionLimits, computeAccrualPoints } from "./rules-engine.js";
+import {
+  cashbackStepProgress,
+  checkRedemptionLimits,
+  computeAccrualPoints,
+  computeCashbackPercent,
+  tierFromSpend,
+  type TieredCashbackParams,
+} from "./rules-engine.js";
+
+/** Loya defaults: 3% base, +1% per 3000 ₽, Свой from 10 000 ₽, Босс from 20 000 ₽. */
+const loyaParams: TieredCashbackParams = {
+  ruleType: "tiered_cashback",
+  basePercent: 3,
+  stepMinor: 300_000,
+  stepPercent: 1,
+  tiers: [
+    { key: "friend", name: "Друг", thresholdMinor: 0 },
+    { key: "insider", name: "Свой", thresholdMinor: 1_000_000 },
+    { key: "boss", name: "Босс", thresholdMinor: 2_000_000 },
+  ],
+};
 
 describe("rules engine (pure math)", () => {
   it("5% of 1000 rubles is exactly 50 points (floor)", () => {
@@ -54,5 +74,47 @@ describe("rules engine (pure math)", () => {
     expect(
       checkRedemptionLimits({ pointsRequested: 10, purchaseAmountMinor: 100_000n, balance: 9 }),
     ).toBe("over_balance");
+  });
+});
+
+describe("tiered cashback (Loya)", () => {
+  it("zero spend pays the base 3%", () => {
+    expect(computeCashbackPercent(0, loyaParams)).toBe(3);
+  });
+
+  it("a purchase that completes a step is paid at the higher percent", () => {
+    // 2999.99 ₽ → still 3%; exactly 3000 ₽ → 4%
+    expect(computeCashbackPercent(299_999n, loyaParams)).toBe(3);
+    expect(computeCashbackPercent(300_000n, loyaParams)).toBe(4);
+  });
+
+  it("percent climbs 1% per full 3000 ₽", () => {
+    expect(computeCashbackPercent(600_000n, loyaParams)).toBe(5);
+    expect(computeCashbackPercent(900_000n, loyaParams)).toBe(6);
+    expect(computeCashbackPercent(1_200_000n, loyaParams)).toBe(7);
+    expect(computeCashbackPercent(2_000_000n, loyaParams)).toBe(9);
+  });
+
+  it("maxPercent caps the growth", () => {
+    expect(computeCashbackPercent(600_000n, { ...loyaParams, maxPercent: 5 })).toBe(5);
+    expect(computeCashbackPercent(3_000_000n, { ...loyaParams, maxPercent: 5 })).toBe(5);
+  });
+
+  it("tiers: 11 000 ₽ is Свой, 20 000 ₽ is Босс, nothing spent is Друг", () => {
+    expect(tierFromSpend(0, loyaParams.tiers)?.key).toBe("friend");
+    expect(tierFromSpend(999_999n, loyaParams.tiers)?.key).toBe("friend");
+    expect(tierFromSpend(1_100_000n, loyaParams.tiers)?.key).toBe("insider");
+    expect(tierFromSpend(2_000_000n, loyaParams.tiers)?.key).toBe("boss");
+  });
+
+  it("step progress: halfway through the current 3000 ₽", () => {
+    expect(cashbackStepProgress(0, loyaParams)).toBe(0);
+    expect(cashbackStepProgress(150_000n, loyaParams)).toBe(0.5);
+    expect(cashbackStepProgress(300_000n, loyaParams)).toBe(0);
+  });
+
+  it("step progress is null once the percent cap is reached", () => {
+    expect(cashbackStepProgress(600_000n, { ...loyaParams, maxPercent: 5 })).toBeNull();
+    expect(cashbackStepProgress(599_999n, { ...loyaParams, maxPercent: 5 })).not.toBeNull();
   });
 });
