@@ -26,6 +26,39 @@ interface MsProduct {
   archived?: boolean;
 }
 
+export interface MsSaleDocument {
+  id: string;
+  name?: string;
+  moment?: string;
+  /** Document total in kopecks. */
+  sum?: number;
+  agent?: { meta?: { href?: string } } | null;
+  store?: { meta?: { href?: string } } | null;
+}
+
+/** Maps a MoySklad product row to the catalog snapshot shape. */
+export function toCatalogProduct(row: MsProduct): {
+  externalId: string;
+  name: string;
+  article: string | null;
+  minPriceMinor: number | null;
+  salePriceMinor: number | null;
+} {
+  return {
+    externalId: row.id,
+    name: row.name ?? row.id,
+    article: row.article?.trim() || null,
+    minPriceMinor:
+      row.minPrice?.value !== undefined && row.minPrice.value !== null
+        ? Math.max(0, Math.round(Number(row.minPrice.value)))
+        : null,
+    salePriceMinor:
+      row.salePrices?.[0]?.value !== undefined
+        ? Math.max(0, Math.round(Number(row.salePrices[0].value)))
+        : null,
+  };
+}
+
 function moyskladToken(slug: string): string {
   const name = `MOYSKLAD_TOKEN_${slug.toUpperCase().replace(/-/g, "_")}`;
   const token = process.env[name];
@@ -115,21 +148,43 @@ export class MoySkladClient {
       if (rows.length === 0) break;
       for (const row of rows) {
         yield {
-          externalId: row.id,
-          name: row.name ?? row.id,
-          article: row.article?.trim() || null,
-          minPriceMinor:
-            row.minPrice?.value !== undefined && row.minPrice.value !== null
-              ? Math.max(0, Math.round(Number(row.minPrice.value)))
-              : null,
-          salePriceMinor:
-            row.salePrices?.[0]?.value !== undefined
-              ? Math.max(0, Math.round(Number(row.salePrices[0].value)))
-              : null,
+          ...toCatalogProduct(row),
           raw: row as unknown as Record<string, unknown>,
         };
       }
       if (rows.length < limit) break;
     }
+  }
+
+  /** Reads one counterparty by id (webhook follow-up pull). */
+  async counterpartyById(slug: string, id: string): Promise<MsCounterparty | null> {
+    return this.getById<MsCounterparty>(slug, "counterparty", id);
+  }
+
+  /** Reads one product by id (webhook follow-up pull). */
+  async productById(slug: string, id: string): Promise<MsProduct | null> {
+    return this.getById<MsProduct>(slug, "product", id);
+  }
+
+  /** Reads one sales document by id; entity is "demand" or "retaildemand". */
+  async saleDocumentById(
+    slug: string,
+    entity: "demand" | "retaildemand",
+    id: string,
+  ): Promise<MsSaleDocument | null> {
+    return this.getById<MsSaleDocument>(slug, entity, id);
+  }
+
+  private async getById<T>(slug: string, entity: string, id: string): Promise<T | null> {
+    const token = moyskladToken(slug);
+    const url = `https://api.moysklad.ru/api/remap/1.2/entity/${entity}/${id}`;
+    const response = await this.fetchImpl(url, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (response.status === 404) return null;
+    if (!response.ok) {
+      throw new ServiceUnavailableException(`МойСклад API вернул HTTP ${response.status}`);
+    }
+    return JSON.parse(await response.text()) as T;
   }
 }

@@ -42,12 +42,13 @@ export interface AccrualInput {
   accountId: string;
   memberId: string;
   storeId: string;
-  employeeId: string;
+  /** NULL for system accruals (MoySklad sale webhooks). */
+  employeeId: string | null;
   amountMinor: number;
   externalRef?: string | null;
   purchasedAt?: Date;
   idempotencyKey?: string | null;
-  source: "cashier_panel" | "admin_panel";
+  source: "cashier_panel" | "admin_panel" | "system";
 }
 
 export interface AccrualResult {
@@ -940,7 +941,7 @@ export class LedgerService {
 
     await tx.insert(auditLogs).values({
       tenantId: values.tenantId,
-      actorType: "employee",
+      actorType: values.employeeId ? "employee" : "system",
       actorId: values.employeeId ?? null,
       action: `ledger.${values.entryType}`,
       entityType: "ledger_entry",

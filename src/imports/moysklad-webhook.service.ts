@@ -1,0 +1,239 @@
+import { Inject, Injectable, Logger, NotFoundException } from "@nestjs/common";
+import { timingSafeEqual } from "node:crypto";
+import { and, eq, sql } from "drizzle-orm";
+import { DB, type Db } from "../database/database.module.js";
+import { accounts, members, stores, tenants } from "../database/schema.js";
+import { LedgerService } from "../ledger/ledger.service.js";
+import { ImportService } from "./import.service.js";
+import { MoyskladCatalogService } from "./moysklad-catalog.service.js";
+import { MoySkladClient, toCatalogProduct } from "./moysklad.client.js";
+
+interface WebhookEvent {
+  entity: string;
+  id: string;
+  action: "CREATE" | "UPDATE" | "DELETE";
+}
+
+export interface WebhookReport {
+  received: number;
+  processed: number;
+  skipped: number;
+  errors: number;
+  details: string[];
+}
+
+/**
+ * Incoming MoySklad webhooks (ADR 0008). MoySklad notifies with entity
+ * metadata only, so every event is followed by a pull of the full object.
+ * Registrations create members automatically (the flow Teyka provided);
+ * sales accrue points with the receipt id as the idempotency anchor —
+ * replayed notifications never double-accrue.
+ */
+@Injectable()
+export class MoyskladWebhookService {
+  private readonly logger = new Logger(MoyskladWebhookService.name);
+
+  constructor(
+    @Inject(DB) private readonly db: Db,
+    private readonly moysklad: MoySkladClient,
+    private readonly imports: ImportService,
+    private readonly catalog: MoyskladCatalogService,
+    private readonly ledger: LedgerService,
+  ) {}
+
+  /** Resolves the network by the URL secret (constant-time per candidate). */
+  async resolveTenant(secret: string): Promise<{ id: string; slug: string }> {
+    const active = await this.db
+      .select({ id: tenants.id, slug: tenants.slug })
+      .from(tenants)
+      .where(eq(tenants.status, "active"));
+    for (const tenant of active) {
+      const name = `MOYSKLAD_WEBHOOK_SECRET_${tenant.slug.toUpperCase().replace(/-/g, "_")}`;
+      const expected = process.env[name];
+      if (expected && secretsEqual(secret, expected)) return tenant;
+    }
+    throw new NotFoundException("Unknown webhook target");
+  }
+
+  /**
+   * Parses the notification body. MoySklad sends a bare array of events
+   * ({meta: {type, href}, action}); a wrapped {events: [...]} shape is
+   * accepted too, in case of a proxy in front.
+   */
+  parseEvents(body: unknown): WebhookEvent[] {
+    const raw = (
+      Array.isArray(body)
+        ? body
+        : Array.isArray((body as { events?: unknown[] })?.events)
+          ? ((body as { events: unknown[] }).events)
+          : []
+    ) as { meta?: { type?: string; href?: string }; action?: string }[];
+
+    const events: WebhookEvent[] = [];
+    for (const item of raw) {
+      const entity = item?.meta?.type;
+      const id = uuidFromHref(item?.meta?.href);
+      const action = item?.action;
+      if (!entity || !id || !action) continue;
+      events.push({
+        entity,
+        id,
+        action: action === "CREATE" ? "CREATE" : action === "DELETE" ? "DELETE" : "UPDATE",
+      });
+    }
+    return events;
+  }
+
+  async handle(
+    tenant: { id: string; slug: string },
+    events: WebhookEvent[],
+  ): Promise<WebhookReport> {
+    const report: WebhookReport = {
+      received: events.length,
+      processed: 0,
+      skipped: 0,
+      errors: 0,
+      details: [],
+    };
+    for (const event of events) {
+      try {
+        const outcome = await this.dispatch(tenant, event);
+        if (outcome.startsWith("skipped")) {
+          report.skipped += 1;
+        } else {
+          report.processed += 1;
+        }
+        report.details.push(`${event.entity}/${event.action}: ${outcome}`);
+      } catch (error) {
+        report.errors += 1;
+        const message = error instanceof Error ? error.message : "unknown";
+        report.details.push(`${event.entity}/${event.action}: error: ${message}`);
+        this.logger.warn(`webhook ${tenant.slug} ${event.entity} ${event.id}: ${message}`);
+      }
+    }
+    return report;
+  }
+
+  private async dispatch(
+    tenant: { id: string; slug: string },
+    event: WebhookEvent,
+  ): Promise<string> {
+    if (event.action === "DELETE") return "skipped (deletions are archived on sync)";
+
+    if (event.entity === "counterparty") return this.onCounterparty(tenant, event.id);
+    if (event.entity === "product" || event.entity === "variant") {
+      return this.onProduct(tenant, event.id);
+    }
+    if (event.entity === "demand" || event.entity === "retaildemand") {
+      return this.onSale(tenant, event.entity, event.id);
+    }
+    return `skipped (unsupported entity ${event.entity})`;
+  }
+
+  /** Counterparty in the bonus program → a Loya member, once (ADR 0008). */
+  private async onCounterparty(tenant: { id: string; slug: string }, id: string): Promise<string> {
+    const row = await this.moysklad.counterpartyById(tenant.slug, id);
+    if (!row) return "skipped (counterparty disappeared)";
+    if (!row.bonusProgram) return "skipped (not in the bonus program)";
+
+    const phone = (row.actualMobilePhone ?? row.phone ?? "").trim();
+    if (!phone) return "skipped (no phone)";
+    const [lastName, ...first] = (row.name ?? "").split(" ");
+    const result = await this.imports.importOneCounterparty(tenant.id, {
+      phone,
+      balance: 0,
+      lastName: lastName || null,
+      firstName: first.join(" ") || null,
+      middleName: null,
+      externalRefs: { msCounterpartyId: row.id },
+      raw: row as unknown as Record<string, unknown>,
+    });
+    return result.outcome === "imported" ? `member ${result.memberId} registered` : "skipped (exists)";
+  }
+
+  private async onProduct(tenant: { id: string; slug: string }, id: string): Promise<string> {
+    const row = await this.moysklad.productById(tenant.slug, id);
+    if (!row) return "skipped (product disappeared)";
+    const outcome = await this.catalog.upsertOne(tenant.id, toCatalogProduct(row));
+    return `product ${outcome}`;
+  }
+
+  /**
+   * Sale with a counterparty from our network → accrual. The MoySklad
+   * document id anchors idempotency: replayed notifications and repeated
+   * documents accrue once. Bonus spending is NOT auto-redeemed here — the
+   * member confirms redemptions with a code, as before (ADR 0008).
+   */
+  private async onSale(
+    tenant: { id: string; slug: string },
+    entity: "demand" | "retaildemand",
+    id: string,
+  ): Promise<string> {
+    const doc = await this.moysklad.saleDocumentById(tenant.slug, entity, id);
+    if (!doc) return "skipped (document disappeared)";
+    const sum = Math.round(Number(doc.sum ?? 0));
+    if (sum <= 0) return "skipped (zero sum)";
+
+    const storeUuid = uuidFromHref(doc.store?.meta?.href);
+    if (!storeUuid) return "skipped (no store on the document)";
+    const [store] = await this.db
+      .select({ id: stores.id })
+      .from(stores)
+      .where(and(eq(stores.tenantId, tenant.id), eq(stores.externalId, storeUuid)))
+      .limit(1);
+    if (!store) {
+      this.logger.warn(`webhook ${tenant.slug}: store ${storeUuid} not mapped to Loya`);
+      return "skipped (store not mapped)";
+    }
+
+    const agentUuid = uuidFromHref(doc.agent?.meta?.href);
+    if (!agentUuid) return "skipped (no counterparty on the document)";
+    const [member] = await this.db
+      .select({ id: members.id })
+      .from(members)
+      .where(
+        and(
+          eq(members.tenantId, tenant.id),
+          sql`${members.externalRefs}->>'msCounterpartyId' = ${agentUuid}`,
+        ),
+      )
+      .limit(1);
+    if (!member) return "skipped (counterparty is not a member)";
+
+    const [account] = await this.db
+      .select({ id: accounts.id })
+      .from(accounts)
+      .where(eq(accounts.memberId, member.id))
+      .limit(1);
+    if (!account) return "skipped (no account)";
+
+    const result = await this.ledger.accrue({
+      tenantId: tenant.id,
+      accountId: account.id,
+      memberId: member.id,
+      storeId: store.id,
+      employeeId: null,
+      amountMinor: sum,
+      externalRef: `ms:${entity}:${id}`,
+      purchasedAt: doc.moment ? new Date(doc.moment) : undefined,
+      idempotencyKey: `moysklad:${entity}:${id}`,
+      source: "system",
+    });
+    if (result.replay) return "skipped (already accrued)";
+    return `accrued ${result.points}`;
+  }
+}
+
+/** Extracts the trailing UUID from a MoySklad meta.href. */
+function uuidFromHref(href: string | undefined): string | null {
+  if (!href) return null;
+  const match = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.exec(href);
+  return match ? match[0] : null;
+}
+
+function secretsEqual(a: string, b: string): boolean {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  if (left.length !== right.length) return false;
+  return timingSafeEqual(left, right);
+}

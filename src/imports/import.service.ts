@@ -1,5 +1,5 @@
 import { Inject, Injectable } from "@nestjs/common";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { normalizePhone } from "../common/phone.js";
 import { isUniqueViolation } from "../common/pg-errors.js";
 import { DB, type Db } from "../database/database.module.js";
@@ -157,6 +157,61 @@ export class ImportService {
       .where(eq(importBatches.id, batch.id));
 
     return { batchId: batch.id, source: input.source, dryRun: input.dryRun, stats };
+  }
+
+  /**
+   * Registers a single MoySklad counterparty as a member (webhook path,
+   * ADR 0008). No opening entry: Loya is the source of truth for points;
+   * MoySklad balances are only migrated in batches. Idempotent per phone
+   * and per msCounterpartyId.
+   */
+  async importOneCounterparty(
+    tenantId: string,
+    row: ImportRow,
+  ): Promise<{ outcome: "imported" | "skipped"; memberId: string | null }> {
+    return this.db.transaction(async (tx) => {
+      const phone = normalizePhone(row.phone);
+      const msId = row.externalRefs?.msCounterpartyId as string | undefined;
+
+      const existing = await tx
+        .select({ id: members.id })
+        .from(members)
+        .where(and(eq(members.tenantId, tenantId), eq(members.phone, phone)))
+        .limit(1);
+      if (existing.length > 0) return { outcome: "skipped", memberId: existing[0].id };
+
+      const [byRef] = msId
+        ? await tx
+            .select({ id: members.id })
+            .from(members)
+            .where(
+              and(
+                eq(members.tenantId, tenantId),
+                sql`${members.externalRefs}->>'msCounterpartyId' = ${msId}`,
+              ),
+            )
+            .limit(1)
+        : [];
+      if (byRef) return { outcome: "skipped", memberId: byRef.id };
+
+      const [member] = await tx
+        .insert(members)
+        .values({
+          tenantId,
+          phone,
+          lastName: row.lastName ?? null,
+          firstName: row.firstName ?? null,
+          middleName: row.middleName ?? null,
+          source: "import_moysklad",
+          externalRefs: (row.externalRefs ?? {}) as Record<string, unknown>,
+        })
+        .returning();
+      await tx
+        .insert(accounts)
+        .values({ memberId: member.id, tenantId })
+        .onConflictDoNothing();
+      return { outcome: "imported", memberId: member.id };
+    });
   }
 
   async listBatches(tenantId: string | null): Promise<(typeof importBatches.$inferSelect)[]> {

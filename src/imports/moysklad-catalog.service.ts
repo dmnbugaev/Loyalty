@@ -160,6 +160,52 @@ export class MoyskladCatalogService {
       .limit(Math.min(Math.max(limit, 1), 100));
   }
 
+  /** Point-wise upsert used by the product webhook (ADR 0008). */
+  async upsertOne(
+    tenantId: string,
+    product: {
+      externalId: string;
+      name: string;
+      article: string | null;
+      minPriceMinor: number | null;
+      salePriceMinor: number | null;
+    },
+  ): Promise<"created" | "updated" | "unchanged"> {
+    const dataHash = catalogHash(product);
+    const [existing] = await this.db
+      .select({ id: moyskladProducts.id, dataHash: moyskladProducts.dataHash })
+      .from(moyskladProducts)
+      .where(
+        and(
+          eq(moyskladProducts.tenantId, tenantId),
+          eq(moyskladProducts.externalId, product.externalId),
+        ),
+      )
+      .limit(1);
+
+    if (existing && existing.dataHash === dataHash) {
+      await this.reviveIfArchived(existing.id);
+      return "unchanged";
+    }
+    if (existing) {
+      await this.db
+        .update(moyskladProducts)
+        .set({
+          name: product.name,
+          article: product.article,
+          minPriceMinor: product.minPriceMinor,
+          salePriceMinor: product.salePriceMinor,
+          dataHash,
+          archivedAt: null,
+          updatedAt: new Date(),
+        })
+        .where(eq(moyskladProducts.id, existing.id));
+      return "updated";
+    }
+    await this.db.insert(moyskladProducts).values({ tenantId, ...product, dataHash });
+    return "created";
+  }
+
   /**
    * Products referenced by a basket: id → row, scoped to the tenant and
    * not archived. Unknown ids are reported by the caller as a 404.

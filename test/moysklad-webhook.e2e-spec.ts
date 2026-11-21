@@ -1,0 +1,280 @@
+import { INestApplication } from "@nestjs/common";
+import { Test } from "@nestjs/testing";
+import request from "supertest";
+import { App } from "supertest/types.js";
+import postgres from "postgres";
+import { AppModule } from "../src/app.module.js";
+import { RateLimitService } from "../src/auth/rate-limit.service.js";
+import { EmployeesService } from "../src/employees/employees.service.js";
+import { TenantsService } from "../src/tenants/tenants.service.js";
+import { MOYSKLAD_FETCH } from "../src/imports/moysklad.client.js";
+import { bootApp, truncateAll } from "./helpers.js";
+
+const PASSWORD = "SuperSecret1!";
+const WEBHOOK_SECRET = "wh-test-secret";
+
+/** Entities the stub serves for follow-up pulls; keyed as "type/id". */
+const entityStore = new Map<string, Record<string, unknown>>();
+
+function href(type: string, id: string): string {
+  return `https://api.moysklad.ru/api/remap/1.2/entity/${type}/${id}`;
+}
+
+function notify(type: string, id: string, action = "CREATE"): Record<string, unknown> {
+  return { events: [{ meta: { type, href: href(type, id) }, action }] };
+}
+
+async function login(app: INestApplication<App>, loginName: string): Promise<string> {
+  const response = await request(app.getHttpServer())
+    .post("/v1/auth/login")
+    .send({ login: loginName, password: PASSWORD });
+  if (response.status !== 200) throw new Error(`login ${loginName}: ${response.status}`);
+  return response.body.accessToken as string;
+}
+
+describe("MoySklad webhooks (e2e)", () => {
+  let app: INestApplication<App>;
+  let employees: EmployeesService;
+  let tenants: TenantsService;
+  let bunkerId: string;
+  let adminToken: string;
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(MOYSKLAD_FETCH)
+      .useValue(async (url: string, init?: { headers: Record<string, string> }) => {
+        if (init?.headers.Authorization !== "Bearer ms-webhook-token") {
+          return { ok: false, status: 401, text: async () => "unauthorized" };
+        }
+        const match = /\/entity\/([a-z]+)\/([0-9a-f-]+)\/?$/i.exec(url);
+        if (match && entityStore.has(`${match[1]}/${match[2]}`)) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify(entityStore.get(`${match[1]}/${match[2]}`)),
+          };
+        }
+        if (match) return { ok: false, status: 404, text: async () => "not found" };
+        return { ok: false, status: 404, text: async () => "not found" };
+      })
+      .compile();
+    app = await bootApp(moduleRef);
+    employees = app.get(EmployeesService);
+    tenants = app.get(TenantsService);
+  });
+
+  afterAll(async () => {
+    await app.close();
+    delete process.env.MOYSKLAD_TOKEN_BUNKER;
+    delete process.env.MOYSKLAD_WEBHOOK_SECRET_BUNKER;
+  });
+
+  beforeEach(async () => {
+    await truncateAll();
+    app.get(RateLimitService).reset();
+    entityStore.clear();
+
+    process.env.MOYSKLAD_TOKEN_BUNKER = "ms-webhook-token";
+    process.env.MOYSKLAD_WEBHOOK_SECRET_BUNKER = WEBHOOK_SECRET;
+    bunkerId = (await tenants.create({ slug: "bunker", name: "Бункер" })).id;
+
+    await employees.create({
+      login: "b-admin",
+      password: PASSWORD,
+      fullName: "Admin",
+      role: "tenant_admin",
+      tenantId: bunkerId,
+    });
+    adminToken = await login(app, "b-admin");
+
+    const rule = await request(app.getHttpServer())
+      .post("/v1/loyalty-rules")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ name: "Base 5%", ruleType: "accrual_percent", parameters: { percent: 5 } })
+      .expect(201);
+    await request(app.getHttpServer())
+      .patch(`/v1/loyalty-rules/${rule.body.id}/status`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "active" })
+      .expect(200);
+  });
+
+  it("wrong secret is a 404", async () => {
+    await request(app.getHttpServer())
+      .post("/v1/webhooks/moysklad/not-the-secret")
+      .send(notify("counterparty", "11111111-1111-7000-8000-111111111111"))
+      .expect(404);
+  });
+
+  it("counterparty in the bonus program becomes a member, once", async () => {
+    const cpId = "11111111-1111-7000-8000-111111111111";
+    entityStore.set(`counterparty/${cpId}`, {
+      id: cpId,
+      name: "Смирнов Алексей",
+      actualMobilePhone: "+7 927 100-20-30",
+      bonusProgram: { meta: { href: "x" } },
+    });
+
+    const first = await request(app.getHttpServer())
+      .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
+      .send(notify("counterparty", cpId))
+      .expect(200);
+    expect(first.body).toMatchObject({ received: 1, processed: 1, skipped: 0 });
+
+    const duplicate = await request(app.getHttpServer())
+      .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
+      .send(notify("counterparty", cpId))
+      .expect(200);
+    expect(duplicate.body).toMatchObject({ processed: 0, skipped: 1 });
+
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    const rows = (await client`
+      select id, phone, external_refs->>'msCounterpartyId' as cp, source
+      from members where tenant_id = ${bunkerId}`) as {
+      id: string;
+      phone: string;
+      cp: string;
+      source: string;
+    }[];
+    const balances = (await client`
+      select balance_points from accounts a join members m on m.id = a.member_id
+      where m.tenant_id = ${bunkerId}`) as { balance_points: number }[];
+    await client.end();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ phone: "79271002030", cp: cpId, source: "import_moysklad" });
+    expect(balances[0].balance_points).toBe(0);
+  });
+
+  it("counterparty outside the bonus program is ignored", async () => {
+    const cpId = "22222222-2222-7000-8000-222222222222";
+    entityStore.set(`counterparty/${cpId}`, {
+      id: cpId,
+      name: "Прохожий",
+      actualMobilePhone: "+7 927 000-00-01",
+    });
+
+    const response = await request(app.getHttpServer())
+      .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
+      .send(notify("counterparty", cpId))
+      .expect(200);
+    expect(response.body).toMatchObject({ processed: 0, skipped: 1 });
+
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    const rows = (await client`select count(*)::int as n from members`) as { n: number }[];
+    await client.end();
+    expect(rows[0].n).toBe(0);
+  });
+
+  it("sale notification accrues once, replay never double-accrues", async () => {
+    const cpId = "11111111-1111-7000-8000-111111111111";
+    const storeUuid = "33333333-3333-7000-8000-333333333333";
+    const saleId = "44444444-4444-7000-8000-444444444444";
+
+    entityStore.set(`counterparty/${cpId}`, {
+      id: cpId,
+      name: "Смирнов Алексей",
+      actualMobilePhone: "+7 927 100-20-30",
+      bonusProgram: { meta: { href: "x" } },
+    });
+    entityStore.set(`retaildemand/${saleId}`, {
+      id: saleId,
+      name: "0001",
+      moment: "2026-11-21 12:00:00",
+      sum: 100_000, // 1000 ₽
+      agent: { meta: { href: href("counterparty", cpId) } },
+      store: { meta: { href: `https://api.moysklad.ru/api/remap/1.2/entity/store/${storeUuid}` } },
+    });
+
+    // Register the member via the counterparty webhook.
+    await request(app.getHttpServer())
+      .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
+      .send(notify("counterparty", cpId))
+      .expect(200);
+
+    const storeId = (
+      await request(app.getHttpServer())
+        .post("/v1/stores")
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({ name: "Бункер-1", address: "ул. Лоя, 1", city: "Саратов" })
+        .expect(201)
+    ).body.id as string;
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    await client`update stores set external_id = ${storeUuid} where id = ${storeId}`;
+    await client.end();
+
+    const sale = await request(app.getHttpServer())
+      .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
+      .send(notify("retaildemand", saleId))
+      .expect(200);
+    expect(sale.body.details[0]).toContain("accrued 50");
+
+    // The very same notification again: replay, nothing new.
+    const replay = await request(app.getHttpServer())
+      .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
+      .send(notify("retaildemand", saleId))
+      .expect(200);
+    expect(replay.body).toMatchObject({ processed: 0, skipped: 1 });
+
+    const client2 = postgres(process.env.DATABASE_URL!, { max: 1 });
+    const entries = (await client2`
+      select entry_type, points, source from ledger_entries order by created_at`) as {
+      entry_type: string;
+      points: number;
+      source: string;
+    }[];
+    const balances = (await client2`select balance_points from accounts`) as {
+      balance_points: number;
+    }[];
+    const purchases = (await client2`select external_ref from purchases`) as {
+      external_ref: string;
+    }[];
+    await client2.end();
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ entry_type: "accrual", points: 50, source: "system" });
+    expect(balances[0].balance_points).toBe(50);
+    expect(purchases[0].external_ref).toBe(`ms:retaildemand:${saleId}`);
+  });
+
+  it("sale for an unknown store or member is skipped without errors", async () => {
+    const saleId = "55555555-5555-7000-8000-555555555555";
+    entityStore.set(`retaildemand/${saleId}`, {
+      id: saleId,
+      sum: 50_000,
+      agent: { meta: { href: href("counterparty", "99999999-9999-7000-8000-999999999999") } },
+      store: { meta: { href: "https://api.moysklad.ru/api/remap/1.2/entity/store/33333333-3333-7000-8000-333333333333" } },
+    });
+
+    const response = await request(app.getHttpServer())
+      .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
+      .send(notify("retaildemand", saleId))
+      .expect(200);
+    expect(response.body).toMatchObject({ processed: 0, skipped: 1, errors: 0 });
+  });
+
+  it("product update lands in the catalog snapshot", async () => {
+    const productId = "66666666-6666-7000-8000-666666666666";
+    entityStore.set(`product/${productId}`, {
+      id: productId,
+      name: "Жижа Новая",
+      article: "JUICE-2",
+      minPrice: { value: 40_000 },
+      salePrices: [{ value: 45_000 }],
+    });
+
+    await request(app.getHttpServer())
+      .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
+      .send(notify("product", productId, "UPDATE"))
+      .expect(200);
+
+    const list = await request(app.getHttpServer())
+      .get("/v1/moysklad/products")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .expect(200);
+    expect(list.body).toHaveLength(1);
+    expect(list.body[0]).toMatchObject({
+      externalId: productId,
+      minPriceMinor: 40_000,
+      salePriceMinor: 45_000,
+    });
+  });
+});
