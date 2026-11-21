@@ -16,6 +16,16 @@ interface MsCounterparty {
   bonusProgram?: { meta?: { href?: string } } | null;
 }
 
+interface MsProduct {
+  id: string;
+  name?: string;
+  article?: string;
+  /** "Минимальная цена" — kopecks as a fixed-point number. */
+  minPrice?: { value?: number } | null;
+  salePrices?: { value?: number }[];
+  archived?: boolean;
+}
+
 function moyskladToken(slug: string): string {
   const name = `MOYSKLAD_TOKEN_${slug.toUpperCase().replace(/-/g, "_")}`;
   const token = process.env[name];
@@ -67,6 +77,55 @@ export class MoySkladClient {
           lastName: lastName || null,
           firstName: first.join(" ") || null,
           msCounterpartyId: row.id,
+          raw: row as unknown as Record<string, unknown>,
+        };
+      }
+      if (rows.length < limit) break;
+    }
+  }
+
+  /**
+   * Reads the live (non-archived) product catalog. minPriceMinor mirrors
+   * "минимальная цена" — the floor a bonus redemption may not discount a
+   * basket line below (the failure Teyca was known for).
+   */
+  async *products(slug: string): AsyncGenerator<{
+    externalId: string;
+    name: string;
+    article: string | null;
+    minPriceMinor: number | null;
+    salePriceMinor: number | null;
+    raw: Record<string, unknown>;
+  }> {
+    const token = moyskladToken(slug);
+    const limit = 100;
+    for (let offset = 0; ; offset += limit) {
+      const url =
+        `https://api.moysklad.ru/api/remap/1.2/entity/product` +
+        `?limit=${limit}&offset=${offset}` +
+        `&filter=archived=false`;
+      const response = await this.fetchImpl(url, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) {
+        throw new ServiceUnavailableException(`МойСклад API вернул HTTP ${response.status}`);
+      }
+      const body = JSON.parse(await response.text()) as { rows?: MsProduct[] };
+      const rows = body.rows ?? [];
+      if (rows.length === 0) break;
+      for (const row of rows) {
+        yield {
+          externalId: row.id,
+          name: row.name ?? row.id,
+          article: row.article?.trim() || null,
+          minPriceMinor:
+            row.minPrice?.value !== undefined && row.minPrice.value !== null
+              ? Math.max(0, Math.round(Number(row.minPrice.value)))
+              : null,
+          salePriceMinor:
+            row.salePrices?.[0]?.value !== undefined
+              ? Math.max(0, Math.round(Number(row.salePrices[0].value)))
+              : null,
           raw: row as unknown as Record<string, unknown>,
         };
       }

@@ -1,6 +1,7 @@
 import { Module, forwardRef } from "@nestjs/common";
 import { EmployeesModule } from "../employees/employees.module.js";
 import { MembersModule } from "../members/members.module.js";
+import { MoyskladCatalogModule } from "../imports/moysklad-catalog.module.js";
 import { VerificationModule } from "../verification/verification.module.js";
 import { LedgerAdminController } from "./admin.controller.js";
 import { LedgerService } from "./ledger.service.js";
@@ -10,7 +11,12 @@ import { OpsController } from "./ops.controller.js";
 import { SweeperService } from "./sweeper.service.js";
 
 @Module({
-  imports: [MembersModule, EmployeesModule, forwardRef(() => VerificationModule)],
+  imports: [
+    MembersModule,
+    EmployeesModule,
+    MoyskladCatalogModule,
+    forwardRef(() => VerificationModule),
+  ],
   controllers: [OpsController, LoyaltyRulesController, LedgerAdminController],
   providers: [LedgerService, LoyaltyRulesService, SweeperService],
   exports: [LedgerService],

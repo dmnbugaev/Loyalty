@@ -291,6 +291,11 @@ export const redemptionRequests = pgTable(
      * [{ productId, qty, unitPriceMinor }] referencing moysklad_products.
      */
     basket: jsonb(),
+    /**
+     * Point cap computed from the basket's minimum prices, fixed when the
+     * request is created and re-enforced on completion (ADR 0008).
+     */
+    minPriceCapPoints: integer(),
     status: text().notNull().default("pending_verification"),
     expiresAt: timestamp({ withTimezone: true, mode: "date" }).notNull(),
     cancelReason: text(),

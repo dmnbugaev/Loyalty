@@ -29,6 +29,7 @@ import {
   computeAccrualPoints,
   computeCashbackPercent,
   type AccrualParams,
+  type BasketLine,
   type RedemptionCapParams,
   type TieredCashbackParams,
 } from "./rules-engine.js";
@@ -62,6 +63,10 @@ export interface RedemptionInput {
   employeeId: string;
   purchaseAmountMinor: number;
   pointsRequested: number;
+  /** Basket lines for the minimum-price check, when the cashier entered them. */
+  basket?: BasketLine[];
+  /** Cap computed from the basket's minimum prices at request creation. */
+  minPriceCapPoints?: number | null;
   idempotencyKey?: string | null;
 }
 
@@ -293,6 +298,7 @@ export class LedgerService {
       purchaseAmountMinor: input.purchaseAmountMinor,
       balance: account.balancePoints,
       params: caps?.parameters as RedemptionCapParams | undefined,
+      minPriceCap: input.minPriceCapPoints ?? null,
     });
     if (violation === "over_balance") {
       throw new ConflictException("Insufficient balance");
@@ -312,6 +318,8 @@ export class LedgerService {
         employeeId: input.employeeId,
         purchaseAmountMinor: input.purchaseAmountMinor,
         pointsRequested: input.pointsRequested,
+        basket: (input.basket ?? null) as Record<string, unknown>[] | null,
+        minPriceCapPoints: input.minPriceCapPoints ?? null,
         expiresAt: new Date(Date.now() + REDEMPTION_TTL_MINUTES * 60 * 1000),
         idempotencyKey: input.idempotencyKey ?? null,
       })
@@ -352,6 +360,7 @@ export class LedgerService {
       purchaseAmountMinor: request.purchaseAmountMinor,
       balance: account.balancePoints,
       params: caps?.parameters as RedemptionCapParams | undefined,
+      minPriceCap: request.minPriceCapPoints,
     });
     if (violation === "over_balance") {
       throw new ConflictException("Insufficient balance");

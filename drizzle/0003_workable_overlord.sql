@@ -1,0 +1,1 @@
+ALTER TABLE "redemption_requests" ADD COLUMN "min_price_cap_points" integer;

@@ -18,9 +18,11 @@ import { CurrentEmployee, type AuthenticatedEmployee } from "../auth/decorators/
 import { Roles } from "../auth/decorators/roles.decorator.js";
 import { assertTenantAccess } from "../common/tenant-scope.js";
 import { EmployeesService } from "../employees/employees.service.js";
+import { MoyskladCatalogService } from "../imports/moysklad-catalog.service.js";
 import { MembersService, type MemberCard } from "../members/members.service.js";
 import { LedgerService } from "./ledger.service.js";
-import { AdjustDto, AccrualDto, CancelRedemptionDto, RedemptionDto, RefundDto } from "./dto/ops.dto.js";
+import { AdjustDto, AccrualDto, BasketLineDto, CancelRedemptionDto, RedemptionDto, RefundDto } from "./dto/ops.dto.js";
+import { minPriceCapPoints } from "./rules-engine.js";
 import { IsString, Length } from "class-validator";
 import { VerificationService } from "../verification/verification.service.js";
 import { Ip } from "@nestjs/common";
@@ -39,7 +41,30 @@ export class OpsController {
     private readonly employeesService: EmployeesService,
     private readonly audit: AuditService,
     private readonly verification: VerificationService,
+    private readonly catalog: MoyskladCatalogService,
   ) {}
+
+  /** Maximum points the basket may absorb without breaking minimum prices. */
+  private async computeMinPriceCap(
+    tenantId: string,
+    basket: BasketLineDto[],
+  ): Promise<number> {
+    const products = await this.catalog.byIdsForTenant(
+      tenantId,
+      basket.map((line) => line.productId),
+    );
+    const known = new Set(products.map((product) => product.id));
+    const missing = basket.filter((line) => !known.has(line.productId));
+    if (missing.length > 0) {
+      throw new NotFoundException(
+        "Некоторые товары корзины не найдены в каталоге МойСклад — обновите каталог",
+      );
+    }
+    return minPriceCapPoints(
+      basket,
+      new Map(products.map((product) => [product.id, product.minPriceMinor])),
+    );
+  }
 
   @Post("accruals")
   @Roles("super_admin", "tenant_admin", "manager", "cashier")
@@ -87,6 +112,13 @@ export class OpsController {
     assertTenantAccess(actor, card.member.tenantId);
     await this.assertStoreAccess(actor, dto.storeId);
 
+    // Minimum-price guard (ADR 0008): with a basket, points may not discount
+    // any line below its MoySklad minimum. The cap is fixed on the request.
+    let minPriceCapPoints: number | null = null;
+    if (dto.basket && dto.basket.length > 0) {
+      minPriceCapPoints = await this.computeMinPriceCap(card.member.tenantId, dto.basket);
+    }
+
     const { request, channel } = await this.verification.startRedemption({
       tenantId: card.member.tenantId,
       accountId: card.account.id,
@@ -94,12 +126,15 @@ export class OpsController {
       employeeId: actor.id,
       purchaseAmountMinor: dto.purchaseAmountMinor,
       pointsRequested: dto.pointsRequested,
+      basket: dto.basket,
+      minPriceCapPoints,
       idempotencyKey: dto.idempotencyKey ?? null,
     });
     return {
       id: request.id,
       status: request.status,
       pointsRequested: request.pointsRequested,
+      minPriceCapPoints: request.minPriceCapPoints,
       expiresAt: request.expiresAt,
       channel,
       message: "Код подтверждения отправлен покупателю",

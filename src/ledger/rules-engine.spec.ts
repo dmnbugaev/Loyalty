@@ -3,6 +3,7 @@ import {
   checkRedemptionLimits,
   computeAccrualPoints,
   computeCashbackPercent,
+  minPriceCapPoints,
   tierFromSpend,
   type TieredCashbackParams,
 } from "./rules-engine.js";
@@ -74,6 +75,43 @@ describe("rules engine (pure math)", () => {
     expect(
       checkRedemptionLimits({ pointsRequested: 10, purchaseAmountMinor: 100_000n, balance: 9 }),
     ).toBe("over_balance");
+  });
+
+  it("minimum-price cap: only the headroom above minPrice may be spent", () => {
+    // Juice: 550 ₽ with a 500 ₽ minimum → 50 points of headroom, ×2 units.
+    const cap = minPriceCapPoints(
+      [
+        { productId: "a", qty: 2, unitPriceMinor: 55_000 },
+        { productId: "b", qty: 1, unitPriceMinor: 30_000 },
+      ],
+      new Map([
+        ["a", 50_000],
+        ["b", null], // no minimum set — cannot be discounted
+      ]),
+    );
+    expect(cap).toBe(100); // 2 × (550 − 500) ₽ in points
+
+    expect(
+      checkRedemptionLimits({
+        pointsRequested: 100,
+        purchaseAmountMinor: 140_000n,
+        balance: 100_000,
+        minPriceCap: cap,
+      }),
+    ).toBeNull();
+    expect(
+      checkRedemptionLimits({
+        pointsRequested: 101,
+        purchaseAmountMinor: 140_000n,
+        balance: 100_000,
+        minPriceCap: cap,
+      }),
+    ).toBe("below_min_price");
+  });
+
+  it("minimum-price cap is ignored when the product is unknown", () => {
+    const cap = minPriceCapPoints([{ productId: "x", qty: 1, unitPriceMinor: 55_000 }], new Map());
+    expect(cap).toBe(0);
   });
 });
 

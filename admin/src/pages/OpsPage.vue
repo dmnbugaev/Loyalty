@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import AppLayout from "../components/AppLayout.vue";
 import { api } from "../api.js";
 
@@ -9,8 +9,17 @@ interface Card {
   member: MemberHit & { status: string };
   account: { id: string; balancePoints: number; status: string };
 }
+interface CatalogProduct {
+  id: string;
+  name: string;
+  article: string | null;
+  minPriceMinor: number | null;
+  salePriceMinor: number | null;
+}
+interface BasketDraft { productId: string; qty: string; price: string }
 
 const stores = ref<Store[]>([]);
+const catalog = ref<CatalogProduct[]>([]);
 const error = ref("");
 const note = ref("");
 
@@ -30,6 +39,36 @@ const requestExpires = ref("");
 const confirmCode = ref("");
 const confirmBusy = ref(false);
 const confirmedBalance = ref<number | null>(null);
+const basket = ref<BasketDraft[]>([]);
+const catalogUnavailable = ref(false);
+
+const catalogById = computed(() =>
+  new Map(catalog.value.map((product) => [product.id, product]),
+));
+
+/** Client-side preview of the server's minimum-price cap, in points. */
+const minPriceMax = computed<number | null>(() => {
+  const lines = filledBasket();
+  if (lines.length === 0) return null;
+  let cap = 0;
+  for (const line of lines) {
+    const product = catalogById.value.get(line.productId);
+    if (!product?.minPriceMinor) continue;
+    const headroom = line.unitPriceMinor - product.minPriceMinor;
+    if (headroom > 0) cap += Math.floor((headroom * line.qty) / 100);
+  }
+  return cap;
+});
+
+function filledBasket(): { productId: string; qty: number; unitPriceMinor: number }[] {
+  return basket.value
+    .map((line) => ({
+      productId: line.productId,
+      qty: Math.max(0, Math.floor(Number(line.qty.replace(",", ".")) || 0)),
+      unitPriceMinor: Math.round(Number(line.price.replace(",", ".")) * 100) || 0,
+    }))
+    .filter((line) => line.productId && line.qty > 0 && line.unitPriceMinor > 0);
+}
 
 onMounted(async () => {
   try {
@@ -37,6 +76,12 @@ onMounted(async () => {
     if (stores.value.length > 0) storeId.value = stores.value[0].id;
   } catch (e) {
     error.value = e instanceof Error ? e.message : "Не удалось загрузить магазины";
+  }
+  try {
+    catalog.value = await api.get<CatalogProduct[]>("/v1/moysklad/products?limit=100");
+  } catch {
+    // Without a synced catalog the basket check is simply unavailable.
+    catalogUnavailable.value = true;
   }
 });
 
@@ -103,15 +148,21 @@ async function requestRedemption(): Promise<void> {
   confirmedBalance.value = null;
   redeemBusy.value = true;
   try {
-    const request = await api.post<{ id: string; expiresAt: string; pointsRequested: number }>(
-      "/v1/ops/redemptions",
-      {
-        memberId: card.value.member.id,
-        storeId: storeId.value,
-        purchaseAmountMinor: Math.round(Number(amount.value.replace(",", ".")) * 100),
-        pointsRequested: Number(redeemPoints.value),
-      },
-    );
+    const lines = filledBasket();
+    const request = await api.post<{
+      id: string;
+      expiresAt: string;
+      pointsRequested: number;
+      minPriceCapPoints: number | null;
+    }>("/v1/ops/redemptions", {
+      memberId: card.value.member.id,
+      storeId: storeId.value,
+      purchaseAmountMinor: Math.round(Number(amount.value.replace(",", ".")) * 100),
+      pointsRequested: Number(redeemPoints.value),
+      ...(lines.length > 0
+        ? { basket: lines.map((line) => ({ ...line })) }
+        : {}),
+    });
     requestId.value = request.id;
     requestExpires.value = new Date(request.expiresAt).toLocaleTimeString("ru-RU", { timeStyle: "short" });
     note.value = `Код подтверждения отправлен покупателю. Заявка действует до ${requestExpires.value}.`;
@@ -231,6 +282,40 @@ async function resendCode(): Promise<void> {
           <label for="redeem-points">Сколько баллов списать</label>
           <input id="redeem-points" v-model="redeemPoints" inputmode="numeric" placeholder="100" required />
         </div>
+
+        <div class="field">
+          <div class="row-actions" style="justify-content: space-between; align-items: baseline;">
+            <label style="margin: 0;">Корзина для проверки минимальных цен</label>
+            <button
+              v-if="!catalogUnavailable"
+              type="button"
+              class="link"
+              @click="basket.push({ productId: '', qty: '1', price: '' })"
+            >
+              + товар
+            </button>
+          </div>
+          <p v-if="catalogUnavailable" class="muted" style="font-size: 12px; margin: 6px 0 0;">
+            Каталог МойСклад не синхронизирован — проверка минимальных цен недоступна.
+          </p>
+          <template v-else>
+            <div v-for="(line, index) in basket" :key="index" class="row-actions" style="gap: 6px; margin-top: 6px; align-items: end;">
+              <select v-model="line.productId" style="flex: 3; min-width: 140px;">
+                <option value="" disabled>товар…</option>
+                <option v-for="product in catalog" :key="product.id" :value="product.id">
+                  {{ product.name }}<template v-if="product.article"> · {{ product.article }}</template>
+                </option>
+              </select>
+              <input v-model="line.qty" inputmode="numeric" placeholder="шт" style="flex: 1; min-width: 44px;" />
+              <input v-model="line.price" inputmode="decimal" placeholder="цена ₽" style="flex: 1.4; min-width: 64px;" />
+              <button type="button" class="ghost" style="flex: 0;" @click="basket.splice(index, 1)">×</button>
+            </div>
+            <p v-if="minPriceMax !== null" class="muted" style="font-size: 13px; margin: 8px 0 0;">
+              По минимальным ценам МойСклад можно списать не больше {{ minPriceMax }} б.
+            </p>
+          </template>
+        </div>
+
         <button type="submit" :disabled="redeemBusy || !redeemPoints || !amount" style="width: 100%;">
           {{ redeemBusy ? "Отправляем код…" : "Запросить подтверждение" }}
         </button>

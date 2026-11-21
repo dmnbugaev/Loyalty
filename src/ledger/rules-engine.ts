@@ -82,7 +82,37 @@ export function computeAccrualPoints(
 export type RedemptionLimitViolation =
   | "over_purchase_share"
   | "over_purchase_cap"
-  | "over_balance";
+  | "over_balance"
+  | "below_min_price";
+
+/** A basket line as entered by the cashier for a redemption. */
+export interface BasketLine {
+  /** moysklad_products.id */
+  productId: string;
+  qty: number;
+  /** Actual selling price per unit in this sale, kopecks. */
+  unitPriceMinor: number;
+}
+
+/**
+ * Maximum points a basket may absorb without any line dropping below its
+ * minimum price (ADR 0008): Σ floor(max(0, price − minPrice) × qty / 100) —
+ * points, not kopecks (1 point = 1 ₽ = 100 kopecks, ADR 0005). Lines with
+ * no minimum price known contribute nothing — they cannot be discounted.
+ */
+export function minPriceCapPoints(
+  basket: BasketLine[],
+  minPrices: Map<string, number | null>,
+): number {
+  let cap = 0;
+  for (const line of basket) {
+    const minPrice = minPrices.get(line.productId);
+    if (minPrice === undefined || minPrice === null) continue;
+    const headroomMinor = line.unitPriceMinor - minPrice;
+    if (headroomMinor > 0) cap += Math.floor((headroomMinor * line.qty) / 100);
+  }
+  return cap;
+}
 
 /**
  * Validates requested points against redemption caps and the current balance.
@@ -93,9 +123,14 @@ export function checkRedemptionLimits(input: {
   purchaseAmountMinor: bigint | number;
   balance: number;
   params?: RedemptionCapParams;
+  /** Minimum-price cap precomputed for the basket, when a basket was given. */
+  minPriceCap?: number | null;
 }): RedemptionLimitViolation | null {
   const { pointsRequested, balance } = input;
   if (pointsRequested > balance) return "over_balance";
+  if (input.minPriceCap !== undefined && input.minPriceCap !== null) {
+    if (pointsRequested > input.minPriceCap) return "below_min_price";
+  }
   const params = input.params;
   if (!params) return null;
 

@@ -1,4 +1,5 @@
 import {
+  ArrayMaxSize,
   IsDateString,
   IsInt,
   IsOptional,
@@ -8,7 +9,9 @@ import {
   Max,
   Min,
   MinLength,
+  ValidateNested,
 } from "class-validator";
+import { Type } from "class-transformer";
 
 export class AccrualDto {
   @IsOptional()
@@ -44,6 +47,23 @@ export class AccrualDto {
   idempotencyKey?: string;
 }
 
+/** One basket line for the minimum-price check (ADR 0008). */
+export class BasketLineDto {
+  /** moysklad_products.id from the catalog picker. */
+  @IsUUID()
+  productId!: string;
+
+  @IsInt()
+  @Min(1)
+  @Max(1000)
+  qty!: number;
+
+  /** Actual selling price per unit, kopecks. */
+  @IsInt()
+  @Min(1)
+  unitPriceMinor!: number;
+}
+
 export class RedemptionDto {
   @IsOptional()
   @IsUUID()
@@ -64,6 +84,16 @@ export class RedemptionDto {
   @IsInt()
   @Min(1)
   pointsRequested!: number;
+
+  /**
+   * Optional basket. When given, points may not discount any line below
+   * its MoySklad minimum price (the failure Teyca was known for).
+   */
+  @IsOptional()
+  @ArrayMaxSize(100)
+  @ValidateNested({ each: true })
+  @Type(() => BasketLineDto)
+  basket?: BasketLineDto[];
 
   @IsOptional()
   @IsString()
