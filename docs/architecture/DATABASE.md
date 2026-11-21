@@ -80,9 +80,11 @@ erDiagram
 | `accounts` | бонусные счета: 1:1 с member, `tenant_id`, `status`, `balance_points integer >= 0`. Инвариант: `balance_points = Σ points` по ledger_entries |
 | `purchases` | ручные записи о покупках: `external_ref` (номер чека; уникален в рамках `(tenant_id, store_id)` — защита от повторного начисления), `amount_minor bigint` (копейки), `purchased_at`, `recorded_by` |
 | `ledger_entries` | append-only проводки: `entry_type` (accrual/redemption/refund/adjustment/expire/import_opening), `points` (целое со знаком ≠ 0), `balance_before`, `balance_after` + CHECK `balance_after = balance_before + points`, `store_id`, `employee_id`, `source`, `idempotency_key` (уникальный partial), `related_entry_id` (компенсация), `reason` (для adjustment), `rule_snapshot` jsonb (версия правила на момент применения), ссылки на purchase/redemption_request |
-| `redemption_requests` | заявки на списание: `account_id`, `store_id`, `employee_id`, `purchase_amount_minor`, `points_requested`, `status` (pending_verification/confirmed/cancelled/expired/rejected), `expires_at`, `idempotency_key` |
+| `redemption_requests` | заявки на списание: `account_id`, `store_id`, `employee_id`, `purchase_amount_minor`, `points_requested`, `basket` jsonb (позиции для проверки мин. цен), `min_price_cap_points` (зафиксированный потолок, ADR 0008), `status` (pending_verification/confirmed/cancelled/expired/rejected), `expires_at`, `idempotency_key` |
 | `verification_challenges` | коды подтверждения: `redemption_request_id`, `channel`, `member_identity_id`, `code_hash` (только хеш!), `attempts_used`/`max_attempts`, `expires_at`, `consumed_at`; partial unique «один активный код на заявку» |
 | `verification_attempts` | журнал попыток (ok/wrong_code/expired/no_attempts/cancelled + ip) |
+| `member_period_stats` | траты месяца (ADR 0006): PK (member, период 'YYYY-MM'), `spend_minor bigint` — только денежная часть покупок; инкремент в транзакции проводки accrue |
+| `point_lots` | партии баллов со сроком годности (ADR 0007): `source_entry_id` (проводка-источник; NULL только у backfill), `earned_period`, `expires_at` (конец месяца M+2), `original_points`/`remaining_points`, `status` active/expired, `expired_entry_id`. Инвариант: `balance_points = Σ remaining_points` активных партий. Partial-индексы: FIFO-выборка `(account_id, expires_at) WHERE remaining > 0 AND active` и скан sweeper'а `expires_at WHERE remaining > 0 AND active` |
 
 ### Правила и акции
 
@@ -100,6 +102,7 @@ erDiagram
 | Таблица | Назначение |
 | --- | --- |
 | `audit_logs` | журнал действий сотрудников/системы: actor, action, entity, details jsonb, ip |
+| `moysklad_products` | снапшост каталога МойСклад (ADR 0008): uniq (tenant, `external_id`), `min_price_minor` («минимальная цена» — потолок списания по позиции), `sale_price_minor`, `data_hash` (пропуск неизменённых при sync), `archived_at` (исчезнувшие не удаляются — на них ссылаются корзины) |
 | `import_batches` / `imported_records` | миграция из Тейки/МойСклад: источник, dry_run, статистика; каждая строка с исходными данными, исходом и ссылкой на созданного member/проводку |
 | `outbox_events` | транзакционный outbox: событие фиксируется в БД в той же транзакции, воркер доставляет (otp.send и др.) с ретраями |
 | `idempotency_keys` | идемпотентность HTTP API: ключ, хеш запроса, снапшот ответа, TTL |
@@ -115,11 +118,13 @@ BEGIN
      eligibility правила, лимиты
   3. INSERT INTO purchases (tenant, store, external_ref …)   -- UNIQUE
      конфликт ⇒ 409/возврат существующего результата (идемпотентно)
-  4. Расчёт points по активным loyalty_rules/promotions (snapshot)
-  5. INSERT INTO ledger_entries (accrual, +points, before, after,
-     idempotency_key, rule_snapshot)
-  6. UPDATE accounts SET balance_points = after
-  7. INSERT audit_logs
+  4. UPSERT member_period_stats (spend += amount, после replay-проверок) -- ADR 0006
+  5. Расчёт points по активным loyalty_rules/promotions; для tiered_cashback
+     процент персональный (от трат месяца с учётом текущей покупки, snapshot)
+  6. INSERT INTO ledger_entries (accrual, +points, before, after,
+     idempotency_key, rule_snapshot) + INSERT point_lots (партия, ADR 0007)
+  7. UPDATE accounts SET balance_points = after
+  8. INSERT audit_logs
 COMMIT
 ```
 
@@ -140,7 +145,9 @@ BEGIN
   2. SELECT challenge FOR UPDATE; активен? attempts < max? hash совпал?
      иначе: attempts_used++, INSERT verification_attempts, COMMIT, отказ
   3. SELECT account FOR UPDATE; balance >= points_requested?   -- повторная проверка
+     + повторная проверка min_price_cap_points (ADR 0008)
   4. INSERT ledger_entries (redemption, −points, before, after)
+     + FIFO-расход point_lots (старейшие по expires_at, ADR 0007)
   5. UPDATE accounts, request → confirmed, challenge → consumed
   6. INSERT audit_logs
 COMMIT
@@ -152,13 +159,35 @@ COMMIT
 idempotency_key. Истёкшие заявки/коды закрывает sweeper-задача
 (`@nestjs/schedule`).
 
-### Сверка (инвариант ledger)
+### Сгорание партий (sweeper, ежечасно; ADR 0007)
+
+```
+BEGIN (на каждый счёт с просроченными партиями)
+  1. SELECT account FOR UPDATE
+  2. SELECT point_lots WHERE active AND remaining > 0 AND expires_at <= now()
+     FOR UPDATE (ORDER BY expires_at)
+  3. INSERT ledger_entries (expire, −Σ remaining, reason «партии …»)
+  4. UPDATE point_lots → expired, remaining = 0, expired_entry_id
+COMMIT
+```
+
+Идемпотентность по состоянию: сгоревшая партия не содержит баллов,
+повторный прогон не находит работы.
+
+### Сверка (инварианты ledger и партий)
 
 ```sql
+-- баланс = сумма проводок (ADR 0005)
 SELECT a.id FROM accounts a
 JOIN (SELECT account_id, SUM(points) s FROM ledger_entries
       GROUP BY account_id) l ON l.account_id = a.id
 WHERE a.balance_points <> l.s;   -- ожидаемо пусто; джоба + отчёт
+
+-- баланс = сумма активных партий (ADR 0007)
+SELECT a.id FROM accounts a
+LEFT JOIN (SELECT account_id, SUM(remaining_points) s FROM point_lots
+      WHERE status = 'active' GROUP BY account_id) pl ON pl.account_id = a.id
+WHERE a.balance_points <> COALESCE(pl.s, 0);
 ```
 
 ## Индексная стратегия
@@ -170,4 +199,8 @@ WHERE a.balance_points <> l.s;   -- ожидаемо пусто; джоба + о
   (sweeper), `outbox_events (status, next_attempt_at)`.
 - Partial unique: `idempotency_key` (WHERE NOT NULL),
   `purchases (tenant_id, store_id, external_ref)` (WHERE NOT NULL),
-  один активный `verification_challenges` на заявку (WHERE consumed_at IS NULL).
+  один активный `verification_challenges` на заявку (WHERE consumed_at IS NULL),
+  `point_lots.source_entry_id` (WHERE NOT NULL).
+- Партии баллов: partial-индексы `(account_id, expires_at)` (FIFO-выборка) и
+  `expires_at` (скан sweeper'а сгорания), оба — `WHERE remaining_points > 0
+  AND status = 'active'`.

@@ -45,15 +45,29 @@ const typeLabel: Record<string, string> = {
   import_opening: "Входящий баланс",
 };
 
+interface ExpiryMonth { earnedPeriod: string; points: number; expiresAt: string }
+interface Progress {
+  tier: { key: string; name: string } | null;
+  cashback: { percent: number; nextStepProgress: number | null } | null;
+  expiry: ExpiryMonth[];
+  monthSpendMinor: number;
+  previousMonthSpendMinor: number;
+}
+
 const adjustPoints = ref("");
 const adjustReason = ref("");
+const progress = ref<Progress | null>(null);
 
 async function load(): Promise<void> {
   error.value = "";
   try {
     card.value = await api.get<Card>(`/v1/members/${props.id}`);
-    const history = await api.get<{ items: Entry[] }>(`/v1/ops/accounts/${props.id}/entries?limit=50`);
+    const [history, progressResponse] = await Promise.all([
+      api.get<{ items: Entry[] }>(`/v1/ops/accounts/${props.id}/entries?limit=50`),
+      api.get<Progress>(`/v1/ops/accounts/${props.id}/progress`),
+    ]);
     entries.value = history.items;
+    progress.value = progressResponse;
   } catch (e) {
     error.value = e instanceof Error ? e.message : "Ошибка загрузки";
   }
@@ -116,6 +130,39 @@ const canManage = () => auth.user?.role === "super_admin" || auth.user?.role ===
           <div class="balance-hero">{{ card.account.balancePoints }}</div>
           <div class="muted" style="font-size: 13px; margin-top: 2px;">
             баллов · счёт {{ card.account.status === "active" ? "активен" : "заблокирован" }}
+          </div>
+        </div>
+        <div class="panel" style="margin-top: 16px;" v-if="progress">
+          <div class="row-actions" style="justify-content: space-between; align-items: baseline; margin-bottom: 6px;">
+            <h2 style="margin: 0;">Статус «Лоя»</h2>
+            <span v-if="progress.tier" class="chip active" style="font-size: 14px;">{{ progress.tier.name }}</span>
+          </div>
+          <template v-if="progress.cashback">
+            <div class="muted" style="font-size: 13px;">
+              Кешбэк в этом месяце: <b>{{ progress.cashback.percent }}%</b>
+              · траты {{ (progress.monthSpendMinor / 100).toLocaleString("ru-RU") }} ₽
+            </div>
+            <div
+              v-if="progress.cashback.nextStepProgress !== null"
+              style="height: 8px; border-radius: 4px; background: var(--line); margin-top: 8px; overflow: hidden;"
+            >
+              <div
+                style="height: 100%; border-radius: 4px; background: var(--accent, #2e7cf6);"
+                :style="{ width: `${Math.round(progress.cashback.nextStepProgress * 100)}%` }"
+              />
+            </div>
+            <div class="muted" style="font-size: 12px; margin-top: 4px;">
+              до следующего процента {{ Math.round((progress.cashback.nextStepProgress ?? 0) * 100) }}%
+            </div>
+          </template>
+          <div v-else class="muted" style="font-size: 13px;">
+            Правило «Личный кешбэк» не настроено — проценты и статусы не считаются.
+          </div>
+          <div v-if="progress.expiry.length" style="margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px;">
+            <div class="muted" style="font-size: 13px; margin-bottom: 4px;">Сгорают по сроку годности:</div>
+            <div v-for="month in progress.expiry" :key="month.earnedPeriod" class="muted" style="font-size: 13px;">
+              {{ month.points }} б. — до {{ new Date(month.expiresAt).toLocaleDateString("ru-RU") }}
+            </div>
           </div>
         </div>
         <div class="panel" style="margin-top: 16px;" v-if="card.identities.length">

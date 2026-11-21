@@ -9,6 +9,7 @@ import { LoyaltyRulesService } from "./loyalty-rules.service.js";
 import { LoyaltyRulesController } from "./loyalty-rules.controller.js";
 import { OpsController } from "./ops.controller.js";
 import { SweeperService } from "./sweeper.service.js";
+import { TierProgressService } from "./tier-progress.service.js";
 
 @Module({
   imports: [
@@ -18,7 +19,7 @@ import { SweeperService } from "./sweeper.service.js";
     forwardRef(() => VerificationModule),
   ],
   controllers: [OpsController, LoyaltyRulesController, LedgerAdminController],
-  providers: [LedgerService, LoyaltyRulesService, SweeperService],
-  exports: [LedgerService],
+  providers: [LedgerService, LoyaltyRulesService, SweeperService, TierProgressService],
+  exports: [LedgerService, TierProgressService],
 })
 export class LedgerModule {}

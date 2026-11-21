@@ -13,6 +13,7 @@ import { Public } from "../auth/decorators/public.decorator.js";
 import { DB, type Db } from "../database/database.module.js";
 import { accounts, ledgerEntries, members } from "../database/schema.js";
 import { normalizePhone } from "../common/phone.js";
+import { TierProgressService } from "../ledger/tier-progress.service.js";
 import { ServiceTokenGuard } from "./service-token.guard.js";
 import { tenantBySlug } from "./telegram-tenant.js";
 
@@ -25,15 +26,26 @@ import { tenantBySlug } from "./telegram-tenant.js";
 @Public() // authenticated by the per-network service token instead of JWT
 @UseGuards(ServiceTokenGuard)
 export class WebsiteLoyaltyController {
-  constructor(@Inject(DB) private readonly db: Db) {}
+  constructor(
+    @Inject(DB) private readonly db: Db,
+    private readonly tierProgress: TierProgressService,
+  ) {}
 
   @Get("balance")
   async balance(@Query("tenantSlug") tenantSlug: string, @Query("phone") phone: string) {
+    const tenant = await tenantBySlug(this.db, tenantSlug);
     const member = await this.findMember(tenantSlug, phone);
+    const progress = await this.tierProgress.forAccount(
+      tenant.id,
+      member.member.id,
+      member.account.id,
+    );
     return {
       balancePoints: member.account.balancePoints,
       status: member.account.status,
       memberStatus: member.member.status,
+      // Client-facing progress: percents only, never amounts (ADR 0006).
+      progress: TierProgressService.forClient(progress),
       updatedAt: member.account.updatedAt,
     };
   }

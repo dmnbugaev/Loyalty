@@ -598,6 +598,24 @@ describe("Ledger engine (e2e)", () => {
     return rows;
   }
 
+  it("progress endpoint reports tier, live percent and expiring lots", async () => {
+    await activateTieredRule();
+    await accrueViaApi(300_000, "ПРОГ-001"); // 4% → 120 points, one lot
+
+    const response = await request(app.getHttpServer())
+      .get(`/v1/ops/accounts/${memberId}/progress`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .expect(200);
+
+    // No spend last month → the member is shown the base tier.
+    expect(response.body.tier).toMatchObject({ key: "friend", name: "Друг" });
+    expect(response.body.cashback).toMatchObject({ percent: 4 });
+    expect(response.body.monthSpendMinor).toBe(300_000);
+    expect(response.body.expiry).toHaveLength(1);
+    expect(response.body.expiry[0].points).toBe(120);
+    expect(new Date(response.body.expiry[0].expiresAt).getTime()).toBeGreaterThan(Date.now());
+  });
+
   async function activateTieredRule(): Promise<void> {
     const rule = await request(app.getHttpServer())
       .post("/v1/loyalty-rules")

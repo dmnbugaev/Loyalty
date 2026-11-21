@@ -14,6 +14,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { RateLimitService } from "../auth/rate-limit.service.js";
 import { Public } from "../auth/decorators/public.decorator.js";
 import { DB, type Db } from "../database/database.module.js";
+import { TierProgressService } from "../ledger/tier-progress.service.js";
 import {
   accounts,
   ledgerEntries,
@@ -75,6 +76,7 @@ export class MiniAppLoyaltyController {
     @Inject(DB) private readonly db: Db,
     private readonly membersService: MembersService,
     private readonly rate: RateLimitService,
+    private readonly tierProgress: TierProgressService,
   ) {}
 
   /** Balance, recent history and any pending redemption for the member. */
@@ -90,7 +92,7 @@ export class MiniAppLoyaltyController {
     const bound = await this.boundMember(tenant.id, String(user.id));
     if (!bound) return NOT_BOUND;
 
-    const [entryRows, pending] = await Promise.all([
+    const [entryRows, pending, progress] = await Promise.all([
       this.db
         .select()
         .from(ledgerEntries)
@@ -114,6 +116,7 @@ export class MiniAppLoyaltyController {
         )
         .orderBy(desc(redemptionRequests.createdAt))
         .limit(1),
+      this.tierProgress.forAccount(tenant.id, bound.member.id, bound.account.id),
     ]);
 
     return {
@@ -131,6 +134,9 @@ export class MiniAppLoyaltyController {
         balancePoints: bound.account.balancePoints,
         status: bound.account.status,
       },
+      // Customer-facing progress: percents and dates only, never amounts
+      // (the customer should not be told how much to spend).
+      progress: TierProgressService.forClient(progress),
       history: entryRows.map((entry) => ({
         id: entry.id,
         entryType: entry.entryType,

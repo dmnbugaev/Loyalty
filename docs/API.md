@@ -29,6 +29,10 @@ POST /v1/integrations/miniapp/loyalty
   { "status": "bound",
     "member": { "id", "phone", "firstName", "lastName", "middleName", "birthDate", "status" },
     "account": { "balancePoints", "status" },
+    "progress": {                                   // этап G: статус «Лои» (ADR 0006/0007)
+      "tier": { "key": "friend|insider|boss", "name": "Друг|Свой|Босс" } | null,
+      "cashback": { "percent": 4, "nextStepProgress": 0.5 } | null,   // null при капе
+      "expiry": [ { "earnedPeriod": "2026-11", "points": 450, "expiresAt": "2027-01-31T21:00:00Z" } ] },
     "history": [ { "id", "entryType", "points", "balanceAfter", "createdAt", "reason" } ],  // последние 20
     "pendingRedemption": { "id", "pointsRequested", "expiresAt", "storeName" } | null }
 → 200 { "status": "not_bound", "message": "…обратитесь на кассу…" }  // Telegram не привязан
@@ -36,7 +40,11 @@ POST /v1/integrations/miniapp/loyalty
 ```
 
 `pendingRedemption` показывает покупателю, что прямо сейчас запрошено
-списание — защита от несанкционированных операций.
+списание — защита от несанкционированных операций. Блок `progress` — для
+шкалы клиентского интерфейса: только проценты и даты, **без сумм** (сколько
+потратить — не сообщается, требование заказчика); `tier` — по тратам
+прошлого месяца, `cashback.percent` — текущий процент, `expiry` — сгорающие
+партии по месяцам.
 
 ### Mini App — обновление профиля участником
 
@@ -66,7 +74,7 @@ POST /v1/integrations/miniapp/identity-requests
 ```
 GET /v1/integrations/website/balance?tenantSlug=prohook&phone=79001112233
   X-Service-Token: <WEBSITE_API_TOKEN_PROHOOK>
-→ 200 { "balancePoints", "status", "memberStatus", "updatedAt" }
+→ 200 { "balancePoints", "status", "memberStatus", "progress": {…как в miniapp/loyalty…}, "updatedAt" }
 → 404 участник не найден
 
 GET /v1/integrations/website/history?tenantSlug=prohook&phone=…&limit=20
@@ -114,9 +122,63 @@ GET /v1/integrations/website/history?tenantSlug=prohook&phone=…&limit=20
 
 - `accrual_percent`: `percent` 0–100, `rounding` floor|round|ceil,
   `maxPointsPerPurchase?`. Баллы = floor(сумма_в_копейках × % / 10000).
+- `tiered_cashback` (этап G, ADR 0006): персональный процент «Лои» —
+  `basePercent` (3), `stepMinor` (300000), `stepPercent` (1), `maxPercent?`,
+  `tiers: [{ key, name, thresholdMinor }]` (Друг/Свой/Босс). Процент =
+  база + 1% за каждые полные 3 000 ₽ трат месяца (с учётом текущей
+  покупки); траты — только денежная часть, списанные баллы не считаются.
+  Между собой `accrual_percent` и `tiered_cashback` конкурируют по
+  `priority` — активен один.
 - `redemption_cap`: `maxPercentOfPurchase?` (доля покупки, %),
   `maxPointsPerPurchase?`.
 - Активная акция с правилом `accrual_percent` для магазина перекрывает
   базовое правило; версия акции фиксируется в проводке.
 - Нет активного правила — начисление невозможно (422): баллы не
   начисляются «по умолчанию».
+
+## Этап G: статус «Лои», срок годности, МойСклад
+
+### Прогресс для персонала (с суммами)
+
+```
+GET /v1/ops/accounts/:memberId/progress
+→ 200 { "tier": { "key", "name" } | null,          // по тратам прошлого месяца
+       "cashback": { "percent", "nextStepProgress" } | null,
+       "expiry": [ { "earnedPeriod", "points", "expiresAt" } ],  // сгорающие партии
+       "monthSpendMinor", "previousMonthSpendMinor" }
+```
+
+### Корзина при списании (минимальные цены, ADR 0008)
+
+`POST /v1/ops/redemptions` принимает необязательный `basket`:
+`[ { "productId": <moysklad_products.id>, "qty", "unitPriceMinor" } ]`.
+Сервер считает потолок `Σ max(0, цена − мин.цена) × шт / 100` **в баллах**,
+фиксирует его в заявке (`minPriceCapPoints`) и перепроверяет при
+подтверждении. Превышение → 422 `Redemption limit violated: below_min_price`
+(цена позиции не может уйти ниже минимальной цены МойСклад — проблема
+Тейки исключена). Товар не из каталога → 404.
+
+### Каталог МойСклад
+
+```
+POST /v1/moysklad/products/sync   { "tenantId?", "dryRun"?: true }
+→ 201 { "created", "updated", "unchanged", "archived", "dryRun" }   // dryRun по умолчанию
+GET  /v1/moysklad/products?search=&limit=      // для корзины в кассовой панели
+```
+
+Ночной sync — каждый день в 03:00; исчезнувшие товары архивируются.
+
+### Вебхуки МойСклад (ADR 0008)
+
+```
+POST /v1/webhooks/moysklad/:secret      // MOYSKLAD_WEBHOOK_SECRET_<SLUG>
+  [ { "meta": { "type": "counterparty|product|demand|retaildemand", "href": "…" },
+      "action": "CREATE|UPDATE|DELETE" } ]
+→ 200 { "received", "processed", "skipped", "errors", "details": [] }
+```
+
+Контрагент в бонусной программе → участник создаётся автоматически;
+продажа с контрагентом-участником → начисление кешбэка (идемпотентно по
+id документа); товар → обновление снапшоста каталога. Списания бонусов
+через МойСклад автоматически НЕ проводятся — только кодом покупателя.
+Токен API: `MOYSKLAD_TOKEN_<SLUG>` (обязателен для работы интеграции).

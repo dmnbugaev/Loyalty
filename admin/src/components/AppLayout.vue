@@ -34,7 +34,7 @@ function exit(): void {
 <template>
   <div class="shell">
     <aside class="side">
-      <div class="brand">Бонусы<span>·</span>ProHook &amp; Бункер</div>
+      <div class="brand">Ло́я<span>·</span>ProHook &amp; Бункер</div>
       <nav>
         <router-link v-for="link in links" :key="link.to" :to="link.to">
           {{ link.label }}

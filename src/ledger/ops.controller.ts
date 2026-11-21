@@ -21,6 +21,7 @@ import { EmployeesService } from "../employees/employees.service.js";
 import { MoyskladCatalogService } from "../imports/moysklad-catalog.service.js";
 import { MembersService, type MemberCard } from "../members/members.service.js";
 import { LedgerService } from "./ledger.service.js";
+import { TierProgressService } from "./tier-progress.service.js";
 import { AdjustDto, AccrualDto, BasketLineDto, CancelRedemptionDto, RedemptionDto, RefundDto } from "./dto/ops.dto.js";
 import { minPriceCapPoints } from "./rules-engine.js";
 import { IsString, Length } from "class-validator";
@@ -42,6 +43,7 @@ export class OpsController {
     private readonly audit: AuditService,
     private readonly verification: VerificationService,
     private readonly catalog: MoyskladCatalogService,
+    private readonly tierProgress: TierProgressService,
   ) {}
 
   /** Maximum points the basket may absorb without breaking minimum prices. */
@@ -264,6 +266,18 @@ export class OpsController {
     const card = await this.membersService.findById(memberId);
     assertTenantAccess(actor, card.member.tenantId);
     return this.ledger.entriesForAccount(card.account.id, Math.max(1, page), Math.min(100, Math.max(1, limit)));
+  }
+
+  /** Tier, live cashback percent and expiring lots — with amounts. */
+  @Get("accounts/:memberId/progress")
+  @Roles("super_admin", "tenant_admin", "manager", "cashier")
+  async progress(
+    @Param("memberId", ParseUUIDPipe) memberId: string,
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+  ) {
+    const card = await this.membersService.findById(memberId);
+    assertTenantAccess(actor, card.member.tenantId);
+    return this.tierProgress.forAccount(card.member.tenantId, memberId, card.account.id);
   }
 
   private async resolveMember(
