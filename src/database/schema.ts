@@ -286,6 +286,11 @@ export const redemptionRequests = pgTable(
     /** Purchase amount in kopecks (what the redemption is applied to). */
     purchaseAmountMinor: bigint({ mode: "number" }).notNull(),
     pointsRequested: integer().notNull(),
+    /**
+     * Optional basket lines for minimum-price checks:
+     * [{ productId, qty, unitPriceMinor }] referencing moysklad_products.
+     */
+    basket: jsonb(),
     status: text().notNull().default("pending_verification"),
     expiresAt: timestamp({ withTimezone: true, mode: "date" }).notNull(),
     cancelReason: text(),
@@ -450,6 +455,108 @@ export const ledgerEntries = pgTable(
 );
 
 /* ------------------------------------------------------------------ */
+/* Tier engine: monthly spend and point lots                           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Monthly spend aggregate per member (tiered cashback, ADR 0006). One row
+ * per member per calendar month ('YYYY-MM', network timezone). spendMinor
+ * counts only the money-paid part of purchases (kopecks) — points spent
+ * never earn points or move tiers. Maintained transactionally inside the
+ * accrual that spends it.
+ */
+export const memberPeriodStats = pgTable(
+  "member_period_stats",
+  {
+    memberId: uuid()
+      .notNull()
+      .references(() => members.id, { onDelete: "cascade" }),
+    /** Calendar month, 'YYYY-MM'. */
+    period: text().notNull(),
+    tenantId: uuid()
+      .notNull()
+      .references(() => tenants.id, { onDelete: "restrict" }),
+    /** Money paid within the month, kopecks. */
+    spendMinor: bigint({ mode: "number" }).notNull().default(0),
+    purchasesCount: integer().notNull().default(0),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.memberId, t.period] }),
+    index("member_period_stats_tenant_period_idx").on(t.tenantId, t.period),
+    check(
+      "member_period_stats_period_format",
+      sql`${t.period} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'`,
+    ),
+    check("member_period_stats_spend_non_negative", sql`${t.spendMinor} >= 0`),
+    check(
+      "member_period_stats_count_non_negative",
+      sql`${t.purchasesCount} >= 0`,
+    ),
+  ],
+);
+
+/**
+ * Point lot — an expirable batch of points (ADR 0007). Accruals, positive
+ * adjustments and imports create lots; redemptions and negative
+ * adjustments consume them FIFO by expiresAt; the expiry sweeper writes
+ * 'expire' ledger entries and empties overdue lots. Invariant:
+ * accounts.balancePoints = Σ remainingPoints of active lots (verified by
+ * reconciliation).
+ */
+export const pointLots = pgTable(
+  "point_lots",
+  {
+    id: id(),
+    tenantId: uuid()
+      .notNull()
+      .references(() => tenants.id, { onDelete: "restrict" }),
+    accountId: uuid()
+      .notNull()
+      .references(() => accounts.id, { onDelete: "restrict" }),
+    /** Ledger entry that created the lot; NULL only for the backfill migration. */
+    sourceEntryId: uuid().references(() => ledgerEntries.id, { onDelete: "restrict" }),
+    /** Calendar month the points were earned in, 'YYYY-MM'. */
+    earnedPeriod: text().notNull(),
+    /** End of the last month the points stay valid (earned month + 2). */
+    expiresAt: timestamp({ withTimezone: true, mode: "date" }).notNull(),
+    originalPoints: integer().notNull(),
+    remainingPoints: integer().notNull(),
+    status: text().notNull().default("active"),
+    /** Ledger entry that burned the lot on expiry. */
+    expiredEntryId: uuid().references(() => ledgerEntries.id, { onDelete: "restrict" }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    // FIFO allocation: oldest expiring lots first within an account.
+    index("point_lots_account_fifo_idx")
+      .on(t.accountId, t.expiresAt)
+      .where(sql`remaining_points > 0 and status = 'active'`),
+    // Expiry sweeper scan: overdue lots that still hold points.
+    index("point_lots_expiry_idx")
+      .on(t.expiresAt)
+      .where(sql`remaining_points > 0 and status = 'active'`),
+    uniqueIndex("point_lots_source_entry_key")
+      .on(t.sourceEntryId)
+      .where(sql`source_entry_id is not null`),
+    check(
+      "point_lots_period_format",
+      sql`${t.earnedPeriod} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'`,
+    ),
+    check(
+      "point_lots_points",
+      sql`${t.originalPoints} > 0 and ${t.remainingPoints} between 0 and ${t.originalPoints}`,
+    ),
+    check("point_lots_status", sql`${t.status} in ('active', 'expired')`),
+    check(
+      "point_lots_expired_entry",
+      sql`(${t.status} = 'active' and ${t.expiredEntryId} is null) or (${t.status} = 'expired' and ${t.expiredEntryId} is not null and ${t.remainingPoints} = 0)`,
+    ),
+  ],
+);
+
+/* ------------------------------------------------------------------ */
 /* Messenger identity binding                                          */
 /* ------------------------------------------------------------------ */
 
@@ -579,6 +686,47 @@ export const promotionApplications = pgTable(
     uniqueIndex("promotion_applications_entry_key").on(t.ledgerEntryId),
     index("promotion_applications_promotion_idx").on(t.promotionId, t.memberId),
     index("promotion_applications_member_idx").on(t.memberId),
+  ],
+);
+
+/* ------------------------------------------------------------------ */
+/* MoySklad catalog snapshot                                           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Product snapshot pulled from MoySklad (ADR 0008). minPriceMinor mirrors
+ * the "минимальная цена" field: a redemption basket may never discount a
+ * line below it (the failure Teyca was known for).
+ */
+export const moyskladProducts = pgTable(
+  "moysklad_products",
+  {
+    id: id(),
+    tenantId: uuid()
+      .notNull()
+      .references(() => tenants.id, { onDelete: "restrict" }),
+    /** MoySklad product UUID. */
+    externalId: text().notNull(),
+    name: text().notNull(),
+    article: text(),
+    /** "Минимальная цена" from MoySklad, kopecks; NULL when not set. */
+    minPriceMinor: bigint({ mode: "number" }),
+    /** First sale price of the product, kopecks; NULL when absent. */
+    salePriceMinor: bigint({ mode: "number" }),
+    /** Hash of the source fields — lets the sync skip unchanged products. */
+    dataHash: text().notNull(),
+    /** Set when the product disappeared from MoySklad. */
+    archivedAt: timestamp({ withTimezone: true, mode: "date" }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("moysklad_products_tenant_external_key").on(t.tenantId, t.externalId),
+    index("moysklad_products_tenant_name_idx").on(t.tenantId, t.name),
+    check(
+      "moysklad_products_prices_non_negative",
+      sql`(${t.minPriceMinor} is null or ${t.minPriceMinor} >= 0) and (${t.salePriceMinor} is null or ${t.salePriceMinor} >= 0)`,
+    ),
   ],
 );
 

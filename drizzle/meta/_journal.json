@@ -15,6 +15,13 @@
       "when": 1794317120056,
       "tag": "0001_amused_gravity",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1795284637694,
+      "tag": "0002_volatile_dark_phoenix",
+      "breakpoints": true
     }
   ]
 }
