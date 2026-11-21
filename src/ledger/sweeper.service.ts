@@ -1,8 +1,8 @@
 import { Injectable, Logger } from "@nestjs/common";
-import { Interval } from "@nestjs/schedule";
+import { Cron, CronExpression, Interval } from "@nestjs/schedule";
 import { LedgerService } from "./ledger.service.js";
 
-/** Periodic housekeeping: closes overdue redemption requests. */
+/** Periodic housekeeping: overdue requests and expiring point lots. */
 @Injectable()
 export class SweeperService {
   private readonly logger = new Logger(SweeperService.name);
@@ -19,6 +19,23 @@ export class SweeperService {
     } catch (error) {
       this.logger.error(
         `redemption sweeper failed: ${error instanceof Error ? error.message : "unknown"}`,
+      );
+    }
+  }
+
+  /** Points live three calendar months; overdue lots burn hourly (ADR 0007). */
+  @Cron(CronExpression.EVERY_HOUR)
+  async expireDuePointLots(): Promise<void> {
+    try {
+      const result = await this.ledger.expireDueLots();
+      if (result.accounts > 0) {
+        this.logger.log(
+          `expired ${result.pointsExpired} point(s) across ${result.accounts} account(s)`,
+        );
+      }
+    } catch (error) {
+      this.logger.error(
+        `point expiry sweeper failed: ${error instanceof Error ? error.message : "unknown"}`,
       );
     }
   }

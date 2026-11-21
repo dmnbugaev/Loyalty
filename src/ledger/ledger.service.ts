@@ -5,7 +5,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from "@nestjs/common";
-import { and, desc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { DB, type Db } from "../database/database.module.js";
 import {
   accounts,
@@ -15,6 +15,7 @@ import {
   members,
   memberPeriodStats,
   outboxEvents,
+  pointLots,
   promotionApplications,
   promotions,
   promotionRules,
@@ -22,7 +23,7 @@ import {
   redemptionRequests,
   stores,
 } from "../database/schema.js";
-import { periodOf } from "./period.js";
+import { periodEndExclusive, periodOf } from "./period.js";
 import {
   checkRedemptionLimits,
   computeAccrualPoints,
@@ -94,6 +95,12 @@ export interface LedgerEntryDto {
 
 /** Default lifetime of an unconfirmed redemption request. */
 const REDEMPTION_TTL_MINUTES = 10;
+
+/** Points live until the end of the second month after they were earned. */
+export const POINT_LOT_LIFETIME_MONTHS = 2;
+
+/** Entry types whose positive points create an expirable lot. */
+const POSITIVE_LOT_ENTRY_TYPES = new Set(["accrual", "import_opening", "adjustment"]);
 
 @Injectable()
 export class LedgerService {
@@ -224,6 +231,7 @@ export class LedgerService {
         source: input.source,
         purchaseId,
         idempotencyKey: input.idempotencyKey ?? null,
+        lotEarnedPeriod: stats.period,
         ruleSnapshot: promotion
           ? {
               promotionId: promotion.id,
@@ -405,6 +413,71 @@ export class LedgerService {
     return rows.length;
   }
 
+  /**
+   * Expiry sweeper core: burns overdue lots with a single 'expire' entry per
+   * account per run (ADR 0007). Idempotent by state — once a lot is expired
+   * it holds no points, so a rerun finds nothing to burn.
+   */
+  async expireDueLots(): Promise<{ accounts: number; pointsExpired: number }> {
+    const overdue = await this.db
+      .selectDistinct({ accountId: pointLots.accountId })
+      .from(pointLots)
+      .where(
+        and(
+          eq(pointLots.status, "active"),
+          gt(pointLots.remainingPoints, 0),
+          lte(pointLots.expiresAt, new Date()),
+        ),
+      );
+
+    let accountsAffected = 0;
+    let pointsExpired = 0;
+    for (const { accountId } of overdue) {
+      const burned = await this.db.transaction(async (tx) => {
+        const [meta] = await tx
+          .select({ tenantId: accounts.tenantId })
+          .from(accounts)
+          .where(eq(accounts.id, accountId))
+          .limit(1);
+        if (!meta) return 0;
+        const account = await this.lockAccount(tx, accountId, meta.tenantId);
+        const lots = await this.selectActiveLotsForUpdate(tx, accountId).then((rows) =>
+          rows.filter((lot) => lot.expiresAt.getTime() <= Date.now()),
+        );
+        if (lots.length === 0) return 0;
+
+        const toBurn = lots.reduce((sum, lot) => sum + lot.remainingPoints, 0);
+        const periods = [...new Set(lots.map((lot) => lot.earnedPeriod))].sort();
+        const entry = await this.insertEntry(tx, {
+          tenantId: account.tenantId,
+          accountId: account.id,
+          entryType: "expire",
+          points: -toBurn,
+          balanceBefore: account.balancePoints,
+          source: "system",
+          reason: `Истёк срок годности баллов (партии ${periods.join(", ")})`,
+        });
+        for (const lot of lots) {
+          await tx
+            .update(pointLots)
+            .set({
+              remainingPoints: 0,
+              status: "expired",
+              expiredEntryId: entry.id,
+              updatedAt: new Date(),
+            })
+            .where(eq(pointLots.id, lot.id));
+        }
+        return toBurn;
+      });
+      if (burned > 0) {
+        accountsAffected += 1;
+        pointsExpired += burned;
+      }
+    }
+    return { accounts: accountsAffected, pointsExpired };
+  }
+
   async findRequest(requestId: string): Promise<RedemptionRequestRow> {
     const [row] = await this.db
       .select()
@@ -583,13 +656,16 @@ export class LedgerService {
   }
 
   /**
-   * Reconciliation: every account balance must equal the sum of its ledger
-   * entries (ADR 0005 invariant). Returns mismatches for the admin panel.
+   * Reconciliation: every account balance must equal both the sum of its
+   * ledger entries (ADR 0005) and the sum of remaining points of its active
+   * lots (ADR 0007). Returns mismatches for the admin panel.
    */
   async reconciliation(tenantId: string | null): Promise<{
     accountsChecked: number;
     mismatchCount: number;
     mismatches: { accountId: string; balancePoints: number; ledgerSum: number }[];
+    lotsMismatchCount: number;
+    lotsMismatches: { accountId: string; balancePoints: number; lotsSum: number }[];
   }> {
     const rows = (await this.db.execute(sql`
       with sums as (
@@ -604,6 +680,19 @@ export class LedgerService {
       ${tenantId ? sql`where a.tenant_id = ${tenantId}` : sql``}
     `)) as unknown as { rows: { account_id: string; balance_points: number; ledger_sum: number }[] };
 
+    const lotRows = (await this.db.execute(sql`
+      with lot_sums as (
+        select account_id, sum(remaining_points)::int as s
+        from point_lots
+        where status = 'active'
+        group by account_id
+      )
+      select a.id as account_id, a.balance_points, coalesce(ls.s, 0)::int as lots_sum
+      from accounts a
+      left join lot_sums ls on ls.account_id = a.id
+      ${tenantId ? sql`where a.tenant_id = ${tenantId}` : sql``}
+    `)) as unknown as { rows: { account_id: string; balance_points: number; lots_sum: number }[] };
+
     const all = rows.rows ?? (rows as unknown as { account_id: string; balance_points: number; ledger_sum: number }[]);
     const mismatches = all
       .filter((r) => r.balance_points !== r.ledger_sum)
@@ -612,7 +701,21 @@ export class LedgerService {
         balancePoints: r.balance_points,
         ledgerSum: r.ledger_sum,
       }));
-    return { accountsChecked: all.length, mismatchCount: mismatches.length, mismatches };
+    const allLots = lotRows.rows ?? (lotRows as unknown as { account_id: string; balance_points: number; lots_sum: number }[]);
+    const lotsMismatches = allLots
+      .filter((r) => r.balance_points !== r.lots_sum)
+      .map((r) => ({
+        accountId: r.account_id,
+        balancePoints: r.balance_points,
+        lotsSum: r.lots_sum,
+      }));
+    return {
+      accountsChecked: all.length,
+      mismatchCount: mismatches.length,
+      mismatches,
+      lotsMismatchCount: lotsMismatches.length,
+      lotsMismatches,
+    };
   }
 
   /* ---------------------------------------------------------------- */
@@ -794,6 +897,8 @@ export class LedgerService {
       reason?: string | null;
       idempotencyKey?: string | null;
       ruleSnapshot?: unknown;
+      /** Earned period for the lot of a positive entry ('YYYY-MM'). */
+      lotEarnedPeriod?: string | null;
     },
   ): Promise<LedgerEntryRow> {
     const balanceAfter = values.balanceBefore + values.points;
@@ -848,7 +953,114 @@ export class LedgerService {
       } as Record<string, unknown>,
     });
 
+    // Point lots (ADR 0007): the balance must always equal the sum of
+    // remaining points across active lots, maintained in the same tx.
+    if (values.points > 0 && POSITIVE_LOT_ENTRY_TYPES.has(values.entryType)) {
+      await this.createLotForEntry(tx, entry, values.points, values.lotEarnedPeriod);
+    } else if (values.points < 0 && values.entryType !== "expire") {
+      // 'expire' entries burn their lots inside expireDueLots itself.
+      if (values.entryType === "refund" && values.relatedEntryId) {
+        await this.consumeSourceLotThenFifo(
+          tx,
+          values.accountId,
+          values.relatedEntryId,
+          -values.points,
+        );
+      } else {
+        await this.consumeLotsFifo(tx, values.accountId, -values.points);
+      }
+    }
+
     return entry;
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Point lots (ADR 0007)                                             */
+  /* ---------------------------------------------------------------- */
+
+  /** Creates the expirable lot backing a positive entry. */
+  private async createLotForEntry(
+    tx: Db,
+    entry: LedgerEntryRow,
+    points: number,
+    earnedPeriod?: string | null,
+  ): Promise<void> {
+    const period = earnedPeriod ?? periodOf(entry.createdAt);
+    await tx.insert(pointLots).values({
+      tenantId: entry.tenantId,
+      accountId: entry.accountId,
+      sourceEntryId: entry.id,
+      earnedPeriod: period,
+      expiresAt: periodEndExclusive(period, POINT_LOT_LIFETIME_MONTHS),
+      originalPoints: points,
+      remainingPoints: points,
+    });
+  }
+
+  /**
+   * Spends points from the account's active lots, oldest expiry first
+   * (FIFO). Throws when the lots cannot cover the spend — the invariant
+   * "balance = Σ remaining" must never silently break.
+   */
+  private async consumeLotsFifo(tx: Db, accountId: string, points: number): Promise<void> {
+    let left = points;
+    const lots = await this.selectActiveLotsForUpdate(tx, accountId);
+    const available = lots.reduce((sum, lot) => sum + lot.remainingPoints, 0);
+    if (available < left) {
+      throw new ConflictException("Point lots are out of sync with the balance");
+    }
+    for (const lot of lots) {
+      if (left === 0) break;
+      const take = Math.min(lot.remainingPoints, left);
+      left -= take;
+      await tx
+        .update(pointLots)
+        .set({ remainingPoints: lot.remainingPoints - take, updatedAt: new Date() })
+        .where(eq(pointLots.id, lot.id));
+    }
+  }
+
+  /**
+   * A refund first gives back what it can from the refunded entry's own lot
+   * (it may be partially spent or already expired), then FIFO for the rest.
+   */
+  private async consumeSourceLotThenFifo(
+    tx: Db,
+    accountId: string,
+    sourceEntryId: string,
+    points: number,
+  ): Promise<void> {
+    let left = points;
+    const [lot] = await tx
+      .select()
+      .from(pointLots)
+      .where(eq(pointLots.sourceEntryId, sourceEntryId))
+      .limit(1)
+      .for("update");
+    if (lot && lot.status === "active" && lot.remainingPoints > 0) {
+      const take = Math.min(lot.remainingPoints, left);
+      left -= take;
+      await tx
+        .update(pointLots)
+        .set({ remainingPoints: lot.remainingPoints - take, updatedAt: new Date() })
+        .where(eq(pointLots.id, lot.id));
+    }
+    if (left > 0) await this.consumeLotsFifo(tx, accountId, left);
+  }
+
+  private selectActiveLotsForUpdate(tx: Db, accountId: string) {
+    return tx
+      .select()
+      .from(pointLots)
+      .where(
+        and(
+          eq(pointLots.accountId, accountId),
+          eq(pointLots.status, "active"),
+          gt(pointLots.remainingPoints, 0),
+        ),
+      )
+      .orderBy(asc(pointLots.expiresAt), asc(pointLots.createdAt))
+      .for("update");
   }
 
   private async entryByIdempotencyKey(key: string): Promise<LedgerEntryRow | undefined> {

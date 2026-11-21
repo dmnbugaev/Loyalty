@@ -455,6 +455,149 @@ describe("Ledger engine (e2e)", () => {
     expect(stats[0].purchases_count).toBe(1);
   });
 
+  it("expiry sweeper burns overdue lots once and keeps the invariant", async () => {
+    // 50 points earned now, then artificially aged into an overdue lot
+    const accrual = await accrueViaApi(100_000, "ГОДН-001");
+    expect(accrual.points).toBe(50);
+
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    await client`update point_lots set expires_at = now() - interval '1 day'`;
+    await client.end();
+
+    const first = await ledger.expireDueLots();
+    expect(first).toMatchObject({ accounts: 1, pointsExpired: 50 });
+
+    const after = (await cardBalance()) as number;
+    expect(after).toBe(0);
+
+    // Idempotent: a second run finds nothing to burn.
+    const second = await ledger.expireDueLots();
+    expect(second).toMatchObject({ accounts: 0, pointsExpired: 0 });
+
+    const client2 = postgres(process.env.DATABASE_URL!, { max: 1 });
+    const entries = (await client2`
+      select entry_type, points, reason from ledger_entries order by created_at`) as {
+      entry_type: string;
+      points: number;
+      reason: string | null;
+    }[];
+    const lots = (await client2`
+      select status, remaining_points, expired_entry_id is not null as has_entry from point_lots`) as {
+      status: string;
+      remaining_points: number;
+      has_entry: boolean;
+    }[];
+    await client2.end();
+    expect(entries).toHaveLength(2);
+    expect(entries[1].entry_type).toBe("expire");
+    expect(entries[1].points).toBe(-50);
+    expect(entries[1].reason).toContain("Истёк срок годности");
+    expect(lots[0]).toMatchObject({ status: "expired", remaining_points: 0, has_entry: true });
+  });
+
+  it("redemption spends the oldest lots first (FIFO)", async () => {
+    await accrueViaApi(100_000, "FIFO-001"); // lot A: 50 points
+    await accrueViaApi(100_000, "FIFO-002"); // lot B: 50 points
+
+    // Age lot A behind lot B: A expires earlier.
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    await client`update point_lots set expires_at = now() + interval '10 days'
+      where earned_period = (select min(earned_period) from point_lots)`;
+    await client.end();
+
+    const created = await request(app.getHttpServer())
+      .post("/v1/ops/redemptions")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId, purchaseAmountMinor: 100_000, pointsRequested: 60 })
+      .expect(201);
+    await ledger.completeRedemption(created.body.id);
+
+    const client2 = postgres(process.env.DATABASE_URL!, { max: 1 });
+    const lots = (await client2`
+      select remaining_points from point_lots order by expires_at`) as {
+      remaining_points: number;
+    }[];
+    await client2.end();
+    // The oldest lot burned completely, the newest holds the rest.
+    expect(lots[0].remaining_points).toBe(0);
+    expect(lots[1].remaining_points).toBe(40);
+  });
+
+  it("refund gives back from the refunded entry's own lot first", async () => {
+    const accrual = await accrueViaApi(100_000, "REF-LOT-001"); // 50 points
+    const accrual2 = await accrueViaApi(100_000, "REF-LOT-002"); // another 50
+    expect(accrual.entry).not.toBeNull();
+    expect(accrual2.entry).not.toBeNull();
+
+    await request(app.getHttpServer())
+      .post("/v1/ops/refunds")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ accrualEntryId: accrual.entry!.id, reason: "Возврат первого чека" })
+      .expect(201);
+
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    const lots = (await client2LotRows(client, accrual.entry!.id)) as {
+      source: number;
+      other: number;
+    }[];
+    await client.end();
+    // The refunded entry's lot is emptied; the second purchase's lot is intact.
+    expect(lots[0].source).toBe(0);
+    expect(lots[0].other).toBe(50);
+  });
+
+  it("balance always equals the sum of active point lots (invariant)", async () => {
+    await accrueViaApi(100_000, "INV-001");
+    const created = await request(app.getHttpServer())
+      .post("/v1/ops/redemptions")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId, purchaseAmountMinor: 100_000, pointsRequested: 20 })
+      .expect(201);
+    await ledger.completeRedemption(created.body.id);
+    await request(app.getHttpServer())
+      .post("/v1/ops/adjustments")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ memberId, points: 5, reason: "Компенсация" })
+      .expect(201);
+
+    const report = await ledger.reconciliation(tenantId);
+    expect(report.lotsMismatchCount).toBe(0);
+
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    const mismatches = (
+      await client`
+        select a.id from accounts a
+        join (select account_id, sum(remaining_points)::int s from point_lots
+              where status = 'active' group by account_id) l on l.account_id = a.id
+        where a.balance_points <> l.s`
+    ) as { id: string }[];
+    await client.end();
+    expect(mismatches).toHaveLength(0);
+  });
+
+  async function cardBalance(): Promise<number | null> {
+    const card = await request(app.getHttpServer())
+      .get(`/v1/members/${memberId}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .expect(200);
+    return card.body.account.balancePoints as number;
+  }
+
+  async function client2LotRows(
+    client: postgres.Sql,
+    sourceEntryId: string,
+  ): Promise<{ source: number; other: number }[]> {
+    const rows = (await client`
+      select
+        (select remaining_points from point_lots where source_entry_id = ${sourceEntryId}) as source,
+        (select coalesce(sum(remaining_points), 0)::int from point_lots
+          where account_id = ${accountId} and source_entry_id <> ${sourceEntryId}) as other`) as {
+      source: number;
+      other: number;
+    }[];
+    return rows;
+  }
+
   async function activateTieredRule(): Promise<void> {
     const rule = await request(app.getHttpServer())
       .post("/v1/loyalty-rules")
