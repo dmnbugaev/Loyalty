@@ -76,6 +76,32 @@ function moyskladToken(slug: string): string {
 export class MoySkladClient {
   constructor(@Inject(MOYSKLAD_FETCH) private readonly fetchImpl: FetchLike) {}
 
+  /**
+   * One request with network retries — the egress to MoySklad is flaky on
+   * long pagination runs, and a dropped socket must not kill a whole sync
+   * (ProHook's 7k+ products take minutes to walk).
+   */
+  private async fetchWithRetry(
+    url: string,
+    headers: Record<string, string>,
+  ): Promise<{ ok: boolean; status: number; text: () => Promise<string> }> {
+    const delaysMs = [1_000, 4_000, 16_000];
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= delaysMs.length; attempt++) {
+      try {
+        return await this.fetchImpl(url, { headers });
+      } catch (error) {
+        lastError = error;
+        if (attempt < delaysMs.length) {
+          await new Promise((resolve) => setTimeout(resolve, delaysMs[attempt]));
+        }
+      }
+    }
+    throw new ServiceUnavailableException(
+      `МойСклад API недоступен: ${lastError instanceof Error ? lastError.message : "network error"}`,
+    );
+  }
+
   async *counterparties(slug: string): AsyncGenerator<{
     phone: string;
     balance: number;
@@ -91,9 +117,7 @@ export class MoySkladClient {
         `https://api.moysklad.ru/api/remap/1.2/entity/counterparty` +
         `?limit=${limit}&offset=${offset}` +
         `&filter=bonusProgram!=""`;
-      const response = await this.fetchImpl(url, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const response = await this.fetchWithRetry(url, { Authorization: `Bearer ${token}` });
       if (!response.ok) {
         throw new ServiceUnavailableException(`МойСклад API вернул HTTP ${response.status}`);
       }
@@ -137,9 +161,7 @@ export class MoySkladClient {
         `https://api.moysklad.ru/api/remap/1.2/entity/product` +
         `?limit=${limit}&offset=${offset}` +
         `&filter=archived=false`;
-      const response = await this.fetchImpl(url, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const response = await this.fetchWithRetry(url, { Authorization: `Bearer ${token}` });
       if (!response.ok) {
         throw new ServiceUnavailableException(`МойСклад API вернул HTTP ${response.status}`);
       }
@@ -178,9 +200,7 @@ export class MoySkladClient {
   private async getById<T>(slug: string, entity: string, id: string): Promise<T | null> {
     const token = moyskladToken(slug);
     const url = `https://api.moysklad.ru/api/remap/1.2/entity/${entity}/${id}`;
-    const response = await this.fetchImpl(url, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    const response = await this.fetchWithRetry(url, { Authorization: `Bearer ${token}` });
     if (response.status === 404) return null;
     if (!response.ok) {
       throw new ServiceUnavailableException(`МойСклад API вернул HTTP ${response.status}`);

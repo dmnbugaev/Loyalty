@@ -1,6 +1,9 @@
 import { UnprocessableEntityException } from "@nestjs/common";
-import { Workbook } from "exceljs";
+// exceljs is CommonJS; a named import does not survive pure Node ESM.
+import exceljs from "exceljs";
 import type { ImportRow } from "./import.types.js";
+
+const { Workbook } = exceljs;
 
 /**
  * Teyca exports an Excel client list whose exact columns are not documented;
