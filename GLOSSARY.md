@@ -70,6 +70,10 @@ _Avoid_: transaction, operation
 Событие увеличения Balance Member по правилам программы.
 _Avoid_: earning, top-up, bonus
 
+**Welcome Bonus** (приветственные бонусы):
+Баллы, выдаваемые один раз при ручном создании Member (правило `welcome_bonus`, ADR 0009); импорт и вебхуки МойСклад их не выдают.
+_Avoid_: sign-up bonus, registration gift
+
 **Cashback Percent** (процент кешбэка):
 Персональный процент начисления «Лои»: база 3% + 1% за каждые полные 3 000 ₽ Monthly Spend текущего месяца (параметры правила `tiered_cashback`).
 _Avoid_: rate, bonus percent
@@ -89,6 +93,10 @@ _Avoid_: burn (в значении списания), forfeiture
 **Redemption** (списание):
 Событие обмена Points на Reward; уменьшает Balance.
 _Avoid_: spending, burn, write-off
+
+**Purchase Refund** (возврат по чеку):
+Частичный или полный возврат покупки: пропорциональный откат Accrual и возврат списанных в этой продаже Points компенсирующими проводками (этап H).
+_Avoid_: reversal, chargeback
 
 **Reward** (вознаграждение):
 То, на что Member обменивает Points: скидка, купон, подарок.

@@ -3,13 +3,16 @@ import {
   ConflictException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
+  forwardRef,
 } from "@nestjs/common";
 import { and, desc, eq, ilike, or, sql } from "drizzle-orm";
 import { DB, type Db } from "../database/database.module.js";
 import { isUniqueViolation } from "../common/pg-errors.js";
 import { accounts, memberIdentities, members } from "../database/schema.js";
 import { normalizePhone } from "../common/phone.js";
+import { LedgerService } from "../ledger/ledger.service.js";
 import type { CreateMemberDto, UpdateMemberDto } from "./dto/member.dto.js";
 
 export type MemberRow = typeof members.$inferSelect;
@@ -38,9 +41,18 @@ const MEMBER_SOURCES = new Set([
   "manual",
 ]);
 
+/** Manual creation sources — the only ones that grant a welcome bonus (ADR 0009). */
+const WELCOME_BONUS_SOURCES = new Set(["admin_panel", "manual"]);
+
 @Injectable()
 export class MembersService {
-  constructor(@Inject(DB) private readonly db: Db) {}
+  private readonly logger = new Logger(MembersService.name);
+
+  constructor(
+    @Inject(DB) private readonly db: Db,
+    @Inject(forwardRef(() => LedgerService))
+    private readonly ledger: LedgerService,
+  ) {}
 
   /** Creates the member and its account in one transaction. */
   async create(
@@ -72,12 +84,34 @@ export class MembersService {
           .returning();
         return { member, account, identities: [] };
       });
+      if (WELCOME_BONUS_SOURCES.has(source)) {
+        await this.grantWelcomeBonus(tenantId, card.member.id);
+      }
       return card;
     } catch (error) {
       if (isUniqueViolation(error)) {
         throw new ConflictException("Member with this phone already exists in the network");
       }
       throw error;
+    }
+  }
+
+  /**
+   * Best effort: the member must exist even if the bonus fails — the
+   * idempotency key lets a rerun (or a manual adjustment) heal the gap.
+   */
+  private async grantWelcomeBonus(tenantId: string, memberId: string): Promise<void> {
+    try {
+      const result = await this.ledger.welcomeAccrual(tenantId, memberId);
+      if (result.granted > 0) {
+        this.logger.log(`welcome bonus +${result.granted} for member ${memberId}`);
+      }
+    } catch (error) {
+      this.logger.error(
+        `welcome bonus failed for member ${memberId}: ${
+          error instanceof Error ? error.message : "unknown"
+        }`,
+      );
     }
   }
 

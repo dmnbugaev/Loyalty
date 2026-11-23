@@ -33,6 +33,7 @@ import {
   type BasketLine,
   type RedemptionCapParams,
   type TieredCashbackParams,
+  type WelcomeBonusParams,
 } from "./rules-engine.js";
 
 export type LedgerEntryRow = typeof ledgerEntries.$inferSelect;
@@ -342,6 +343,55 @@ export class LedgerService {
   /* ---------------------------------------------------------------- */
   /* Redemption                                                        */
   /* ---------------------------------------------------------------- */
+
+  /**
+   * Welcome bonus (Teyca parity, ADR 0009): points granted once when a
+   * member is created manually — a cashier or an admin registering the
+   * buyer. Imports and webhook auto-registration never trigger it. The
+   * points land as a normal lot-backed accrual (3-month expiry, ADR 0007),
+   * idempotent per member.
+   */
+  async welcomeAccrual(
+    tenantId: string,
+    memberId: string,
+  ): Promise<{ granted: number; entryId: string | null }> {
+    const idempotencyKey = `welcome:${tenantId}:${memberId}`;
+    const existing = await this.entryByIdempotencyKey(idempotencyKey);
+    if (existing) return { granted: 0, entryId: existing.id };
+
+    const rule = await this.activeWelcomeRule(tenantId);
+    const points = rule ? (rule.parameters as WelcomeBonusParams).points : 0;
+    if (!rule || !Number.isInteger(points) || points <= 0) {
+      return { granted: 0, entryId: null };
+    }
+
+    return this.db.transaction(async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(accounts)
+        .where(and(eq(accounts.memberId, memberId), eq(accounts.tenantId, tenantId)))
+        .limit(1);
+      if (!row) throw new NotFoundException("Account not found");
+      const account = await this.lockAccount(tx, row.id, tenantId);
+      const entry = await this.insertEntry(tx, {
+        tenantId,
+        accountId: account.id,
+        entryType: "accrual",
+        points,
+        balanceBefore: account.balancePoints,
+        source: "system",
+        idempotencyKey,
+        ruleSnapshot: {
+          ruleId: rule.id,
+          name: rule.name,
+          version: rule.version,
+          ruleType: "welcome_bonus",
+          parameters: rule.parameters,
+        },
+      });
+      return { granted: points, entryId: entry.id };
+    });
+  }
 
   async createRedemption(input: RedemptionInput): Promise<RedemptionRequestRow> {
     if (input.idempotencyKey) {
@@ -1310,6 +1360,24 @@ export class LedgerService {
           eq(loyaltyRules.ruleType, "redemption_cap"),
           eq(loyaltyRules.status, "active"),
           this.ruleWindow(),
+        ),
+      )
+      .orderBy(loyaltyRules.priority)
+      .limit(1);
+    return row ?? null;
+  }
+
+  private async activeWelcomeRule(tenantId: string) {
+    const [row] = await this.db
+      .select()
+      .from(loyaltyRules)
+      .where(
+        and(
+          eq(loyaltyRules.tenantId, tenantId),
+          eq(loyaltyRules.ruleType, "welcome_bonus"),
+          eq(loyaltyRules.status, "active"),
+          or(isNull(loyaltyRules.validFrom), lte(loyaltyRules.validFrom, new Date())),
+          or(isNull(loyaltyRules.validTo), gte(loyaltyRules.validTo, new Date())),
         ),
       )
       .orderBy(loyaltyRules.priority)

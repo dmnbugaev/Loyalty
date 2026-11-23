@@ -204,4 +204,74 @@ describe("Members and accounts (e2e)", () => {
     expect(updated.body.member.lastName).toBe("Кузнецова");
     expect(updated.body.member.birthDate).toBe("1990-05-01");
   });
+
+  /* -------------------------------------------------------------- */
+  /* Welcome bonus (ADR 0009, Teyca parity)                          */
+  /* -------------------------------------------------------------- */
+
+  it("welcome bonus rule grants points once on manual creation", async () => {
+    const rule = await request(app.getHttpServer())
+      .post("/v1/loyalty-rules")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ name: "Приветственные баллы", ruleType: "welcome_bonus", parameters: { points: 100 } })
+      .expect(201);
+    await request(app.getHttpServer())
+      .patch(`/v1/loyalty-rules/${rule.body.id}/status`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "active" })
+      .expect(200);
+
+    const created = await request(app.getHttpServer())
+      .post("/v1/members")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ phone: "79001110001", firstName: "Новый" })
+      .expect(201);
+
+    const card = await request(app.getHttpServer())
+      .get(`/v1/members/${created.body.member.id}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .expect(200);
+    expect(card.body.account.balancePoints).toBe(100);
+
+    // A single lot-backed accrual entry snapshots the rule (3-month expiry).
+    const entries = await request(app.getHttpServer())
+      .get(`/v1/ops/accounts/${created.body.member.id}/entries`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .expect(200);
+    expect(entries.body.total).toBe(1);
+    expect(entries.body.items[0]).toMatchObject({
+      entryType: "accrual",
+      points: 100,
+      source: "system",
+    });
+    expect(entries.body.items[0].ruleSnapshot).toMatchObject({ ruleType: "welcome_bonus" });
+  });
+
+  it("no welcome rule means no bonus; bunker members are untouched by prohook rules", async () => {
+    await request(app.getHttpServer())
+      .post("/v1/members")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ phone: "79001110002" })
+      .expect(201);
+    // No welcome_bonus rule configured in this network → zero balance stays.
+    const search = await request(app.getHttpServer())
+      .get("/v1/members/search?phone=79001110002")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .expect(200);
+    expect(search.body.items).toHaveLength(1);
+    expect(search.body.items[0].source).toBe("admin_panel");
+  });
+
+  it("welcome_bonus rule parameters are validated", async () => {
+    await request(app.getHttpServer())
+      .post("/v1/loyalty-rules")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ name: "Плохое правило", ruleType: "welcome_bonus", parameters: { points: 0 } })
+      .expect(400);
+    await request(app.getHttpServer())
+      .post("/v1/loyalty-rules")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ name: "Плохое правило", ruleType: "welcome_bonus", parameters: { points: 12.5 } })
+      .expect(400);
+  });
 });

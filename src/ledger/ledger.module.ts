@@ -13,7 +13,7 @@ import { TierProgressService } from "./tier-progress.service.js";
 
 @Module({
   imports: [
-    MembersModule,
+    forwardRef(() => MembersModule),
     EmployeesModule,
     MoyskladCatalogModule,
     forwardRef(() => VerificationModule),

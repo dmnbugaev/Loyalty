@@ -169,6 +169,14 @@ export class LoyaltyRulesService {
       return;
     }
 
+    if (ruleType === "welcome_bonus") {
+      const points = int(params.points);
+      if (points === undefined || points < 1 || points > 1_000_000) {
+        throw new BadRequestException("welcome_bonus requires integer points 1..1000000");
+      }
+      return;
+    }
+
     throw new BadRequestException("Unknown rule type");
   }
 }

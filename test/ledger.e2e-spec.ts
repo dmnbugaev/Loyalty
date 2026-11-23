@@ -768,10 +768,10 @@ describe("Ledger engine (e2e)", () => {
     // A purchase recorded without a basket refunds by amount only.
     await accrueViaApi(50_000, "БЕЗ-КОРЗИНЫ");
     const plain = (await purchaseList()).items.find(
-      (row: { externalRef: string }) => row.externalRef === "БЕЗ-КОРЗИНЫ",
+      (row: { externalRef: string | null }) => row.externalRef === "БЕЗ-КОРЗИНЫ",
     );
     await request(app.getHttpServer())
-      .post(`/v1/ops/purchases/${plain.id}/refund`)
+      .post(`/v1/ops/purchases/${plain!.id}/refund`)
       .set("Authorization", `Bearer ${adminToken}`)
       .send({ lines: [{ productId: productA, qty: 1 }], reason: "Нет позиций в чеке" })
       .expect(422);
@@ -801,12 +801,13 @@ describe("Ledger engine (e2e)", () => {
       .expect(201);
 
     const sale = (await purchaseList()).items.find(
-      (row: { externalRef: string }) => row.externalRef === "ПРОД-002",
+      (row: { externalRef: string | null }) => row.externalRef === "ПРОД-002",
     );
-    expect(sale.spentPoints).toBe(20);
+    expect(sale).toBeDefined();
+    expect(sale!.spentPoints).toBe(20);
 
     const refund = await request(app.getHttpServer())
-      .post(`/v1/ops/purchases/${sale.id}/refund`)
+      .post(`/v1/ops/purchases/${sale!.id}/refund`)
       .set("Authorization", `Bearer ${cashierToken}`)
       .send({ amountMinor: 100_000, reason: "Полный возврат чека" })
       .expect(201);

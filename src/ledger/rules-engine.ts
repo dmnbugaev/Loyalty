@@ -48,7 +48,17 @@ export interface TieredCashbackParams {
   tiers: TierDefinition[];
 }
 
-export type LoyaltyRuleParameters = AccrualParams | RedemptionCapParams | TieredCashbackParams;
+export interface WelcomeBonusParams {
+  ruleType: "welcome_bonus";
+  /** Points granted once when a member is created manually, integer >= 1. */
+  points: number;
+}
+
+export type LoyaltyRuleParameters =
+  | AccrualParams
+  | RedemptionCapParams
+  | TieredCashbackParams
+  | WelcomeBonusParams;
 
 export function computeAccrualPoints(
   amountMinor: bigint | number,

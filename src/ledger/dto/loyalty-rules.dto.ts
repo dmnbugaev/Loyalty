@@ -1,6 +1,11 @@
 import { IsIn, IsInt, IsObject, IsOptional, IsString, Length, Max, Min } from "class-validator";
 
-export const RULE_TYPES = ["accrual_percent", "tiered_cashback", "redemption_cap"] as const;
+export const RULE_TYPES = [
+  "accrual_percent",
+  "tiered_cashback",
+  "redemption_cap",
+  "welcome_bonus",
+] as const;
 export type RuleType = (typeof RULE_TYPES)[number];
 
 export class CreateLoyaltyRuleDto {
