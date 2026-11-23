@@ -16,7 +16,7 @@ interface WebhookRow {
   id: string;
   url: string;
   entityType?: string;
-  action?: string[];
+  action?: string | string[];
 }
 
 const tenants = ref<Tenant[]>([]);
@@ -185,7 +185,7 @@ async function removeWebhook(id: string): Promise<void> {
             <div style="min-width: 0;">
               <b>{{ webhook.entityType ?? "?" }}</b>
               <span class="muted" style="font-size: 12px; word-break: break-all;">
-                {{ (webhook.action ?? []).join(", ") }} · {{ webhook.url }}
+                {{ Array.isArray(webhook.action) ? webhook.action.join(", ") : webhook.action }} · {{ webhook.url }}
               </span>
             </div>
             <button type="button" class="ghost" @click="removeWebhook(webhook.id)">Удалить</button>

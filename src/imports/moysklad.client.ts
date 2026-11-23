@@ -12,7 +12,8 @@ export interface MsWebhookRow {
   id: string;
   url: string;
   entityType?: string;
-  action?: string[];
+  /** Live accounts return a single action string; tolerate arrays too. */
+  action?: string | string[];
 }
 
 interface MsCounterparty {
@@ -88,12 +89,18 @@ export function moyskladWebhookSecret(slug: string): string {
   return secret.trim();
 }
 
-/** Entity/action pairs Loya subscribes to (ADR 0008). */
-export const WEBHOOK_TARGETS: { entityType: string; action: string[] }[] = [
-  { entityType: "counterparty", action: ["CREATE", "UPDATE"] },
-  { entityType: "product", action: ["CREATE", "UPDATE"] },
-  { entityType: "demand", action: ["CREATE"] },
-  { entityType: "retaildemand", action: ["CREATE"] },
+/**
+ * Webhook subscriptions Loya registers (ADR 0008): one per entity+action —
+ * MoySklad stores a single action per subscription (verified against live
+ * accounts, e.g. the Teyca webhooks still active on ProHook).
+ */
+export const WEBHOOK_TARGETS: { entityType: string; action: string }[] = [
+  { entityType: "counterparty", action: "CREATE" },
+  { entityType: "counterparty", action: "UPDATE" },
+  { entityType: "product", action: "CREATE" },
+  { entityType: "product", action: "UPDATE" },
+  { entityType: "demand", action: "CREATE" },
+  { entityType: "retaildemand", action: "CREATE" },
 ];
 
 /**
@@ -259,7 +266,10 @@ export class MoySkladClient {
     let skipped = 0;
     for (const webhook of WEBHOOK_TARGETS) {
       const duplicate = existing.some(
-        (row) => row.url === target && row.entityType === webhook.entityType,
+        (row) =>
+          row.url === target &&
+          row.entityType === webhook.entityType &&
+          (row.action ?? []).includes(webhook.action),
       );
       if (duplicate) {
         skipped += 1;

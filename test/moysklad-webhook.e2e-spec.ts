@@ -17,7 +17,7 @@ const WEBHOOK_SECRET = "wh-test-secret";
 const entityStore = new Map<string, Record<string, unknown>>();
 
 /** Webhook subscriptions the stub account holds. */
-const webhookStore = new Map<string, { id: string; url: string; entityType: string; action: string[] }>();
+const webhookStore = new Map<string, { id: string; url: string; entityType: string; action: string }>();
 let webhookSeq = 0;
 
 function href(type: string, id: string): string {
@@ -61,7 +61,7 @@ describe("MoySklad webhooks (e2e)", () => {
           const payload = JSON.parse(init.body ?? "{}") as {
             url: string;
             entityType: string;
-            action: string[];
+            action: string;
           };
           webhookSeq += 1;
           const row = { id: `00000000-0000-7000-8000-${String(webhookSeq).padStart(12, "0")}`, ...payload };
@@ -312,8 +312,8 @@ describe("MoySklad webhooks (e2e)", () => {
       .set("Authorization", `Bearer ${adminToken}`)
       .send({ tenantId: bunkerId, baseUrl: "https://loyalty.test/" })
       .expect(201);
-    expect(register.body).toMatchObject({ registered: 4, skipped: 0 });
-    expect(register.body.webhooks).toHaveLength(4);
+    expect(register.body).toMatchObject({ registered: 6, skipped: 0 });
+    expect(register.body.webhooks).toHaveLength(6);
     for (const webhook of register.body.webhooks) {
       // The URL carries the network secret and no trailing-slash duplication.
       expect(webhook.url).toBe(`https://loyalty.test/v1/webhooks/moysklad/${WEBHOOK_SECRET}`);
@@ -325,13 +325,13 @@ describe("MoySklad webhooks (e2e)", () => {
       .set("Authorization", `Bearer ${adminToken}`)
       .send({ tenantId: bunkerId, baseUrl: "https://loyalty.test" })
       .expect(201);
-    expect(rerun.body).toMatchObject({ registered: 0, skipped: 4 });
+    expect(rerun.body).toMatchObject({ registered: 0, skipped: 6 });
 
     const list = await request(app.getHttpServer())
       .get("/v1/moysklad/webhooks")
       .set("Authorization", `Bearer ${adminToken}`)
       .expect(200);
-    expect(list.body.items).toHaveLength(4);
+    expect(list.body.items).toHaveLength(6);
 
     const target = list.body.items[0].id as string;
     await request(app.getHttpServer())
@@ -343,7 +343,7 @@ describe("MoySklad webhooks (e2e)", () => {
       .get("/v1/moysklad/webhooks")
       .set("Authorization", `Bearer ${adminToken}`)
       .expect(200);
-    expect(afterDelete.body.items).toHaveLength(3);
+    expect(afterDelete.body.items).toHaveLength(5);
   });
 
   it("webhook registration requires an https baseUrl", async () => {

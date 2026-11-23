@@ -182,3 +182,19 @@ POST /v1/webhooks/moysklad/:secret      // MOYSKLAD_WEBHOOK_SECRET_<SLUG>
 id документа); товар → обновление снапшоста каталога. Списания бонусов
 через МойСклад автоматически НЕ проводятся — только кодом покупателя.
 Токен API: `MOYSKLAD_TOKEN_<SLUG>` (обязателен для работы интеграции).
+
+### Управление подписками вебхуков (админ)
+
+```
+POST   /v1/moysklad/webhooks   { "tenantId?", "baseUrl": "https://loyalty.example" }
+→ 201 { "registered": 6, "skipped": 0, "webhooks": [...] }   // идемпотентно
+GET    /v1/moysklad/webhooks   → { "items": [ { "id", "url", "entityType", "action" } ] }
+DELETE /v1/moysklad/webhooks/:id  { "tenantId?" } → { "removed": id }
+```
+
+Регистрирует шесть подписок (counterparty/product × CREATE/UPDATE,
+demand/retaildemand × CREATE) на `/v1/webhooks/moysklad/<secret>` под
+заданным `baseUrl` (или env `MOYSKLAD_WEBHOOK_URL_BASE`). Доступно на
+странице админки «Интеграции»; там же видно чужие подписки аккаунта —
+например, вебхуки Тейки на аккаунте ProHook, которые стоит удалить при
+переходе на «Лою».
