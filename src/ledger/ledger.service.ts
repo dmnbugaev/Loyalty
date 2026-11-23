@@ -110,6 +110,8 @@ export interface PurchaseDto {
   refundablePoints: number;
   refundableAmountMinor: number;
   basket: StoredBasketLine[] | null;
+  /** Units already returned per product (product refunds so far). */
+  returnedQty: Record<string, number>;
 }
 
 export interface RefundPurchaseInput {
@@ -989,6 +991,12 @@ export class LedgerService {
       );
       const refundedPoints = purchaseRefundRows.reduce((sum, row) => sum + row.pointsReversed, 0);
       const returnedPoints = purchaseRefundRows.reduce((sum, row) => sum + row.pointsReturned, 0);
+      const returnedQty: Record<string, number> = {};
+      for (const refund of purchaseRefundRows) {
+        for (const line of (refund.lines ?? []) as { productId: string; qty: number }[]) {
+          returnedQty[line.productId] = (returnedQty[line.productId] ?? 0) + line.qty;
+        }
+      }
       const spentPoints = requestRows
         .filter((row) => row.purchaseId === purchase.id)
         .reduce((sum, row) => sum + row.points, 0);
@@ -1008,6 +1016,7 @@ export class LedgerService {
         refundablePoints: accrued - refundedPoints,
         refundableAmountMinor: Number(purchase.amountMinor) - refundedAmount,
         basket: (purchase.basket ?? null) as StoredBasketLine[] | null,
+        returnedQty,
       } satisfies PurchaseDto;
     });
     return { items, total, page, limit };

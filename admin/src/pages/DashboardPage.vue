@@ -82,7 +82,7 @@ const slotsShare = computed(() => {
         <p>Метрики за последние 30 дней по обеим сетям</p>
       </div>
       <div class="actions">
-        <router-link to="/ops" class="btn subtle">
+        <router-link to="/rmk" target="_blank" class="btn subtle">
           <AppIcon name="ops" :size="16" />
           Открыть кассу
         </router-link>
@@ -169,7 +169,7 @@ const slotsShare = computed(() => {
               <h2>Последние операции</h2>
               <p>живая лента проводок журнала</p>
             </div>
-            <router-link to="/ops" class="btn ghost sm">Касса</router-link>
+            <router-link to="/rmk" target="_blank" class="btn ghost sm">РМК</router-link>
           </div>
           <div class="table-wrap" v-if="overview.recentEntries.length">
             <table class="list">
@@ -200,7 +200,7 @@ const slotsShare = computed(() => {
           <div v-else class="empty panel">
             <span class="empty-icon"><AppIcon name="inbox" :size="20" /></span>
             Операций пока нет. Начните с
-            <router-link to="/ops">операции начисления</router-link>.
+            <router-link to="/analytics">операции начисления</router-link>.
           </div>
         </section>
 

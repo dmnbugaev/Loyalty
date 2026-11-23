@@ -34,6 +34,7 @@ const links: NavLink[] = [
   { to: "/integrations", label: "МойСклад", icon: "plug", group: "Интеграция", roles: OFFICE_ROLES },
   { to: "/stores", label: "Магазины", icon: "pin", group: "Точки продаж", roles: OFFICE_ROLES },
   { to: "/employees", label: "Сотрудники", icon: "briefcase", group: "Точки продаж", roles: OFFICE_ROLES },
+  { to: "/rmk", label: "РМК кассира", icon: "ops", group: "Точки продаж" },
 ];
 
 const visibleLinks = computed(() =>
@@ -254,6 +255,11 @@ function exit(): void {
 
         <div class="topbar-right">
           <span class="net-pill"><i aria-hidden="true" />ProHook &amp; Бункер</span>
+
+          <router-link to="/rmk" target="_blank" class="btn subtle" style="text-decoration: none;">
+            <AppIcon name="ops" :size="15" />
+            Открыть РМК
+          </router-link>
 
           <div class="topbar-right" style="position: relative; gap: 8px;">
             <button

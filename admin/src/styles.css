@@ -1171,3 +1171,163 @@ button.sm { min-height: 32px; padding: 5px 12px; font-size: 12.5px; }
   z-index: 35;
   animation: fade-in 0.2s ease;
 }
+
+/* ============================================================
+   РМК — рабочее место кассира (Teyca parity, stage H)
+   ============================================================ */
+
+.rmk { min-height: 100vh; display: flex; flex-direction: column; background: var(--bg); }
+
+.rmk-top {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 10px 18px;
+  background: #0f172a;
+  color: #e2e8f0;
+  flex-wrap: wrap;
+}
+
+.rmk-top .rmk-brand { display: flex; align-items: center; gap: 10px; }
+.rmk-top .rmk-brand b { display: block; font-size: 15px; line-height: 1.1; }
+.rmk-top .rmk-brand span span { display: block; font-size: 11.5px; color: #94a3b8; }
+.rmk-brand .brand-mark {
+  width: 34px; height: 34px; border-radius: 9px;
+  display: grid; place-items: center;
+  background: var(--accent); color: #fff; font-weight: 700; font-size: 17px;
+}
+
+.rmk-store {
+  font: inherit; font-size: 13px;
+  padding: 7px 10px; border-radius: var(--radius-md);
+  border: 1px solid #334155; background: #1e293b; color: #e2e8f0;
+  max-width: 260px;
+}
+
+.rmk-tabs { display: flex; gap: 6px; margin-left: auto; }
+.rmk-tab {
+  font: inherit; font-size: 14px;
+  padding: 9px 16px; border-radius: var(--radius-md);
+  border: 1px solid transparent; background: transparent; color: #cbd5e1;
+  cursor: pointer;
+}
+.rmk-tab:hover { background: #1e293b; color: #fff; }
+.rmk-tab.on { background: var(--accent); color: #fff; font-weight: 600; }
+
+.rmk-user { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: #94a3b8; }
+.rmk-user .ghost { color: #cbd5e1; border-color: #334155; }
+
+.rmk-body { flex: 1; padding: 22px; max-width: 1180px; width: 100%; margin: 0 auto; }
+.rmk-narrow { max-width: 460px; }
+
+.rmk-search { display: flex; gap: 8px; align-items: center; }
+.rmk-search input {
+  flex: 1; font: inherit; font-size: 16px;
+  padding: 11px 13px; border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md); background: var(--surface);
+}
+.rmk-search input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+.rmk-client { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; margin-bottom: 16px; }
+.rmk-client-stats { display: flex; gap: 22px; margin-left: auto; }
+.rmk-stat span { display: block; font-size: 11.5px; color: var(--ink-faint); }
+.rmk-stat b { font-size: 17px; }
+
+.rmk-sale { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(360px, 1fr); gap: 16px; align-items: start; }
+
+.rmk-catalog { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 12px; }
+.rmk-groups { display: flex; flex-direction: column; gap: 4px; }
+.rmk-group {
+  font: inherit; font-size: 13px; text-align: left;
+  padding: 8px 11px; border-radius: var(--radius-md);
+  border: 1px solid var(--border); background: var(--surface); cursor: pointer;
+}
+.rmk-group:hover { border-color: var(--accent); }
+.rmk-group.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+
+.rmk-product-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; margin-top: 10px; }
+.rmk-product {
+  font: inherit; text-align: left; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: var(--radius-md);
+  background: var(--surface); cursor: pointer;
+  display: flex; flex-direction: column; gap: 3px;
+}
+.rmk-product:hover { border-color: var(--accent); box-shadow: var(--shadow-pop); }
+.rmk-product b { font-size: 13px; font-weight: 600; line-height: 1.25; }
+
+.rmk-cart .list { margin-top: 4px; }
+.rmk-amount { font-size: 22px !important; font-weight: 600; text-align: right; }
+.rmk-total {
+  display: flex; justify-content: space-between; align-items: baseline;
+  padding: 12px 2px 2px; margin-top: 8px; border-top: 1px solid var(--border);
+  font-size: 17px;
+}
+.rmk-total b { font-size: 22px; }
+.rmk-calc { margin-top: 10px; }
+.rmk-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+.rmk-actions .rmk-primary { flex: 1 1 auto; }
+
+.rmk-primary { background: var(--accent); color: #fff; }
+.rmk-primary:hover { background: var(--accent-strong, #1d4ed8); }
+
+.qty { display: inline-flex; align-items: center; gap: 4px; }
+.qty button {
+  width: 26px; height: 26px; border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong); background: var(--surface);
+  font-size: 15px; line-height: 1; cursor: pointer;
+}
+.qty input {
+  width: 46px; text-align: center; font: inherit; font-size: 14px;
+  padding: 4px 2px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+}
+
+.rmk-mode { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--radius-md); overflow: hidden; }
+.rmk-mode button {
+  font: inherit; font-size: 13px; padding: 7px 13px;
+  border: 0; background: transparent; cursor: pointer; color: var(--ink-soft);
+}
+.rmk-mode button.on { background: var(--accent); color: #fff; font-weight: 600; }
+
+.rmk-done-rows { margin: 6px 0 16px; }
+.rmk-otp { font-size: 26px !important; letter-spacing: 0.35em; text-align: center; }
+.rmk-redeem header {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 20px; border-bottom: 1px solid var(--border);
+}
+.rmk-redeem { width: min(420px, 100vw); padding-bottom: 20px; }
+.rmk-redeem .rmk-primary, .rmk-redeem .field { margin: 0 20px; }
+.rmk-redeem .row-actions { margin: 12px 20px 0; display: flex; gap: 8px; }
+.rmk-redeem .error-note { margin: 10px 20px 0; }
+.rmk-redeem p { margin: 12px 20px 0; }
+
+.rmk-refund .qty { justify-content: flex-end; }
+
+.rmk-login { min-height: 100vh; display: grid; place-items: center; background: #0f172a; padding: 20px; }
+.rmk-login-card {
+  width: min(400px, 100%); background: var(--surface);
+  border-radius: var(--radius-lg); box-shadow: var(--shadow-card);
+  padding: 26px 24px;
+}
+.rmk-login .rmk-brand { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
+.rmk-login .rmk-brand b { display: block; font-size: 15px; }
+.rmk-login .rmk-brand span span { display: block; font-size: 12px; color: var(--ink-faint); }
+
+.rmk-scan {
+  position: fixed; inset: 0; z-index: 120;
+  background: rgba(15, 23, 42, 0.85);
+  display: grid; place-items: center;
+}
+.rmk-scan-box {
+  background: var(--surface); border-radius: var(--radius-lg);
+  padding: 18px; display: flex; flex-direction: column; gap: 12px;
+  width: min(420px, 92vw);
+}
+.rmk-scan-box header { font-size: 14px; font-weight: 600; }
+.rmk-scan-box video { width: 100%; border-radius: var(--radius-md); background: #000; aspect-ratio: 4 / 3; }
+
+@media (max-width: 900px) {
+  .rmk-sale { grid-template-columns: 1fr; }
+  .rmk-catalog { grid-template-columns: 1fr; }
+  .rmk-groups { flex-direction: row; flex-wrap: wrap; }
+  .rmk-client-stats { margin-left: 0; }
+}
