@@ -1098,6 +1098,42 @@ export class LedgerService {
   /* Reads                                                             */
   /* ---------------------------------------------------------------- */
 
+  /** Client-card dashboard: spend, checks, ops, last purchase (Teyca parity). */
+  async accountSummary(
+    memberId: string,
+    accountId: string,
+  ): Promise<{
+    purchasesCount: number;
+    totalSpendMinor: number;
+    avgCheckMinor: number | null;
+    lastPurchaseAt: Date | null;
+    entriesCount: number;
+  }> {
+    const [purchaseStats, entryStats] = await Promise.all([
+      this.db
+        .select({
+          count: sql<number>`count(*)::int`,
+          total: sql<string>`coalesce(sum(${purchases.amountMinor}), 0)::bigint`,
+          last: sql<Date | null>`max(${purchases.purchasedAt})`,
+        })
+        .from(purchases)
+        .where(eq(purchases.memberId, memberId)),
+      this.db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(ledgerEntries)
+        .where(eq(ledgerEntries.accountId, accountId)),
+    ]);
+    const purchasesCount = purchaseStats[0]?.count ?? 0;
+    const totalSpendMinor = Number(purchaseStats[0]?.total ?? 0);
+    return {
+      purchasesCount,
+      totalSpendMinor,
+      avgCheckMinor: purchasesCount > 0 ? Math.round(totalSpendMinor / purchasesCount) : null,
+      lastPurchaseAt: purchaseStats[0]?.last ?? null,
+      entriesCount: entryStats[0]?.count ?? 0,
+    };
+  }
+
   async entriesForAccount(
     accountId: string,
     page: number,

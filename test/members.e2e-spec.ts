@@ -274,4 +274,59 @@ describe("Members and accounts (e2e)", () => {
       .send({ name: "Плохое правило", ruleType: "welcome_bonus", parameters: { points: 12.5 } })
       .expect(400);
   });
+
+  it("client-card summary reports spend, avg check, ops and last purchase", async () => {
+    const cashier = await login(app, "ph-cashier");
+    const storeId = (
+      await request(app.getHttpServer())
+        .post("/v1/stores")
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({ name: "Садовая", address: "ул. Садовая, 4", city: "Саратов" })
+        .expect(201)
+    ).body.id as string;
+
+    const rule = await request(app.getHttpServer())
+      .post("/v1/loyalty-rules")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        name: "Base 5%",
+        ruleType: "accrual_percent",
+        parameters: { percent: 5, rounding: "floor" },
+      })
+      .expect(201);
+    await request(app.getHttpServer())
+      .patch(`/v1/loyalty-rules/${rule.body.id}/status`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "active" })
+      .expect(200);
+
+    const created = await request(app.getHttpServer())
+      .post("/v1/members")
+      .set("Authorization", `Bearer ${cashier}`)
+      .send({ phone: "79001110099" })
+      .expect(201);
+    const memberId = created.body.member.id as string;
+    for (const [amount, ref] of [
+      [100_000, "СВОД-1"],
+      [50_000, "СВОД-2"],
+    ] as const) {
+      await request(app.getHttpServer())
+        .post("/v1/ops/accruals")
+        .set("Authorization", `Bearer ${cashier}`)
+        .send({ memberId, storeId, amountMinor: amount, externalRef: ref })
+        .expect(201);
+    }
+
+    const summary = await request(app.getHttpServer())
+      .get(`/v1/ops/accounts/${memberId}/summary`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .expect(200);
+    expect(summary.body).toMatchObject({
+      purchasesCount: 2,
+      totalSpendMinor: 150_000,
+      avgCheckMinor: 75_000,
+      entriesCount: 2,
+    });
+    expect(summary.body.lastPurchaseAt).not.toBeNull();
+  });
 });

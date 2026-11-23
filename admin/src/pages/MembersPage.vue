@@ -4,7 +4,7 @@ import { useRouter } from "vue-router";
 import AppLayout from "../components/AppLayout.vue";
 import AppIcon from "../components/AppIcon.vue";
 import Drawer from "../components/ui/Drawer.vue";
-import { api } from "../api.js";
+import { api, downloadFile } from "../api.js";
 import { auth } from "../auth.js";
 
 interface Member {
@@ -13,6 +13,7 @@ interface Member {
   lastName: string | null;
   firstName: string | null;
   status: string;
+  source: string;
   createdAt: string;
 }
 
@@ -22,15 +23,26 @@ interface Card {
   identities: { provider: string; verifiedAt: string }[];
 }
 
+const SOURCE_LABELS: Record<string, string> = {
+  admin_panel: "панель",
+  manual: "вручную",
+  miniapp_telegram: "Telegram",
+  miniapp_max: "MAX",
+  website: "сайт",
+  import_teyca: "Тейка",
+  import_moysklad: "МойСклад",
+};
+
 const router = useRouter();
 const items = ref<Member[]>([]);
 const total = ref(0);
 const page = ref(1);
-const query = ref("");
 const searchPhone = ref("");
 const searchName = ref("");
+const searchStatus = ref<"" | "active" | "blocked">("");
 const error = ref("");
 const busy = ref(false);
+const exportBusy = ref(false);
 
 const selected = ref<Card | null>(null);
 const selectedBusy = ref(false);
@@ -42,6 +54,39 @@ const newLastName = ref("");
 const createError = ref("");
 const creating = ref(false);
 
+/* «Изменить таблицу» — Teyca-style column picker (persisted). */
+const COLUMNS_KEY = "loyalty_members_columns";
+const columns = ref<Record<string, boolean>>(
+  (() => {
+    try {
+      return { phone: true, name: true, status: true, source: false, createdAt: true,
+        ...JSON.parse(localStorage.getItem(COLUMNS_KEY) ?? "{}") as Record<string, boolean> };
+    } catch {
+      return { phone: true, name: true, status: true, source: false, createdAt: true };
+    }
+  })(),
+);
+const columnsOpen = ref(false);
+
+function toggleColumn(key: string): void {
+  columns.value[key] = !columns.value[key];
+  localStorage.setItem(COLUMNS_KEY, JSON.stringify(columns.value));
+}
+
+const canExport = () =>
+  auth.user?.role === "super_admin" || auth.user?.role === "tenant_admin" || auth.user?.role === "manager";
+
+async function exportMembers(): Promise<void> {
+  exportBusy.value = true;
+  try {
+    await downloadFile("/v1/admin/export/members", "loya-members.xlsx");
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : "Ошибка экспорта";
+  } finally {
+    exportBusy.value = false;
+  }
+}
+
 async function load(): Promise<void> {
   busy.value = true;
   error.value = "";
@@ -49,6 +94,7 @@ async function load(): Promise<void> {
     const params = new URLSearchParams({ page: String(page.value), limit: "25" });
     if (searchPhone.value.trim()) params.set("phone", searchPhone.value.trim());
     if (searchName.value.trim()) params.set("name", searchName.value.trim());
+    if (searchStatus.value) params.set("status", searchStatus.value);
     const result = await api.get<{ items: Member[]; total: number }>(
       `/v1/members/search?${params.toString()}`,
     );
@@ -123,7 +169,7 @@ function totalPages(): number {
           @click="drawerOpen = true"
         >
           <AppIcon name="plus" :size="16" />
-          Зарегистрировать
+          Добавить покупателя
         </button>
       </div>
     </div>
@@ -135,24 +181,66 @@ function totalPages(): number {
 
     <div class="split">
       <section>
-        <div class="toolbar">
+        <div class="toolbar" style="flex-wrap: wrap;">
           <input
             v-model="searchPhone"
             placeholder="Телефон"
-            style="width: 180px;"
+            style="width: 160px;"
             @keydown.enter="page = 1; load()"
           />
           <input
             v-model="searchName"
             placeholder="Фамилия или имя"
-            style="width: 220px;"
+            style="width: 190px;"
             @keydown.enter="page = 1; load()"
           />
+          <select v-model="searchStatus" style="width: 150px;" @change="page = 1; load()">
+            <option value="">Все статусы</option>
+            <option value="active">Активные</option>
+            <option value="blocked">Заблокированные</option>
+          </select>
           <button type="button" class="ghost" @click="page = 1; load()">
             <AppIcon name="search" :size="15" />
             Искать
           </button>
           <span class="grow" />
+          <router-link to="/imports" class="btn ghost" style="text-decoration: none;">
+            <AppIcon name="upload" :size="15" />
+            Импорт
+          </router-link>
+          <button
+            v-if="canExport()"
+            type="button"
+            class="ghost"
+            :disabled="exportBusy"
+            @click="exportMembers"
+          >
+            <AppIcon name="file" :size="15" />
+            {{ exportBusy ? "Готовим…" : "Экспорт" }}
+          </button>
+          <div style="position: relative;">
+            <button
+              type="button"
+              class="icon-btn"
+              title="Изменить таблицу"
+              aria-label="Изменить таблицу"
+              @click="columnsOpen = !columnsOpen"
+            >
+              <AppIcon name="sliders" :size="16" />
+            </button>
+            <div v-if="columnsOpen" class="notif-pop" style="right: 0; min-width: 190px;">
+              <header>Изменить таблицу</header>
+              <label v-for="(on, key) in columns" :key="key" class="check-line">
+                <input type="checkbox" :checked="on" @change="toggleColumn(String(key))" />
+                <span>{{
+                  key === "phone" ? "Телефон" :
+                  key === "name" ? "Имя" :
+                  key === "status" ? "Статус" :
+                  key === "source" ? "Источник" : "С нами с"
+                }}</span>
+              </label>
+            </div>
+          </div>
           <span v-if="busy" class="faint" style="font-size: 13px;">Загрузка…</span>
         </div>
 
@@ -160,10 +248,11 @@ function totalPages(): number {
           <table class="list">
             <thead>
               <tr>
-                <th>Телефон</th>
-                <th>Имя</th>
-                <th>Статус</th>
-                <th>С нами с</th>
+                <th v-if="columns.phone">Телефон</th>
+                <th v-if="columns.name">Имя</th>
+                <th v-if="columns.status">Статус</th>
+                <th v-if="columns.source">Источник</th>
+                <th v-if="columns.createdAt">С нами с</th>
               </tr>
             </thead>
             <tbody>
@@ -176,14 +265,15 @@ function totalPages(): number {
                 @keydown.enter="select(member)"
                 tabindex="0"
               >
-                <td class="mono">{{ member.phone }}</td>
-                <td>{{ memberName(member) }}</td>
-                <td>
+                <td v-if="columns.phone" class="mono">{{ member.phone }}</td>
+                <td v-if="columns.name">{{ memberName(member) }}</td>
+                <td v-if="columns.status">
                   <span class="chip" :class="member.status">
                     {{ member.status === "active" ? "активен" : "заблокирован" }}
                   </span>
                 </td>
-                <td class="muted">{{ fmtDate(member.createdAt) }}</td>
+                <td v-if="columns.source" class="muted">{{ SOURCE_LABELS[member.source] ?? member.source }}</td>
+                <td v-if="columns.createdAt" class="muted">{{ fmtDate(member.createdAt) }}</td>
               </tr>
             </tbody>
           </table>

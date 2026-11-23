@@ -38,13 +38,18 @@ const typeLabel: Record<string, string> = {
   accrual_percent: "процент начисления",
   tiered_cashback: "личный кешбэк «Лоя»",
   redemption_cap: "лимит списания",
+  welcome_bonus: "приветственные бонусы",
 };
 
 const typeIcon: Record<string, string> = {
   accrual_percent: "trendingUp",
   tiered_cashback: "sliders",
   redemption_cap: "wallet",
+  welcome_bonus: "check",
 };
+
+// welcome_bonus (ADR 0009)
+const welcomePoints = ref("100");
 
 async function load(): Promise<void> {
   try {
@@ -75,6 +80,8 @@ async function createRule(): Promise<void> {
         ],
         ...(maxPercent.value ? { maxPercent: Number(maxPercent.value) } : {}),
       };
+    } else if (ruleType.value === "welcome_bonus") {
+      parameters = { points: Number(welcomePoints.value) };
     } else {
       parameters = { maxPercentOfPurchase: Number(capPercent.value) };
     }
@@ -127,6 +134,9 @@ function describe(rule: Rule): string {
     return `не больше ${p.maxPercentOfPurchase}% покупки${
       p.maxPointsPerPurchase !== undefined ? ` · максимум ${p.maxPointsPerPurchase} б.` : ""
     }`;
+  }
+  if (rule.ruleType === "welcome_bonus") {
+    return `+${p.points} баллов новым покупателям при регистрации на кассе или в панели`;
   }
   return JSON.stringify(p);
 }
@@ -216,6 +226,7 @@ function describe(rule: Rule): string {
             <option value="accrual_percent">Процент начисления (плоский)</option>
             <option value="tiered_cashback">Личный кешбэк «Лоя» (тиры + шаг)</option>
             <option value="redemption_cap">Лимит списания (доля покупки)</option>
+            <option value="welcome_bonus">Приветственные бонусы новым покупателям</option>
           </select>
         </div>
         <div class="grid-2" v-if="ruleType === 'accrual_percent'">
@@ -268,6 +279,14 @@ function describe(rule: Rule): string {
             Процент растёт в течение месяца от каждого полного тысячи шага.
           </p>
         </template>
+        <div class="field" v-else-if="ruleType === 'welcome_bonus'">
+          <label for="r-welcome">Сколько баллов выдавать новому покупателю</label>
+          <input id="r-welcome" v-model="welcomePoints" inputmode="numeric" class="num" />
+          <p class="hint" style="margin: 6px 0 0;">
+            Выдаются один раз при регистрации покупателя кассиром или администратором.
+            Импорт из Тейки и вебхуки МойСклад приветственных баллов не выдают (ADR 0009).
+          </p>
+        </div>
         <div class="field" v-else>
           <label for="r-cap">Максимум от суммы покупки, %</label>
           <input id="r-cap" v-model="capPercent" inputmode="numeric" class="num" />

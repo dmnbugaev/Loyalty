@@ -7,22 +7,42 @@ import { auth, logout } from "../auth.js";
 
 const router = useRouter();
 
-const links = [
-  { to: "/", label: "Обзор", icon: "dashboard", group: "Операции" },
-  { to: "/ops", label: "Касса", icon: "ops", group: "Операции" },
-  { to: "/members", label: "Покупатели", icon: "users", group: "Клиенты" },
-  { to: "/identity-requests", label: "Привязки Telegram", icon: "send", group: "Клиенты" },
-  { to: "/promotions", label: "Акции", icon: "tag", group: "Программа" },
-  { to: "/rules", label: "Правила", icon: "sliders", group: "Программа" },
-  { to: "/imports", label: "Импорт данных", icon: "upload", group: "Данные" },
-  { to: "/integrations", label: "Интеграции", icon: "plug", group: "Данные" },
-  { to: "/stores", label: "Магазины", icon: "pin", group: "Сеть" },
-  { to: "/employees", label: "Сотрудники", icon: "briefcase", group: "Сеть" },
-  { to: "/analytics", label: "Аналитика", icon: "chart", group: "Отчёты" },
-  { to: "/audit", label: "Журнал действий", icon: "audit", group: "Отчёты" },
+/**
+ * Sidebar follows the Teyca cabinet layout (stage H): Клиенты, Аналитика,
+ * Акции, Интеграция, Точки продаж. Обзор stays on top as the home screen.
+ * Cashiers live in the РМК (cashier station) and see only these two items.
+ */
+interface NavLink {
+  to: string;
+  label: string;
+  icon: string;
+  group: string;
+  roles?: string[];
+}
+
+const OFFICE_ROLES = ["super_admin", "tenant_admin", "manager"];
+
+const links: NavLink[] = [
+  { to: "/", label: "Обзор", icon: "dashboard", group: "" },
+  { to: "/members", label: "Покупатели", icon: "users", group: "Клиенты", roles: OFFICE_ROLES },
+  { to: "/identity-requests", label: "Привязки Telegram", icon: "send", group: "Клиенты", roles: OFFICE_ROLES },
+  { to: "/analytics", label: "Отчёты", icon: "chart", group: "Аналитика", roles: OFFICE_ROLES },
+  { to: "/audit", label: "Журнал операций", icon: "audit", group: "Аналитика", roles: OFFICE_ROLES },
+  { to: "/promotions", label: "Акции", icon: "tag", group: "Акции", roles: OFFICE_ROLES },
+  { to: "/rules", label: "Программа лояльности", icon: "sliders", group: "Интеграция", roles: OFFICE_ROLES },
+  { to: "/imports", label: "Импорт и экспорт", icon: "upload", group: "Интеграция", roles: OFFICE_ROLES },
+  { to: "/integrations", label: "МойСклад", icon: "plug", group: "Интеграция", roles: OFFICE_ROLES },
+  { to: "/stores", label: "Магазины", icon: "pin", group: "Точки продаж", roles: OFFICE_ROLES },
+  { to: "/employees", label: "Сотрудники", icon: "briefcase", group: "Точки продаж", roles: OFFICE_ROLES },
 ];
 
-const groups = ["Операции", "Клиенты", "Программа", "Данные", "Сеть", "Отчёты"];
+const visibleLinks = computed(() =>
+  links.filter((link) => !link.roles || (auth.user ? link.roles.includes(auth.user.role) : false)),
+);
+
+const groups = computed(() => [
+  ...new Set(visibleLinks.value.map((link) => link.group)),
+]);
 
 const roleLabel: Record<string, string> = {
   super_admin: "Суперадминистратор",
@@ -169,10 +189,10 @@ function exit(): void {
       </div>
 
       <nav class="side-nav" aria-label="Разделы">
-        <div v-for="group in groups" :key="group" class="nav-group">
-          <div class="nav-caption">{{ group }}</div>
+        <div v-for="group in groups" :key="group || 'root'" class="nav-group">
+          <div v-if="group" class="nav-caption">{{ group }}</div>
           <router-link
-            v-for="link in links.filter((l) => l.group === group)"
+            v-for="link in visibleLinks.filter((l) => l.group === group)"
             :key="link.to"
             :to="link.to"
             class="nav-link"

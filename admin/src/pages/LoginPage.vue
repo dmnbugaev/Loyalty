@@ -8,6 +8,7 @@ const router = useRouter();
 const route = useRoute();
 const loginName = ref("");
 const password = ref("");
+const showPassword = ref(false);
 const error = ref("");
 const busy = ref(false);
 
@@ -63,7 +64,23 @@ async function submit(): Promise<void> {
         </div>
         <div class="field">
           <label for="password">Пароль</label>
-          <input id="password" v-model="password" type="password" autocomplete="current-password" required />
+          <div class="password-field">
+            <input
+              id="password"
+              v-model="password"
+              :type="showPassword ? 'text' : 'password'"
+              autocomplete="current-password"
+              required
+            />
+            <button
+              type="button"
+              class="password-toggle"
+              :aria-label="showPassword ? 'Скрыть пароль' : 'Показать пароль'"
+              @click="showPassword = !showPassword"
+            >
+              {{ showPassword ? "Скрыть" : "Показать" }}
+            </button>
+          </div>
         </div>
         <div v-if="error" class="error-note" role="alert">
           <AppIcon name="alert" :size="15" />

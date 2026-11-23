@@ -282,6 +282,18 @@ export class OpsController {
     return this.tierProgress.forAccount(card.member.tenantId, memberId, card.account.id);
   }
 
+  /** Client-card dashboard: spend, checks, ops, last purchase. */
+  @Get("accounts/:memberId/summary")
+  @Roles("super_admin", "tenant_admin", "manager", "cashier")
+  async summary(
+    @Param("memberId", ParseUUIDPipe) memberId: string,
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+  ) {
+    const card = await this.membersService.findById(memberId);
+    assertTenantAccess(actor, card.member.tenantId);
+    return this.ledger.accountSummary(memberId, card.account.id);
+  }
+
   /** The member's purchases with refund state — the РМК «Возврат» picker. */
   @Get("accounts/:memberId/purchases")
   @Roles("super_admin", "tenant_admin", "manager", "cashier")

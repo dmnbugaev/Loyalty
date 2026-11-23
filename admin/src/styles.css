@@ -766,6 +766,38 @@ table.list td.num, table.list td.mono { font-size: 13px; }
    ============================================================ */
 
 .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+
+/* Login: password visibility toggle (Teyca-style «показать») */
+.password-field { position: relative; }
+.password-field input { padding-right: 76px; }
+.password-toggle {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  bottom: 1px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  border-radius: calc(var(--radius-sm) - 1px);
+}
+.password-toggle:hover { color: var(--ink); background: var(--bg); }
+
+/* Column picker rows («Изменить таблицу») */
+.check-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  font-size: 13.5px;
+  cursor: pointer;
+  user-select: none;
+}
+.check-line:hover { background: var(--bg); }
+.check-line input { accent-color: var(--accent); width: 15px; height: 15px; }
 .field > label { font-size: 13px; font-weight: 500; color: var(--ink-soft); }
 .field input, .field select, .field textarea {
   font: inherit;
