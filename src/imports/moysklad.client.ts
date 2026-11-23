@@ -4,8 +4,16 @@ import { Inject, Injectable, ServiceUnavailableException } from "@nestjs/common"
 export const MOYSKLAD_FETCH = Symbol("MOYSKLAD_FETCH");
 export type FetchLike = (
   url: string,
-  init?: { headers: Record<string, string> },
+  init?: { method?: string; headers: Record<string, string>; body?: string },
 ) => Promise<{ ok: boolean; status: number; text: () => Promise<string> }>;
+
+/** A webhook subscription row as MoySklad returns it. */
+export interface MsWebhookRow {
+  id: string;
+  url: string;
+  entityType?: string;
+  action?: string[];
+}
 
 interface MsCounterparty {
   id: string;
@@ -67,6 +75,26 @@ function moyskladToken(slug: string): string {
   }
   return token.trim();
 }
+
+/** The URL secret of the incoming webhook endpoint for this network. */
+export function moyskladWebhookSecret(slug: string): string {
+  const name = `MOYSKLAD_WEBHOOK_SECRET_${slug.toUpperCase().replace(/-/g, "_")}`;
+  const secret = process.env[name];
+  if (!secret || !secret.trim()) {
+    throw new ServiceUnavailableException(
+      `МойСклад webhook secret is not configured for ${slug}`,
+    );
+  }
+  return secret.trim();
+}
+
+/** Entity/action pairs Loya subscribes to (ADR 0008). */
+export const WEBHOOK_TARGETS: { entityType: string; action: string[] }[] = [
+  { entityType: "counterparty", action: ["CREATE", "UPDATE"] },
+  { entityType: "product", action: ["CREATE", "UPDATE"] },
+  { entityType: "demand", action: ["CREATE"] },
+  { entityType: "retaildemand", action: ["CREATE"] },
+];
 
 /**
  * Reads counterparties with bonus points from MoySklad JSON API (remap 1.2).
@@ -206,5 +234,120 @@ export class MoySkladClient {
       throw new ServiceUnavailableException(`МойСклад API вернул HTTP ${response.status}`);
     }
     return JSON.parse(await response.text()) as T;
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Webhook registration (admin action, ADR 0008)                     */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * Registers the Loya webhook subscriptions for the account: the four
+   * entity/action targets pointing at /v1/webhooks/moysklad/:secret.
+   * Idempotent — targets whose exact URL is already registered are skipped.
+   * Returns the resulting webhook list of the account.
+   */
+  async registerWebhooks(
+    slug: string,
+    baseUrl: string,
+  ): Promise<{ registered: number; skipped: number; webhooks: MsWebhookRow[] }> {
+    const token = moyskladToken(slug);
+    const secret = moyskladWebhookSecret(slug);
+    const target = `${baseUrl.replace(/\/+$/, "")}/v1/webhooks/moysklad/${secret}`;
+
+    const existing = await this.webhooksList(slug);
+    let registered = 0;
+    let skipped = 0;
+    for (const webhook of WEBHOOK_TARGETS) {
+      const duplicate = existing.some(
+        (row) => row.url === target && row.entityType === webhook.entityType,
+      );
+      if (duplicate) {
+        skipped += 1;
+        continue;
+      }
+      const response = await this.fetchWithRetryPost(
+        `https://api.moysklad.ru/api/remap/1.2/entity/webhook`,
+        token,
+        { url: target, action: webhook.action, entityType: webhook.entityType },
+      );
+      if (!response.ok) {
+        throw new ServiceUnavailableException(
+          `МойСклад отклонил вебхук для ${webhook.entityType}: HTTP ${response.status}`,
+        );
+      }
+      registered += 1;
+    }
+    return { registered, skipped, webhooks: await this.webhooksList(slug) };
+  }
+
+  /** All webhooks registered in the account. */
+  async webhooksList(slug: string): Promise<MsWebhookRow[]> {
+    const token = moyskladToken(slug);
+    const response = await this.fetchWithRetry(
+      `https://api.moysklad.ru/api/remap/1.2/entity/webhook?limit=100`,
+      { Authorization: `Bearer ${token}` },
+    );
+    if (!response.ok) {
+      throw new ServiceUnavailableException(`МойСклад API вернул HTTP ${response.status}`);
+    }
+    const body = JSON.parse(await response.text()) as { rows?: MsWebhookRow[] };
+    return body.rows ?? [];
+  }
+
+  async deleteWebhook(slug: string, id: string): Promise<void> {
+    const token = moyskladToken(slug);
+    const response = await this.fetchWithRetryDelete(
+      `https://api.moysklad.ru/api/remap/1.2/entity/webhook/${id}`,
+      token,
+    );
+    if (!response.ok && response.status !== 404) {
+      throw new ServiceUnavailableException(`МойСклад API вернул HTTP ${response.status}`);
+    }
+  }
+
+  /** POST with a JSON body (the shared FetchLike takes no body argument). */
+  private async fetchWithRetryPost(
+    url: string,
+    token: string,
+    body: unknown,
+  ): Promise<{ ok: boolean; status: number; text: () => Promise<string> }> {
+    return this.fetchWithRetryBody(url, token, "POST", body);
+  }
+
+  private async fetchWithRetryDelete(
+    url: string,
+    token: string,
+  ): Promise<{ ok: boolean; status: number; text: () => Promise<string> }> {
+    return this.fetchWithRetryBody(url, token, "DELETE", undefined);
+  }
+
+  private async fetchWithRetryBody(
+    url: string,
+    token: string,
+    method: "POST" | "DELETE",
+    body: unknown,
+  ): Promise<{ ok: boolean; status: number; text: () => Promise<string> }> {
+    const delaysMs = [1_000, 4_000];
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= delaysMs.length; attempt++) {
+      try {
+        return await this.fetchImpl(url, {
+          method,
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        });
+      } catch (error) {
+        lastError = error;
+        if (attempt < delaysMs.length) {
+          await new Promise((resolve) => setTimeout(resolve, delaysMs[attempt]));
+        }
+      }
+    }
+    throw new ServiceUnavailableException(
+      `МойСклад API недоступен: ${lastError instanceof Error ? lastError.message : "network error"}`,
+    );
   }
 }

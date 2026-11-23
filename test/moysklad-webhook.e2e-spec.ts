@@ -16,6 +16,10 @@ const WEBHOOK_SECRET = "wh-test-secret";
 /** Entities the stub serves for follow-up pulls; keyed as "type/id". */
 const entityStore = new Map<string, Record<string, unknown>>();
 
+/** Webhook subscriptions the stub account holds. */
+const webhookStore = new Map<string, { id: string; url: string; entityType: string; action: string[] }>();
+let webhookSeq = 0;
+
 function href(type: string, id: string): string {
   return `https://api.moysklad.ru/api/remap/1.2/entity/${type}/${id}`;
 }
@@ -42,9 +46,32 @@ describe("MoySklad webhooks (e2e)", () => {
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(MOYSKLAD_FETCH)
-      .useValue(async (url: string, init?: { headers: Record<string, string> }) => {
+      .useValue(async (
+        url: string,
+        init?: { method?: string; headers: Record<string, string>; body?: string },
+      ) => {
         if (init?.headers.Authorization !== "Bearer ms-webhook-token") {
           return { ok: false, status: 401, text: async () => "unauthorized" };
+        }
+        // Webhook subscription collection (list URL carries ?limit=…)
+        if (/\/entity\/webhook(\?.*)?$/i.test(url) && (init?.method ?? "GET") === "GET") {
+          return { ok: true, status: 200, text: async () => JSON.stringify({ rows: [...webhookStore.values()] }) };
+        }
+        if (/\/entity\/webhook(\?.*)?$/i.test(url) && init?.method === "POST") {
+          const payload = JSON.parse(init.body ?? "{}") as {
+            url: string;
+            entityType: string;
+            action: string[];
+          };
+          webhookSeq += 1;
+          const row = { id: `00000000-0000-7000-8000-${String(webhookSeq).padStart(12, "0")}`, ...payload };
+          webhookStore.set(row.id, row);
+          return { ok: true, status: 200, text: async () => JSON.stringify(row) };
+        }
+        const webhookItem = /\/entity\/webhook\/([0-9a-f-]+)\/?$/i.exec(url);
+        if (webhookItem && init?.method === "DELETE") {
+          webhookStore.delete(webhookItem[1]);
+          return { ok: true, status: 200, text: async () => "" };
         }
         const match = /\/entity\/([a-z]+)\/([0-9a-f-]+)\/?$/i.exec(url);
         if (match && entityStore.has(`${match[1]}/${match[2]}`)) {
@@ -73,6 +100,7 @@ describe("MoySklad webhooks (e2e)", () => {
     await truncateAll();
     app.get(RateLimitService).reset();
     entityStore.clear();
+    webhookStore.clear();
 
     process.env.MOYSKLAD_TOKEN_BUNKER = "ms-webhook-token";
     process.env.MOYSKLAD_WEBHOOK_SECRET_BUNKER = WEBHOOK_SECRET;
@@ -276,5 +304,53 @@ describe("MoySklad webhooks (e2e)", () => {
       minPriceMinor: 40_000,
       salePriceMinor: 45_000,
     });
+  });
+
+  it("webhook registration is idempotent and lists/removes subscriptions", async () => {
+    const register = await request(app.getHttpServer())
+      .post("/v1/moysklad/webhooks")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ tenantId: bunkerId, baseUrl: "https://loyalty.test/" })
+      .expect(201);
+    expect(register.body).toMatchObject({ registered: 4, skipped: 0 });
+    expect(register.body.webhooks).toHaveLength(4);
+    for (const webhook of register.body.webhooks) {
+      // The URL carries the network secret and no trailing-slash duplication.
+      expect(webhook.url).toBe(`https://loyalty.test/v1/webhooks/moysklad/${WEBHOOK_SECRET}`);
+    }
+
+    // Re-registering the same base URL skips everything.
+    const rerun = await request(app.getHttpServer())
+      .post("/v1/moysklad/webhooks")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ tenantId: bunkerId, baseUrl: "https://loyalty.test" })
+      .expect(201);
+    expect(rerun.body).toMatchObject({ registered: 0, skipped: 4 });
+
+    const list = await request(app.getHttpServer())
+      .get("/v1/moysklad/webhooks")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .expect(200);
+    expect(list.body.items).toHaveLength(4);
+
+    const target = list.body.items[0].id as string;
+    await request(app.getHttpServer())
+      .delete(`/v1/moysklad/webhooks/${target}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ tenantId: bunkerId })
+      .expect(200);
+    const afterDelete = await request(app.getHttpServer())
+      .get("/v1/moysklad/webhooks")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .expect(200);
+    expect(afterDelete.body.items).toHaveLength(3);
+  });
+
+  it("webhook registration requires an https baseUrl", async () => {
+    await request(app.getHttpServer())
+      .post("/v1/moysklad/webhooks")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ tenantId: bunkerId, baseUrl: "http://loyalty.test" })
+      .expect(404);
   });
 });
