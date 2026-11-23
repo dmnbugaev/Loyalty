@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import AppLayout from "../components/AppLayout.vue";
+import AppIcon from "../components/AppIcon.vue";
 import { api } from "../api.js";
 
 interface Store { id: string; name: string; city: string; address: string }
@@ -203,50 +204,86 @@ async function resendCode(): Promise<void> {
     error.value = e instanceof Error ? e.message : "Ошибка отправки";
   }
 }
+
+function memberLabel(): string {
+  if (!card.value) return "";
+  const m = card.value.member;
+  return [m.lastName, m.firstName].filter(Boolean).join(" ") || "Без имени";
+}
 </script>
 
 <template>
   <AppLayout>
     <div class="page-head">
-      <h1>Операции</h1>
-      <p>начисление и списание баллов</p>
+      <div class="titles">
+        <h1>Касса</h1>
+        <p>начисление и списание баллов по телефону покупателя</p>
+      </div>
     </div>
 
-    <div v-if="error" class="error-note" role="alert">{{ error }}</div>
-    <div v-if="note" class="ok-note">{{ note }}</div>
+    <div v-if="error" class="error-note" role="alert">
+      <AppIcon name="alert" :size="15" />
+      {{ error }}
+    </div>
+    <div v-if="note" class="ok-note">
+      <AppIcon name="check" :size="15" />
+      {{ note }}
+    </div>
 
-    <div class="panel" style="margin-bottom: 20px;">
-      <div class="field">
+    <div class="panel" style="margin-bottom: 16px;">
+      <div class="field" style="margin-bottom: 0;">
         <label for="phone">Телефон покупателя</label>
         <div class="row-actions">
-          <input id="phone" v-model="phone" placeholder="+7 900 000-00-00" style="flex: 1; min-width: 220px;" @keydown.enter="findMember" />
-          <button type="button" @click="findMember">Найти</button>
+          <input
+            id="phone"
+            v-model="phone"
+            placeholder="+7 900 000-00-00"
+            class="mono"
+            style="flex: 1; min-width: 220px; max-width: 320px;"
+            @keydown.enter="findMember"
+          />
+          <button type="button" @click="findMember">
+            <AppIcon name="search" :size="15" />
+            Найти
+          </button>
           <button v-if="card" type="button" class="ghost" @click="resetFlow">Сбросить</button>
         </div>
       </div>
+
       <template v-if="card">
-        <div class="row-actions" style="justify-content: space-between;">
-          <div>
-            <div style="font-weight: 600;">
-              {{ [card.member.lastName, card.member.firstName].filter(Boolean).join(" ") || "Без имени" }}
-              <span class="mono muted">{{ card.member.phone }}</span>
-            </div>
-            <div class="muted" style="font-size: 13px;">
-              Статус: {{ card.member.status === "active" ? "активен" : "заблокирован" }} ·
-              счёт: {{ card.account.status === "active" ? "активен" : "заблокирован" }}
+        <div
+          class="row-actions"
+          style="justify-content: space-between; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border);"
+        >
+          <div style="display: flex; gap: 12px; align-items: center;">
+            <span class="avatar" aria-hidden="true">{{ (memberLabel()[0] ?? "?").toUpperCase() }}</span>
+            <div>
+              <b style="font-size: 15px;">{{ memberLabel() }}</b>
+              <div class="muted" style="font-size: 12.5px;">
+                <span class="mono">{{ card.member.phone }}</span> ·
+                покупатель {{ card.member.status === "active" ? "активен" : "заблокирован" }} ·
+                счёт {{ card.account.status === "active" ? "активен" : "заблокирован" }}
+              </div>
             </div>
           </div>
           <div style="text-align: right;">
-            <div class="muted" style="font-size: 13px;">Баланс</div>
-            <div class="balance-hero" :style="{ fontSize: '32px' }">{{ card.account.balancePoints }}</div>
+            <div class="muted" style="font-size: 12px;">Баланс</div>
+            <div class="balance-hero" style="font-size: 34px;">
+              {{ card.account.balancePoints.toLocaleString("ru-RU") }} <small>б.</small>
+            </div>
           </div>
         </div>
       </template>
     </div>
 
-    <div class="two-col" v-if="card">
+    <div class="split-2" v-if="card">
       <form class="panel" @submit.prevent="accrue">
-        <h2 style="margin-bottom: 14px;">Начислить</h2>
+        <div class="panel-head">
+          <div>
+            <h2><span style="color: var(--ok-dot);">＋</span> Начислить</h2>
+            <p>баллы появятся на счёте сразу</p>
+          </div>
+        </div>
         <div class="field">
           <label for="store">Магазин</label>
           <select id="store" v-model="storeId">
@@ -257,30 +294,36 @@ async function resendCode(): Promise<void> {
         </div>
         <div class="field">
           <label for="amount">Сумма покупки, ₽</label>
-          <input id="amount" v-model="amount" inputmode="decimal" placeholder="1000" required />
+          <input id="amount" v-model="amount" inputmode="decimal" placeholder="1000" required class="num" />
         </div>
         <div class="field">
           <label for="receipt">Номер чека (необязательно)</label>
           <input id="receipt" v-model="receipt" placeholder="Например, 000123" />
         </div>
-        <button type="submit" :disabled="accrualBusy || !amount" style="width: 100%;">
+        <button type="submit" style="width: 100%;" :disabled="accrualBusy || !amount">
           {{ accrualBusy ? "Проводим…" : "Начислить баллы" }}
         </button>
-        <p v-if="accrualResult" class="muted" style="margin: 10px 0 0;">
+        <p v-if="accrualResult" class="ok-note" style="margin: 12px 0 0;">
+          <AppIcon name="check" :size="15" />
           <template v-if="accrualResult.replay">Повторный запрос: начисление уже было проведено.</template>
           <template v-else>Начислено {{ accrualResult.points }} б.</template>
         </p>
       </form>
 
       <form class="panel" @submit.prevent="requestRedemption">
-        <h2 style="margin-bottom: 14px;">Списать</h2>
+        <div class="panel-head">
+          <div>
+            <h2><span style="color: var(--danger-dot);">−</span> Списать</h2>
+            <p>после кода от покупателя</p>
+          </div>
+        </div>
         <div class="field">
           <label for="redeem-amount">Сумма покупки, ₽</label>
-          <input id="redeem-amount" v-model="amount" inputmode="decimal" placeholder="1000" required />
+          <input id="redeem-amount" v-model="amount" inputmode="decimal" placeholder="1000" required class="num" />
         </div>
         <div class="field">
           <label for="redeem-points">Сколько баллов списать</label>
-          <input id="redeem-points" v-model="redeemPoints" inputmode="numeric" placeholder="100" required />
+          <input id="redeem-points" v-model="redeemPoints" inputmode="numeric" placeholder="100" required class="num" />
         </div>
 
         <div class="field">
@@ -295,11 +338,16 @@ async function resendCode(): Promise<void> {
               + товар
             </button>
           </div>
-          <p v-if="catalogUnavailable" class="muted" style="font-size: 12px; margin: 6px 0 0;">
+          <p v-if="catalogUnavailable" class="hint">
             Каталог МойСклад не синхронизирован — проверка минимальных цен недоступна.
           </p>
           <template v-else>
-            <div v-for="(line, index) in basket" :key="index" class="row-actions" style="gap: 6px; margin-top: 6px; align-items: end;">
+            <div
+              v-for="(line, index) in basket"
+              :key="index"
+              class="row-actions"
+              style="gap: 6px; margin-top: 6px; align-items: end;"
+            >
               <select v-model="line.productId" style="flex: 3; min-width: 140px;">
                 <option value="" disabled>товар…</option>
                 <option v-for="product in catalog" :key="product.id" :value="product.id">
@@ -308,25 +356,35 @@ async function resendCode(): Promise<void> {
               </select>
               <input v-model="line.qty" inputmode="numeric" placeholder="шт" style="flex: 1; min-width: 44px;" />
               <input v-model="line.price" inputmode="decimal" placeholder="цена ₽" style="flex: 1.4; min-width: 64px;" />
-              <button type="button" class="ghost" style="flex: 0;" @click="basket.splice(index, 1)">×</button>
+              <button type="button" class="ghost" style="flex: 0; min-height: 36px;" @click="basket.splice(index, 1)">
+                <AppIcon name="x" :size="14" />
+              </button>
             </div>
-            <p v-if="minPriceMax !== null" class="muted" style="font-size: 13px; margin: 8px 0 0;">
+            <p v-if="minPriceMax !== null" class="hint">
               По минимальным ценам МойСклад можно списать не больше {{ minPriceMax }} б.
             </p>
           </template>
         </div>
 
-        <button type="submit" :disabled="redeemBusy || !redeemPoints || !amount" style="width: 100%;">
+        <button type="submit" style="width: 100%;" :disabled="redeemBusy || !redeemPoints || !amount">
           {{ redeemBusy ? "Отправляем код…" : "Запросить подтверждение" }}
         </button>
-        <p class="muted" style="font-size: 13px; margin: 10px 0 0;">
+        <p class="hint" style="margin-top: 10px;">
           Покупатель получит код в Telegram. Спишите баллы только после того, как он назовёт код.
         </p>
 
-        <div v-if="requestId" style="border-top: 1px solid var(--line); margin-top: 16px; padding-top: 16px;">
+        <div v-if="requestId" style="border-top: 1px solid var(--border); margin-top: 16px; padding-top: 16px;">
           <div class="field">
             <label for="code">Код от покупателя</label>
-            <input id="code" v-model="confirmCode" inputmode="numeric" placeholder="6 цифр" maxlength="8" style="font-size: 22px; letter-spacing: 0.2em; text-align: center;" />
+            <input
+              id="code"
+              v-model="confirmCode"
+              inputmode="numeric"
+              placeholder="6 цифр"
+              maxlength="8"
+              class="mono"
+              style="font-size: 24px; letter-spacing: 0.24em; text-align: center; height: 56px;"
+            />
           </div>
           <div class="row-actions">
             <button type="button" @click="confirmRedemption" :disabled="confirmBusy || confirmCode.length < 4">
@@ -334,7 +392,8 @@ async function resendCode(): Promise<void> {
             </button>
             <button type="button" class="ghost" @click="resendCode">Отправить код повторно</button>
           </div>
-          <p v-if="confirmedBalance !== null" class="muted" style="margin: 10px 0 0;">
+          <p v-if="confirmedBalance !== null" class="ok-note" style="margin: 12px 0 0;">
+            <AppIcon name="check" :size="15" />
             Списание проведено. Баланс покупателя: {{ confirmedBalance }} б.
           </p>
         </div>
@@ -342,7 +401,8 @@ async function resendCode(): Promise<void> {
     </div>
 
     <div v-else class="empty panel">
-      Найдите покупателя по телефону, чтобы начислить или списать баллы.
+      <span class="empty-icon"><AppIcon name="ops" :size="20" /></span>
+      Найдите покупателя по телефону, чтобы начислить или списать баллы
     </div>
   </AppLayout>
 </template>

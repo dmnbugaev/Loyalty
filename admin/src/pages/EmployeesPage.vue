@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import AppLayout from "../components/AppLayout.vue";
+import AppIcon from "../components/AppIcon.vue";
+import Drawer from "../components/ui/Drawer.vue";
 import { api } from "../api.js";
 import { auth } from "../auth.js";
 
@@ -15,6 +17,7 @@ interface Employee {
 const employees = ref<Employee[]>([]);
 const error = ref("");
 const actionError = ref("");
+const drawerOpen = ref(false);
 
 const login = ref("");
 const fullName = ref("");
@@ -51,6 +54,7 @@ async function createEmployee(): Promise<void> {
       password: password.value,
       role: auth.user?.role === "super_admin" ? role.value : role.value,
     });
+    drawerOpen.value = false;
     login.value = "";
     fullName.value = "";
     password.value = "";
@@ -78,59 +82,104 @@ async function toggle(employee: Employee): Promise<void> {
 <template>
   <AppLayout>
     <div class="page-head">
-      <h1>Сотрудники</h1>
-      <p>{{ employees.length }} учётных записей</p>
+      <div class="titles">
+        <h1>Сотрудники</h1>
+        <p>{{ employees.length }} учётных записей</p>
+      </div>
+      <div class="actions" v-if="canCreate()">
+        <button type="button" @click="drawerOpen = true">
+          <AppIcon name="plus" :size="16" />
+          Новый сотрудник
+        </button>
+      </div>
     </div>
-    <div v-if="error" class="error-note">{{ error }}</div>
-    <div v-if="actionError" class="error-note">{{ actionError }}</div>
 
-    <table class="list" v-if="employees.length" style="margin-bottom: 28px;">
-      <thead>
-        <tr><th>ФИО</th><th>Логин</th><th>Роль</th><th>Статус</th><th></th></tr>
-      </thead>
-      <tbody>
-        <tr v-for="employee in employees" :key="employee.id">
-          <td><b>{{ employee.fullName }}</b></td>
-          <td class="mono">{{ employee.login }}</td>
-          <td>{{ roleLabel[employee.role] ?? employee.role }}</td>
-          <td><span class="chip" :class="employee.status">{{ employee.status === "active" ? "работает" : "отключён" }}</span></td>
-          <td>
-            <button v-if="canCreate() && employee.id !== auth.user?.id" type="button" class="link" @click="toggle(employee)">
-              {{ employee.status === "active" ? "Отключить" : "Включить" }}
-            </button>
-          </td>
-        </tr>
-      </tbody>
-    </table>
-    <div v-else class="empty panel" style="margin-bottom: 28px;">Сотрудников нет.</div>
+    <div v-if="error" class="error-note" role="alert">
+      <AppIcon name="alert" :size="15" />
+      {{ error }}
+    </div>
+    <div v-if="actionError" class="error-note" role="alert">
+      <AppIcon name="alert" :size="15" />
+      {{ actionError }}
+    </div>
 
-    <form v-if="canCreate()" class="panel" style="max-width: 560px;" @submit.prevent="createEmployee">
-      <h2 style="margin-bottom: 12px;">Новый сотрудник</h2>
-      <div class="grid-2">
-        <div class="field">
-          <label for="e-name">ФИО</label>
-          <input id="e-name" v-model="fullName" required />
+    <div class="table-wrap" v-if="employees.length">
+      <table class="list">
+        <thead>
+          <tr>
+            <th>ФИО</th>
+            <th>Логин</th>
+            <th>Роль</th>
+            <th>Статус</th>
+            <th v-if="canCreate()"></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="employee in employees" :key="employee.id">
+            <td style="display: flex; align-items: center; gap: 10px;">
+              <span class="avatar" style="width: 28px; height: 28px; font-size: 11px;" aria-hidden="true">
+                {{ employee.fullName.split(/\s+/).slice(0, 2).map((p) => p[0]?.toUpperCase() ?? "").join("") || "?" }}
+              </span>
+              <b>{{ employee.fullName }}</b>
+            </td>
+            <td class="mono">{{ employee.login }}</td>
+            <td>{{ roleLabel[employee.role] ?? employee.role }}</td>
+            <td>
+              <span class="chip" :class="employee.status">
+                {{ employee.status === "active" ? "работает" : "отключён" }}
+              </span>
+            </td>
+            <td v-if="canCreate()" style="text-align: right;">
+              <button
+                v-if="employee.id !== auth.user?.id"
+                type="button"
+                class="link"
+                @click="toggle(employee)"
+              >
+                {{ employee.status === "active" ? "Отключить" : "Включить" }}
+              </button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div v-else class="empty panel">
+      <span class="empty-icon"><AppIcon name="briefcase" :size="20" /></span>
+      Сотрудников нет
+    </div>
+
+    <Drawer :open="drawerOpen" title="Новый сотрудник" subtitle="логин и пароль для входа в панель" @close="drawerOpen = false">
+      <form id="employee-form" @submit.prevent="createEmployee">
+        <div class="grid-2">
+          <div class="field">
+            <label for="e-name">ФИО</label>
+            <input id="e-name" v-model="fullName" required />
+          </div>
+          <div class="field">
+            <label for="e-login">Логин</label>
+            <input id="e-login" v-model="login" required class="mono" />
+          </div>
         </div>
-        <div class="field">
-          <label for="e-login">Логин</label>
-          <input id="e-login" v-model="login" required />
+        <div class="grid-2">
+          <div class="field">
+            <label for="e-password">Пароль (мин. 8 символов)</label>
+            <input id="e-password" v-model="password" type="password" minlength="8" required />
+          </div>
+          <div class="field">
+            <label for="e-role">Роль</label>
+            <select id="e-role" v-model="role">
+              <option value="cashier">Кассир</option>
+              <option value="manager">Менеджер</option>
+              <option v-if="auth.user?.role === 'super_admin'" value="tenant_admin">Администратор сети</option>
+            </select>
+          </div>
         </div>
-      </div>
-      <div class="grid-2">
-        <div class="field">
-          <label for="e-password">Пароль (мин. 8 символов)</label>
-          <input id="e-password" v-model="password" type="password" minlength="8" required />
-        </div>
-        <div class="field">
-          <label for="e-role">Роль</label>
-          <select id="e-role" v-model="role">
-            <option value="cashier">Кассир</option>
-            <option value="manager">Менеджер</option>
-            <option v-if="auth.user?.role === 'super_admin'" value="tenant_admin">Администратор сети</option>
-          </select>
-        </div>
-      </div>
-      <button type="submit" :disabled="busy">Создать</button>
-    </form>
+        <div v-if="actionError" class="error-note" role="alert">{{ actionError }}</div>
+      </form>
+      <template #foot>
+        <button type="button" class="ghost" @click="drawerOpen = false">Отмена</button>
+        <button type="submit" form="employee-form" :disabled="busy">{{ busy ? "Создаём…" : "Создать" }}</button>
+      </template>
+    </Drawer>
   </AppLayout>
 </template>

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import AppLayout from "../components/AppLayout.vue";
+import AppIcon from "../components/AppIcon.vue";
+import Drawer from "../components/ui/Drawer.vue";
 import { api } from "../api.js";
 
 interface Rule {
@@ -17,6 +19,7 @@ const rules = ref<Rule[]>([]);
 const error = ref("");
 const actionError = ref("");
 
+const drawerOpen = ref(false);
 const name = ref("");
 const ruleType = ref("accrual_percent");
 const percent = ref("5");
@@ -35,6 +38,12 @@ const typeLabel: Record<string, string> = {
   accrual_percent: "процент начисления",
   tiered_cashback: "личный кешбэк «Лоя»",
   redemption_cap: "лимит списания",
+};
+
+const typeIcon: Record<string, string> = {
+  accrual_percent: "trendingUp",
+  tiered_cashback: "sliders",
+  redemption_cap: "wallet",
 };
 
 async function load(): Promise<void> {
@@ -75,6 +84,7 @@ async function createRule(): Promise<void> {
       parameters,
     });
     await api.patch(`/v1/loyalty-rules/${created.id}/status`, { status: "active" });
+    drawerOpen.value = false;
     name.value = "";
     await load();
   } catch (e) {
@@ -125,101 +135,151 @@ function describe(rule: Rule): string {
 <template>
   <AppLayout>
     <div class="page-head">
-      <h1>Правила лояльности</h1>
-      <p>базовые правила сети: без активного правила начисления баллы не начисляются</p>
+      <div class="titles">
+        <h1>Правила лояльности</h1>
+        <p>без активного правила начисления баллы не начисляются</p>
+      </div>
+      <div class="actions">
+        <button type="button" @click="drawerOpen = true">
+          <AppIcon name="plus" :size="16" />
+          Новое правило
+        </button>
+      </div>
     </div>
-    <div v-if="error" class="error-note">{{ error }}</div>
-    <div v-if="actionError" class="error-note">{{ actionError }}</div>
 
-    <table class="list" v-if="rules.length" style="margin-bottom: 28px;">
-      <thead>
-        <tr><th>Название</th><th>Тип</th><th>Условия</th><th>Статус</th><th></th></tr>
-      </thead>
-      <tbody>
-        <tr v-for="rule in rules" :key="rule.id">
-          <td><b>{{ rule.name }}</b><div class="muted" style="font-size: 12px;">версия {{ rule.version }}</div></td>
-          <td>{{ typeLabel[rule.ruleType] ?? rule.ruleType }}</td>
-          <td class="muted">{{ describe(rule) }}</td>
-          <td><span class="chip" :class="rule.status">{{ rule.status === "active" ? "активно" : rule.status === "draft" ? "черновик" : "в архиве" }}</span></td>
-          <td>
-            <button type="button" class="link" @click="toggle(rule)">
-              {{ rule.status === "active" ? "В архив" : "Активировать" }}
-            </button>
-          </td>
-        </tr>
-      </tbody>
-    </table>
-    <div v-else class="empty panel" style="margin-bottom: 28px;">Правил пока нет.</div>
+    <div v-if="error" class="error-note" role="alert">
+      <AppIcon name="alert" :size="15" />
+      {{ error }}
+    </div>
+    <div v-if="actionError" class="error-note" role="alert">
+      <AppIcon name="alert" :size="15" />
+      {{ actionError }}
+    </div>
 
-    <form class="panel" style="max-width: 560px;" @submit.prevent="createRule">
-      <h2 style="margin-bottom: 12px;">Новое правило</h2>
-      <div class="field">
-        <label for="r-name">Название</label>
-        <input id="r-name" v-model="name" placeholder="Например: Базовые 5%" required />
-      </div>
-      <div class="field">
-        <label for="r-type">Тип</label>
-        <select id="r-type" v-model="ruleType">
-          <option value="accrual_percent">Процент начисления (плоский)</option>
-          <option value="tiered_cashback">Личный кешбэк «Лоя» (тиры + шаг)</option>
-          <option value="redemption_cap">Лимит списания (доля покупки)</option>
-        </select>
-      </div>
-      <div class="grid-2" v-if="ruleType === 'accrual_percent'">
+    <div class="table-wrap" v-if="rules.length">
+      <table class="list">
+        <thead>
+          <tr>
+            <th>Название</th>
+            <th>Тип</th>
+            <th>Условия</th>
+            <th>Статус</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="rule in rules" :key="rule.id">
+            <td>
+              <b>{{ rule.name }}</b>
+              <div class="faint" style="font-size: 11.5px;">версия {{ rule.version }}</div>
+            </td>
+            <td>
+              <span style="display: inline-flex; align-items: center; gap: 7px;">
+                <AppIcon :name="typeIcon[rule.ruleType] ?? 'sliders'" :size="15" />
+                {{ typeLabel[rule.ruleType] ?? rule.ruleType }}
+              </span>
+            </td>
+            <td class="muted">{{ describe(rule) }}</td>
+            <td>
+              <span class="chip" :class="rule.status">
+                {{ rule.status === "active" ? "активно" : rule.status === "draft" ? "черновик" : "в архиве" }}
+              </span>
+            </td>
+            <td style="text-align: right;">
+              <button type="button" class="link" @click="toggle(rule)">
+                {{ rule.status === "active" ? "В архив" : "Активировать" }}
+              </button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div v-else class="empty panel">
+      <span class="empty-icon"><AppIcon name="sliders" :size="20" /></span>
+      Правил пока нет. Создайте первое — без него баллы не начисляются
+    </div>
+
+    <Drawer
+      :open="drawerOpen"
+      title="Новое правило"
+      subtitle="создаётся и сразу активируется"
+      @close="drawerOpen = false"
+    >
+      <form id="rule-form" @submit.prevent="createRule">
         <div class="field">
-          <label for="r-percent">Процент</label>
-          <input id="r-percent" v-model="percent" inputmode="numeric" />
+          <label for="r-name">Название</label>
+          <input id="r-name" v-model="name" placeholder="Например: Базовые 5%" required />
         </div>
         <div class="field">
-          <label for="r-round">Округление</label>
-          <select id="r-round" v-model="rounding">
-            <option value="floor">вниз</option>
-            <option value="round">арифметическое</option>
-            <option value="ceil">вверх</option>
+          <label for="r-type">Тип</label>
+          <select id="r-type" v-model="ruleType">
+            <option value="accrual_percent">Процент начисления (плоский)</option>
+            <option value="tiered_cashback">Личный кешбэк «Лоя» (тиры + шаг)</option>
+            <option value="redemption_cap">Лимит списания (доля покупки)</option>
           </select>
         </div>
-      </div>
-      <template v-else-if="ruleType === 'tiered_cashback'">
-        <div class="grid-2">
+        <div class="grid-2" v-if="ruleType === 'accrual_percent'">
           <div class="field">
-            <label for="r-base">Базовый процент (при нуле трат)</label>
-            <input id="r-base" v-model="basePercent" inputmode="numeric" />
+            <label for="r-percent">Процент</label>
+            <input id="r-percent" v-model="percent" inputmode="numeric" class="num" />
           </div>
           <div class="field">
-            <label for="r-max">Потолок процента (необязательно)</label>
-            <input id="r-max" v-model="maxPercent" inputmode="numeric" placeholder="без потолка" />
-          </div>
-        </div>
-        <div class="grid-2">
-          <div class="field">
-            <label for="r-step">Шаг трат за месяц, ₽</label>
-            <input id="r-step" v-model="stepRub" inputmode="numeric" />
-          </div>
-          <div class="field">
-            <label for="r-stepp">+ процентов за каждый шаг</label>
-            <input id="r-stepp" v-model="stepPercent" inputmode="numeric" />
+            <label for="r-round">Округление</label>
+            <select id="r-round" v-model="rounding">
+              <option value="floor">вниз</option>
+              <option value="round">арифметическое</option>
+              <option value="ceil">вверх</option>
+            </select>
           </div>
         </div>
-        <div class="grid-2">
-          <div class="field">
-            <label for="r-insider">Статус «Свой» от трат, ₽/мес</label>
-            <input id="r-insider" v-model="insiderRub" inputmode="numeric" />
+        <template v-else-if="ruleType === 'tiered_cashback'">
+          <div class="grid-2">
+            <div class="field">
+              <label for="r-base">Базовый процент (при нуле трат)</label>
+              <input id="r-base" v-model="basePercent" inputmode="numeric" class="num" />
+            </div>
+            <div class="field">
+              <label for="r-max">Потолок процента</label>
+              <input id="r-max" v-model="maxPercent" inputmode="numeric" placeholder="без потолка" class="num" />
+            </div>
           </div>
-          <div class="field">
-            <label for="r-boss">Статус «Босс» от трат, ₽/мес</label>
-            <input id="r-boss" v-model="bossRub" inputmode="numeric" />
+          <div class="grid-2">
+            <div class="field">
+              <label for="r-step">Шаг трат за месяц, ₽</label>
+              <input id="r-step" v-model="stepRub" inputmode="numeric" class="num" />
+            </div>
+            <div class="field">
+              <label for="r-stepp">+ процентов за каждый шаг</label>
+              <input id="r-stepp" v-model="stepPercent" inputmode="numeric" class="num" />
+            </div>
           </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="r-insider">Статус «Свой» от трат, ₽/мес</label>
+              <input id="r-insider" v-model="insiderRub" inputmode="numeric" class="num" />
+            </div>
+            <div class="field">
+              <label for="r-boss">Статус «Босс» от трат, ₽/мес</label>
+              <input id="r-boss" v-model="bossRub" inputmode="numeric" class="num" />
+            </div>
+          </div>
+          <p class="hint" style="margin: -4px 0 14px;">
+            Статус показывается по тратам прошлого месяца и продлевается, пока траты его поддерживают.
+            Процент растёт в течение месяца от каждого полного тысячи шага.
+          </p>
+        </template>
+        <div class="field" v-else>
+          <label for="r-cap">Максимум от суммы покупки, %</label>
+          <input id="r-cap" v-model="capPercent" inputmode="numeric" class="num" />
         </div>
-        <p class="muted" style="font-size: 13px; margin-top: -4px;">
-          Статус показывается по тратам прошлого месяца и продлевается, пока траты его поддерживают.
-          Процент растёт в течение месяца от каждой полной тысячи шага.
-        </p>
+        <div v-if="actionError" class="error-note" role="alert">{{ actionError }}</div>
+      </form>
+      <template #foot>
+        <button type="button" class="ghost" @click="drawerOpen = false">Отмена</button>
+        <button type="submit" form="rule-form" :disabled="busy || !name">
+          {{ busy ? "Создаём…" : "Создать и активировать" }}
+        </button>
       </template>
-      <div class="field" v-else>
-        <label for="r-cap">Максимум от суммы покупки, %</label>
-        <input id="r-cap" v-model="capPercent" inputmode="numeric" />
-      </div>
-      <button type="submit" :disabled="busy || !name">Создать и активировать</button>
-    </form>
+    </Drawer>
   </AppLayout>
 </template>

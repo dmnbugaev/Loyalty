@@ -74,6 +74,7 @@ export class AnalyticsService {
       ]);
 
     const recentEntries = await this.recentEntries(tenantId);
+    const dailySeries = await this.dailySeries(tenantId, range);
 
     const byType = new Map(entryRows.map((r) => [r.entryType, r]));
     return {
@@ -86,9 +87,54 @@ export class AnalyticsService {
       redemptionPoints: Math.abs(byType.get("redemption")?.points ?? 0),
       outstandingBalance: outstanding[0]?.sum ?? 0,
       activePromotions: activePromotions[0]?.count ?? 0,
-      slots: { max: slots.max, used: slots.used },
+      slots,
+      dailySeries,
       recentEntries,
     };
+  }
+
+  /** Per-day accrual/redemption points and new members over the range — powers admin sparklines. */
+  private async dailySeries(tenantId: string | null, range: AnalyticsRange) {
+    const entryTenant = tenantId ? sql`and le.tenant_id = ${tenantId}` : sql``;
+    const memberTenant = tenantId ? sql`and m.tenant_id = ${tenantId}` : sql``;
+    const rows = await this.db.execute(sql`
+      with days as (
+        select generate_series(${range.from.toISOString()}::date, ${range.to.toISOString()}::date, '1 day')::date as day
+      ),
+      entries as (
+        select le.created_at::date as day,
+               coalesce(sum(case when le.entry_type = 'accrual' then le.points end), 0)::int as accrual_points,
+               coalesce(sum(case when le.entry_type = 'redemption' then -le.points end), 0)::int as redemption_points
+        from ledger_entries le
+        where le.created_at >= ${range.from.toISOString()} and le.created_at <= ${range.to.toISOString()}
+        ${entryTenant}
+        group by 1
+      ),
+      new_members as (
+        select m.created_at::date as day, count(*)::int as members
+        from members m
+        where m.created_at >= ${range.from.toISOString()} and m.created_at <= ${range.to.toISOString()}
+        ${memberTenant}
+        group by 1
+      )
+      select d.day::text as day,
+             coalesce(e.accrual_points, 0)::int as accrual_points,
+             coalesce(e.redemption_points, 0)::int as redemption_points,
+             coalesce(n.members, 0)::int as new_members
+      from days d
+      left join entries e on e.day = d.day
+      left join new_members n on n.day = d.day
+      order by d.day
+    `);
+    const list = (rows as unknown as { rows?: unknown[] }).rows ?? (rows as unknown as unknown[]);
+    return (list as { day: string; accrual_points: number; redemption_points: number; new_members: number }[]).map(
+      (r) => ({
+        day: r.day,
+        accrualPoints: r.accrual_points,
+        redemptionPoints: r.redemption_points,
+        newMembers: r.new_members,
+      }),
+    );
   }
 
   private async recentEntries(tenantId: string | null) {

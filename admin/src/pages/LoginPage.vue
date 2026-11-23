@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import AppIcon from "../components/AppIcon.vue";
 import { login } from "../auth.js";
 
 const router = useRouter();
@@ -25,22 +26,54 @@ async function submit(): Promise<void> {
 </script>
 
 <template>
-  <div style="min-height: 100vh; display: grid; place-items: center; padding: 20px;">
-    <form class="panel" style="width: 380px;" @submit.prevent="submit">
-      <h1 style="margin-bottom: 4px;">Панель бонусной программы</h1>
-      <p class="muted" style="margin: 0 0 18px;">ProHook &amp; Бункер</p>
-      <div class="field">
-        <label for="login">Логин</label>
-        <input id="login" v-model="loginName" autocomplete="username" required />
+  <div class="login-wrap">
+    <div class="login-side">
+      <div class="login-brand">
+        <span class="brand-mark" aria-hidden="true">Л</span>
+        <span>
+          <b>Ло́я</b>
+          <span>ProHook · Бункер</span>
+        </span>
       </div>
-      <div class="field">
-        <label for="password">Пароль</label>
-        <input id="password" v-model="password" type="password" autocomplete="current-password" required />
+
+      <div class="login-hero">
+        <h2>Бонусная программа двух сетей — в одной панели</h2>
+        <p>
+          Начисляйте и списывайте баллы, следите за балансами и статусами «Лоя»,
+          управляйте акциями и правилами кешбэка. Подтверждения списаний
+          покупатели получают кодом в Telegram.
+        </p>
+        <div class="hero-stats">
+          <div class="hs"><b>2</b><span>сети в одной программе</span></div>
+          <div class="hs"><b>1</b><span>телефон — участник обеих</span></div>
+          <div class="hs"><b>100%</b><span>проводок — с балансом</span></div>
+        </div>
       </div>
-      <div v-if="error" class="error-note" role="alert">{{ error }}</div>
-      <button type="submit" style="width: 100%" :disabled="busy">
-        {{ busy ? "Входим…" : "Войти" }}
-      </button>
-    </form>
+
+      <div class="login-foot">Панель сотрудников · Замена «Тейки» · 2026</div>
+    </div>
+
+    <div class="login-form-side">
+      <form class="login-card" @submit.prevent="submit">
+        <h1>Вход в панель</h1>
+        <p>Учётная запись сотрудника сети</p>
+        <div class="field">
+          <label for="login">Логин</label>
+          <input id="login" v-model="loginName" autocomplete="username" required />
+        </div>
+        <div class="field">
+          <label for="password">Пароль</label>
+          <input id="password" v-model="password" type="password" autocomplete="current-password" required />
+        </div>
+        <div v-if="error" class="error-note" role="alert">
+          <AppIcon name="alert" :size="15" />
+          {{ error }}
+        </div>
+        <button type="submit" :disabled="busy">
+          {{ busy ? "Входим…" : "Войти" }}
+          <AppIcon v-if="!busy" name="chevronRight" :size="16" />
+        </button>
+      </form>
+    </div>
   </div>
 </template>

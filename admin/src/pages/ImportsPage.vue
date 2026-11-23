@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import AppLayout from "../components/AppLayout.vue";
+import AppIcon from "../components/AppIcon.vue";
 import { api } from "../api.js";
-import { auth } from "../auth.js";
 
 interface BatchStats {
   total: number;
@@ -89,79 +89,108 @@ function fmtDate(value: string): string {
 <template>
   <AppLayout>
     <div class="page-head">
-      <h1>Импорт данных</h1>
-      <p>перенос покупателей и балансов из Тейки и МойСклад</p>
+      <div class="titles">
+        <h1>Импорт данных</h1>
+        <p>перенос покупателей и балансов из Тейки и МойСклад</p>
+      </div>
+      <div class="actions">
+        <label class="check" style="border: 1px solid var(--border); border-radius: 999px; padding: 7px 14px; background: var(--surface);">
+          <input type="checkbox" v-model="dryRun" />
+          Сначала проверить (dry-run)
+        </label>
+      </div>
     </div>
-    <div v-if="error" class="error-note">{{ error }}</div>
 
-    <div class="two-col">
+    <div v-if="error" class="error-note" role="alert">
+      <AppIcon name="alert" :size="15" />
+      {{ error }}
+    </div>
+
+    <div class="split-2" style="margin-bottom: 16px;">
       <form class="panel" @submit.prevent="uploadTeyca">
-        <h2 style="margin-bottom: 8px;">Выгрузка Тейки (Excel)</h2>
-        <p class="muted" style="font-size: 13px; margin: 0 0 14px;">
-          Файл «Экспорт данных» из личного кабинета Тейки. Колонки распознаются автоматически;
-          нужен столбец с телефоном.
-        </p>
+        <div class="panel-head">
+          <span class="kpi-icon"><AppIcon name="file" :size="16" /></span>
+          <div>
+            <h2 style="margin: 0;">Выгрузка Тейки (Excel)</h2>
+            <p style="margin: 2px 0 0;">колонки распознаются автоматически, нужен телефон</p>
+          </div>
+        </div>
         <div class="field">
-          <label for="imp-file">XLSX-файл</label>
+          <label for="imp-file">XLSX-файл «Экспорт данных» из кабинета Тейки</label>
           <input id="imp-file" ref="fileInput" type="file" accept=".xlsx" style="padding: 8px;" />
         </div>
-        <label class="row-actions" style="font-weight: 400; margin-bottom: 14px; gap: 8px;">
-          <input type="checkbox" v-model="dryRun" style="min-height: 0;" />
-          Сначала проверить без изменений (dry-run)
-        </label>
         <button type="submit" :disabled="busy || !fileInput?.files?.length">
-          {{ dryRun ? "Проверить файл" : "Импортировать" }}
+          {{ busy ? "Работаем…" : dryRun ? "Проверить файл" : "Импортировать" }}
         </button>
       </form>
 
       <form class="panel" @submit.prevent="pullMoysklad">
-        <h2 style="margin-bottom: 8px;">МойСклад (Бункер)</h2>
-        <p class="muted" style="font-size: 13px; margin: 0 0 14px;">
-          Балансы берутся из поля «бонусные баллы» контрагентов МойСклад этой сети.
-        </p>
-        <label class="row-actions" style="font-weight: 400; margin-bottom: 14px; gap: 8px;">
-          <input type="checkbox" v-model="dryRun" style="min-height: 0;" />
-          Сначала проверить без изменений (dry-run)
-        </label>
+        <div class="panel-head">
+          <span class="kpi-icon"><AppIcon name="plug" :size="16" /></span>
+          <div>
+            <h2 style="margin: 0;">МойСклад (Бункер)</h2>
+            <p style="margin: 2px 0 0;">балансы из поля «бонусные баллы» контрагентов</p>
+          </div>
+        </div>
         <button type="submit" :disabled="busy">
-          {{ dryRun ? "Проверить данные" : "Импортировать" }}
+          {{ busy ? "Работаем…" : dryRun ? "Проверить данные" : "Импортировать" }}
         </button>
       </form>
     </div>
 
     <div v-if="lastReport" class="ok-note">
-      Проверка: строк {{ lastReport.total }}, будет импортировано {{ lastReport.imported }},
-      пропущено {{ lastReport.skipped }}, ошибок {{ lastReport.errors }}.
-      Балансы к переносу: {{ lastReport.openingPoints }} б. (в источнике: {{ lastReport.sourceBalanceSum }} б.)
-      <template v-if="lastReport.errorSamples.length">
-        <br />Примеры ошибок: {{ lastReport.errorSamples.slice(0, 3).join("; ") }}
-      </template>
+      <AppIcon name="check" :size="15" />
+      <span>
+        Проверка: строк {{ lastReport.total }}, будет импортировано {{ lastReport.imported }},
+        пропущено {{ lastReport.skipped }}, ошибок {{ lastReport.errors }}.
+        Балансы к переносу: {{ lastReport.openingPoints }} б. (в источнике: {{ lastReport.sourceBalanceSum }} б.)
+        <template v-if="lastReport.errorSamples.length">
+          <br />Примеры ошибок: {{ lastReport.errorSamples.slice(0, 3).join("; ") }}
+        </template>
+      </span>
     </div>
 
-    <h2 style="margin: 26px 0 10px;">Журнал импортов</h2>
-    <table class="list" v-if="batches.length">
-      <thead>
-        <tr><th>Когда</th><th>Источник</th><th>Файл</th><th>Режим</th><th>Итог</th><th>Баллы</th></tr>
-      </thead>
-      <tbody>
-        <tr v-for="batch in batches" :key="batch.id">
-          <td class="muted">{{ fmtDate(batch.createdAt) }}</td>
-          <td>{{ batch.source === "teyca" ? "Тейка" : "МойСклад" }}</td>
-          <td class="muted">{{ batch.fileName ?? "—" }}</td>
-          <td>
-            <span class="chip" :class="batch.dryRun ? 'draft' : 'confirmed'">
-              {{ batch.dryRun ? "проверка" : "импорт" }}
-            </span>
-          </td>
-          <td v-if="batch.stats" class="muted" style="font-size: 13px;">
-            импортировано {{ batch.stats.imported }}, пропущено {{ batch.stats.skipped }}, ошибок {{ batch.stats.errors }}
-          </td>
-          <td v-else class="muted">{{ batch.status }}</td>
-          <td v-if="batch.stats" class="mono">{{ batch.stats.openingPoints }}</td>
-          <td v-else></td>
-        </tr>
-      </tbody>
-    </table>
-    <div v-else class="empty panel">Импортов пока не было.</div>
+    <div class="panel-head" style="padding: 0 4px;">
+      <div>
+        <h2>Журнал импортов</h2>
+        <p>история загрузок с итогами</p>
+      </div>
+    </div>
+    <div class="table-wrap" v-if="batches.length">
+      <table class="list">
+        <thead>
+          <tr>
+            <th>Когда</th>
+            <th>Источник</th>
+            <th>Файл</th>
+            <th>Режим</th>
+            <th>Итог</th>
+            <th style="text-align: right;">Баллы</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="batch in batches" :key="batch.id">
+            <td class="muted" style="white-space: nowrap;">{{ fmtDate(batch.createdAt) }}</td>
+            <td>{{ batch.source === "teyca" ? "Тейка" : "МойСклад" }}</td>
+            <td class="muted">{{ batch.fileName ?? "—" }}</td>
+            <td>
+              <span class="chip" :class="batch.dryRun ? 'draft' : 'confirmed'">
+                {{ batch.dryRun ? "проверка" : "импорт" }}
+              </span>
+            </td>
+            <td v-if="batch.stats" class="muted" style="font-size: 13px;">
+              импортировано {{ batch.stats.imported }}, пропущено {{ batch.stats.skipped }}, ошибок {{ batch.stats.errors }}
+            </td>
+            <td v-else class="muted">{{ batch.status }}</td>
+            <td v-if="batch.stats" class="num" style="text-align: right;">{{ batch.stats.openingPoints }}</td>
+            <td v-else></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div v-else class="empty panel">
+      <span class="empty-icon"><AppIcon name="inbox" :size="20" /></span>
+      Импортов пока не было
+    </div>
   </AppLayout>
 </template>

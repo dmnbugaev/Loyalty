@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import AppLayout from "../components/AppLayout.vue";
+import AppIcon from "../components/AppIcon.vue";
 import { api } from "../api.js";
 
 interface AuditRow {
@@ -48,37 +49,69 @@ function totalPages(): number {
 <template>
   <AppLayout>
     <div class="page-head">
-      <h1>Журнал действий</h1>
-      <p>{{ total }} записей — кто и что менял в системе</p>
-    </div>
-    <div v-if="error" class="error-note">{{ error }}</div>
-
-    <div class="filters">
-      <input v-model="actionFilter" placeholder="Действие, например member.created" @keydown.enter="page = 1; load()" />
-      <button type="button" class="ghost" @click="page = 1; load()">Искать</button>
+      <div class="titles">
+        <h1>Журнал действий</h1>
+        <p>{{ total.toLocaleString("ru-RU") }} записей — кто и что менял в системе</p>
+      </div>
     </div>
 
-    <table class="list" v-if="items.length">
-      <thead>
-        <tr><th>Когда</th><th>Действие</th><th>Объект</th><th>Подробности</th></tr>
-      </thead>
-      <tbody>
-        <tr v-for="row in items" :key="row.id">
-          <td class="muted" style="white-space: nowrap;">{{ fmtDate(row.createdAt) }}</td>
-          <td><b class="mono" style="font-size: 13px;">{{ row.action }}</b></td>
-          <td class="muted mono" style="font-size: 12px;">{{ row.entityType ?? "—" }}</td>
-          <td class="muted mono" style="font-size: 12px; max-width: 380px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-            {{ row.details ? JSON.stringify(row.details) : "—" }}
-          </td>
-        </tr>
-      </tbody>
-    </table>
-    <div v-else class="empty panel">Записей нет.</div>
+    <div v-if="error" class="error-note" role="alert">
+      <AppIcon name="alert" :size="15" />
+      {{ error }}
+    </div>
 
-    <div class="row-actions" style="margin-top: 14px;" v-if="total > 50">
-      <button type="button" class="ghost" :disabled="page <= 1" @click="page -= 1; load()">Назад</button>
-      <span class="muted">страница {{ page }} из {{ totalPages() }}</span>
-      <button type="button" class="ghost" :disabled="page >= totalPages()" @click="page += 1; load()">Вперёд</button>
+    <div class="toolbar">
+      <input
+        v-model="actionFilter"
+        placeholder="Действие, например member.created"
+        class="mono"
+        style="width: 320px; max-width: 100%;"
+        @keydown.enter="page = 1; load()"
+      />
+      <button type="button" class="ghost" @click="page = 1; load()">
+        <AppIcon name="search" :size="15" />
+        Искать
+      </button>
+    </div>
+
+    <div class="table-wrap" v-if="items.length">
+      <table class="list">
+        <thead>
+          <tr>
+            <th>Когда</th>
+            <th>Действие</th>
+            <th>Объект</th>
+            <th>Подробности</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="row in items" :key="row.id">
+            <td class="muted" style="white-space: nowrap;">{{ fmtDate(row.createdAt) }}</td>
+            <td><b class="mono" style="font-size: 12.5px;">{{ row.action }}</b></td>
+            <td class="muted mono" style="font-size: 11.5px;">{{ row.entityType ?? "—" }}</td>
+            <td
+              class="muted mono"
+              style="font-size: 11.5px; max-width: 380px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+            >
+              {{ row.details ? JSON.stringify(row.details) : "—" }}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div v-else class="empty panel">
+      <span class="empty-icon"><AppIcon name="audit" :size="20" /></span>
+      Записей нет
+    </div>
+
+    <div class="pager" v-if="total > 50">
+      <button type="button" class="ghost sm" :disabled="page <= 1" @click="page -= 1; load()">
+        <AppIcon name="chevronLeft" :size="15" />
+      </button>
+      <span>страница <b class="num">{{ page }}</b> из <b class="num">{{ totalPages() }}</b></span>
+      <button type="button" class="ghost sm" :disabled="page >= totalPages()" @click="page += 1; load()">
+        <AppIcon name="chevronRight" :size="15" />
+      </button>
     </div>
   </AppLayout>
 </template>

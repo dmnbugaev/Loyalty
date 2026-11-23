@@ -1,23 +1,28 @@
 <script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
+import AppIcon from "./AppIcon.vue";
+import { api } from "../api.js";
 import { auth, logout } from "../auth.js";
 
 const router = useRouter();
 
 const links = [
-  { to: "/", label: "Обзор" },
-  { to: "/ops", label: "Операции" },
-  { to: "/members", label: "Покупатели" },
-  { to: "/identity-requests", label: "Привязки Telegram" },
-  { to: "/imports", label: "Импорт данных" },
-  { to: "/integrations", label: "Интеграции" },
-  { to: "/promotions", label: "Акции" },
-  { to: "/rules", label: "Правила" },
-  { to: "/stores", label: "Магазины" },
-  { to: "/employees", label: "Сотрудники" },
-  { to: "/analytics", label: "Аналитика" },
-  { to: "/audit", label: "Журнал действий" },
+  { to: "/", label: "Обзор", icon: "dashboard", group: "Операции" },
+  { to: "/ops", label: "Касса", icon: "ops", group: "Операции" },
+  { to: "/members", label: "Покупатели", icon: "users", group: "Клиенты" },
+  { to: "/identity-requests", label: "Привязки Telegram", icon: "send", group: "Клиенты" },
+  { to: "/promotions", label: "Акции", icon: "tag", group: "Программа" },
+  { to: "/rules", label: "Правила", icon: "sliders", group: "Программа" },
+  { to: "/imports", label: "Импорт данных", icon: "upload", group: "Данные" },
+  { to: "/integrations", label: "Интеграции", icon: "plug", group: "Данные" },
+  { to: "/stores", label: "Магазины", icon: "pin", group: "Сеть" },
+  { to: "/employees", label: "Сотрудники", icon: "briefcase", group: "Сеть" },
+  { to: "/analytics", label: "Аналитика", icon: "chart", group: "Отчёты" },
+  { to: "/audit", label: "Журнал действий", icon: "audit", group: "Отчёты" },
 ];
+
+const groups = ["Операции", "Клиенты", "Программа", "Данные", "Сеть", "Отчёты"];
 
 const roleLabel: Record<string, string> = {
   super_admin: "Суперадминистратор",
@@ -26,6 +31,126 @@ const roleLabel: Record<string, string> = {
   cashier: "Кассир",
 };
 
+/* --- sidebar state --- */
+
+const COLLAPSE_KEY = "loyalty_sidebar_collapsed";
+const collapsed = ref(localStorage.getItem(COLLAPSE_KEY) === "1");
+const mobileOpen = ref(false);
+
+function toggleCollapse(): void {
+  collapsed.value = !collapsed.value;
+  localStorage.setItem(COLLAPSE_KEY, collapsed.value ? "1" : "0");
+}
+
+/* --- global member search --- */
+
+interface MemberHit {
+  id: string;
+  phone: string;
+  lastName: string | null;
+  firstName: string | null;
+}
+
+const searchQuery = ref("");
+const searchResults = ref<MemberHit[]>([]);
+const searchActive = ref(false);
+let searchTimer: ReturnType<typeof setTimeout> | undefined;
+
+function runSearch(): void {
+  const query = searchQuery.value.trim();
+  if (query.length < 2) {
+    searchResults.value = [];
+    return;
+  }
+  const params = new URLSearchParams();
+  if (/^[\d+()\-\s]+$/.test(query)) params.set("phone", query);
+  else params.set("name", query);
+  void api
+    .get<{ items: MemberHit[] }>(`/v1/members/search?${params.toString()}`)
+    .then((result) => {
+      searchResults.value = result.items.slice(0, 7);
+      searchActive.value = true;
+    })
+    .catch(() => {
+      searchResults.value = [];
+    });
+}
+
+function onSearchInput(): void {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(runSearch, 250);
+}
+
+function openMember(hit: MemberHit): void {
+  searchActive.value = false;
+  searchQuery.value = "";
+  searchResults.value = [];
+  void router.push(`/members/${hit.id}`);
+}
+
+function memberName(hit: MemberHit): string {
+  return [hit.lastName, hit.firstName].filter(Boolean).join(" ") || "Без имени";
+}
+
+/* --- notifications: pending Telegram pairing requests --- */
+
+const pendingCount = ref(0);
+
+onMounted(() => {
+  void api
+    .get<unknown[]>("/v1/identity-requests?status=pending")
+    .then((items) => {
+      pendingCount.value = items.length;
+    })
+    .catch(() => {
+      pendingCount.value = 0;
+    });
+});
+
+/* --- popovers --- */
+
+const notifOpen = ref(false);
+const userOpen = ref(false);
+
+function closePopovers(): void {
+  notifOpen.value = false;
+  userOpen.value = false;
+  searchActive.value = false;
+}
+
+function onDocClick(event: MouseEvent): void {
+  const target = event.target as HTMLElement;
+  if (!target.closest(".topbar-right")) {
+    notifOpen.value = false;
+    userOpen.value = false;
+  }
+  if (!target.closest(".searchbox")) searchActive.value = false;
+}
+
+function onDocKey(event: KeyboardEvent): void {
+  if (event.key === "Escape") closePopovers();
+}
+
+onMounted(() => document.addEventListener("click", onDocClick));
+onMounted(() => document.addEventListener("keydown", onDocKey));
+onBeforeUnmount(() => {
+  document.removeEventListener("click", onDocClick);
+  document.removeEventListener("keydown", onDocKey);
+  clearTimeout(searchTimer);
+});
+
+const initials = computed(() => {
+  const name = auth.user?.fullName ?? "";
+  return (
+    name
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((part) => part[0]?.toUpperCase() ?? "")
+      .join("") || "?"
+  );
+});
+
 function exit(): void {
   logout();
   void router.push("/login");
@@ -33,24 +158,132 @@ function exit(): void {
 </script>
 
 <template>
-  <div class="shell">
-    <aside class="side">
-      <div class="brand">Ло́я<span>·</span>ProHook &amp; Бункер</div>
-      <nav>
-        <router-link v-for="link in links" :key="link.to" :to="link.to">
-          {{ link.label }}
-        </router-link>
+  <div class="shell" :class="{ collapsed }">
+    <aside class="side" :class="{ open: mobileOpen }">
+      <div class="side-brand">
+        <span class="brand-mark" aria-hidden="true">Л</span>
+        <span class="brand-text">
+          <b>Ло́я</b>
+          <span>ProHook · Бункер</span>
+        </span>
+      </div>
+
+      <nav class="side-nav" aria-label="Разделы">
+        <div v-for="group in groups" :key="group" class="nav-group">
+          <div class="nav-caption">{{ group }}</div>
+          <router-link
+            v-for="link in links.filter((l) => l.group === group)"
+            :key="link.to"
+            :to="link.to"
+            class="nav-link"
+            :title="link.label"
+            @click="mobileOpen = false"
+          >
+            <AppIcon :name="link.icon" :size="18" />
+            <span class="nav-label">{{ link.label }}</span>
+          </router-link>
+        </div>
       </nav>
-      <div class="who" v-if="auth.user">
-        <b>{{ auth.user.fullName }}</b>
-        {{ roleLabel[auth.user.role] ?? auth.user.role }}
-        <p style="margin: 8px 0 0">
-          <button class="link" type="button" @click="exit">Выйти</button>
-        </p>
+
+      <div class="side-foot">
+        <button type="button" class="side-toggle" @click="toggleCollapse">
+          <AppIcon name="panelLeft" :size="17" />
+          <span>Свернуть меню</span>
+        </button>
       </div>
     </aside>
-    <main class="main">
-      <slot />
-    </main>
+
+    <div v-if="mobileOpen" class="side-backdrop" @click="mobileOpen = false" />
+
+    <div class="main">
+      <header class="topbar">
+        <button type="button" class="burger" aria-label="Открыть меню" @click="mobileOpen = true">
+          <AppIcon name="menu" :size="19" />
+        </button>
+
+        <div class="searchbox">
+          <AppIcon name="search" :size="16" />
+          <input
+            v-model="searchQuery"
+            type="text"
+            placeholder="Поиск покупателя: телефон или имя…"
+            aria-label="Поиск покупателя"
+            @input="onSearchInput"
+            @focus="searchResults.length && (searchActive = true)"
+            @keydown.enter="searchResults[0] && openMember(searchResults[0])"
+            @keydown.esc="searchActive = false"
+          />
+          <div v-if="searchActive && searchQuery.trim().length >= 2" class="search-pop">
+            <button
+              v-for="hit in searchResults"
+              :key="hit.id"
+              type="button"
+              class="pop-item"
+              @click="openMember(hit)"
+            >
+              <AppIcon name="user" :size="16" />
+              <span class="who">
+                {{ memberName(hit) }}
+                <small class="mono">{{ hit.phone }}</small>
+              </span>
+              <AppIcon name="chevronRight" :size="14" />
+            </button>
+            <div v-if="!searchResults.length" class="pop-empty">Ничего не найдено</div>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <span class="net-pill"><i aria-hidden="true" />ProHook &amp; Бункер</span>
+
+          <div class="topbar-right" style="position: relative; gap: 8px;">
+            <button
+              type="button"
+              class="icon-btn"
+              :aria-label="`Уведомления${pendingCount ? `, ${pendingCount} заявок` : ''}`"
+              @click="notifOpen = !notifOpen; userOpen = false"
+            >
+              <AppIcon name="bell" :size="18" />
+              <span v-if="pendingCount" class="badge">{{ pendingCount > 99 ? "99+" : pendingCount }}</span>
+            </button>
+            <div v-if="notifOpen" class="notif-pop">
+              <header>Уведомления</header>
+              <router-link v-if="pendingCount" class="notif-item" to="/identity-requests" @click="notifOpen = false">
+                <i aria-hidden="true" />
+                <span>
+                  <b>{{ pendingCount }}</b> {{ pendingCount === 1 ? "заявка" : pendingCount < 5 ? "заявки" : "заявок" }}
+                  на привязку Telegram {{ pendingCount === 1 ? "ждёт" : "ждут" }} решения
+                </span>
+              </router-link>
+              <div v-else class="notif-empty">Новых заявок нет — всё обработано</div>
+            </div>
+
+            <div v-if="auth.user" style="position: relative;">
+              <button type="button" class="user-chip" @click="userOpen = !userOpen; notifOpen = false">
+                <span class="avatar" aria-hidden="true">{{ initials }}</span>
+                <span class="who">
+                  <b>{{ auth.user.fullName }}</b>
+                  <small>{{ roleLabel[auth.user.role] ?? auth.user.role }}</small>
+                </span>
+                <AppIcon name="chevronDown" :size="14" />
+              </button>
+              <div v-if="userOpen" class="user-pop">
+                <div class="pop-head">
+                  <b>{{ auth.user.fullName }}</b>
+                  <small>{{ roleLabel[auth.user.role] ?? auth.user.role }}</small>
+                </div>
+                <button type="button" class="pop-link danger" @click="exit">
+                  <AppIcon name="logout" :size="16" />
+                  Выйти
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main class="content">
+        <slot />
+      </main>
+    </div>
   </div>
 </template>

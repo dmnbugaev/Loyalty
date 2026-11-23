@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import AppLayout from "../components/AppLayout.vue";
+import AppIcon from "../components/AppIcon.vue";
 import { api } from "../api.js";
 import { auth } from "../auth.js";
 
@@ -66,11 +67,36 @@ const canReview = () => auth.user?.role === "super_admin" || auth.user?.role ===
 <template>
   <AppLayout>
     <div class="page-head">
-      <h1>Привязки Telegram</h1>
-      <p>заявки покупателей на подтверждение списаний кодом</p>
+      <div class="titles">
+        <h1>Привязки Telegram</h1>
+        <p>заявки покупателей на подтверждение списаний кодом</p>
+      </div>
+      <div class="actions">
+        <div class="tabs" style="margin-bottom: 0; border-bottom: 0;">
+          <button type="button" class="tab" :class="{ on: filter === 'pending' }" @click="filter = 'pending'; load()">
+            Ожидают
+          </button>
+          <button type="button" class="tab" :class="{ on: filter === 'approved' }" @click="filter = 'approved'; load()">
+            Одобренные
+          </button>
+          <button type="button" class="tab" :class="{ on: filter === 'rejected' }" @click="filter = 'rejected'; load()">
+            Отклонённые
+          </button>
+          <button type="button" class="tab" :class="{ on: filter === '' }" @click="filter = ''; load()">
+            Все
+          </button>
+        </div>
+      </div>
     </div>
-    <div v-if="error" class="error-note">{{ error }}</div>
-    <div v-if="actionError" class="error-note">{{ actionError }}</div>
+
+    <div v-if="error" class="error-note" role="alert">
+      <AppIcon name="alert" :size="15" />
+      {{ error }}
+    </div>
+    <div v-if="actionError" class="error-note" role="alert">
+      <AppIcon name="alert" :size="15" />
+      {{ actionError }}
+    </div>
 
     <p class="muted" style="max-width: 720px;">
       Покупатель просит привязать свой Telegram в мини-приложении и называет вам код подтверждения.
@@ -78,37 +104,47 @@ const canReview = () => auth.user?.role === "super_admin" || auth.user?.role ===
       на него будут приходить коды списания баллов.
     </p>
 
-    <div class="filters">
-      <select v-model="filter" @change="load">
-        <option value="pending">Ожидают решения</option>
-        <option value="approved">Одобренные</option>
-        <option value="rejected">Отклонённые</option>
-        <option value="">Все</option>
-      </select>
+    <div class="table-wrap" v-if="requests.length">
+      <table class="list">
+        <thead>
+          <tr>
+            <th>Когда</th>
+            <th>Телефон</th>
+            <th>Telegram</th>
+            <th>Код</th>
+            <th>Статус</th>
+            <th v-if="canReview()" style="text-align: right;"></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="request in requests" :key="request.id">
+            <td class="muted" style="white-space: nowrap;">{{ fmtDate(request.createdAt) }}</td>
+            <td class="mono">{{ request.phone }}</td>
+            <td>
+              {{ request.providerUsername ? `@${request.providerUsername}` : `ID ${request.providerUserId}` }}
+            </td>
+            <td><span class="code-big" style="font-size: 14px; padding: 2px 8px;">{{ request.pairingCode }}</span></td>
+            <td>
+              <span class="chip" :class="request.status">
+                {{ request.status === "pending" ? "ожидает" : request.status === "approved" ? "привязан" : "отклонена" }}
+              </span>
+            </td>
+            <td v-if="canReview()" style="text-align: right;">
+              <div class="row-actions" style="flex-wrap: nowrap; justify-content: flex-end;" v-if="request.status === 'pending'">
+                <button type="button" class="sm" @click="approve(request)">
+                  <AppIcon name="check" :size="14" />
+                  Привязать
+                </button>
+                <button type="button" class="ghost sm" @click="reject(request)">Отклонить</button>
+              </div>
+            </td>
+          </tr>
+        </tbody>
+      </table>
     </div>
-
-    <table class="list" v-if="requests.length">
-      <thead>
-        <tr><th>Когда</th><th>Телефон</th><th>Telegram</th><th>Код</th><th>Статус</th><th v-if="canReview()"></th></tr>
-      </thead>
-      <tbody>
-        <tr v-for="request in requests" :key="request.id">
-          <td class="muted">{{ fmtDate(request.createdAt) }}</td>
-          <td class="mono">{{ request.phone }}</td>
-          <td>
-            {{ request.providerUsername ? `@${request.providerUsername}` : `ID ${request.providerUserId}` }}
-          </td>
-          <td><b class="mono" style="font-size: 17px; letter-spacing: 0.08em;">{{ request.pairingCode }}</b></td>
-          <td><span class="chip" :class="request.status">{{ request.status === "pending" ? "ожидает" : request.status === "approved" ? "привязан" : "отклонена" }}</span></td>
-          <td v-if="canReview()">
-            <div class="row-actions" style="flex-wrap: nowrap;" v-if="request.status === 'pending'">
-              <button type="button" @click="approve(request)">Привязать</button>
-              <button type="button" class="ghost" @click="reject(request)">Отклонить</button>
-            </div>
-          </td>
-        </tr>
-      </tbody>
-    </table>
-    <div v-else class="empty panel">Заявок нет — все обработаны.</div>
+    <div v-else class="empty panel">
+      <span class="empty-icon"><AppIcon name="send" :size="20" /></span>
+      Заявок нет — все обработаны
+    </div>
   </AppLayout>
 </template>

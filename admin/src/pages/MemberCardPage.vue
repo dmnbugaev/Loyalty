@@ -2,6 +2,7 @@
 import { onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import AppLayout from "../components/AppLayout.vue";
+import AppIcon from "../components/AppIcon.vue";
 import { api } from "../api.js";
 import { auth } from "../auth.js";
 
@@ -35,6 +36,8 @@ const card = ref<Card | null>(null);
 const entries = ref<Entry[]>([]);
 const error = ref("");
 const actionError = ref("");
+const actionNote = ref("");
+const tab = ref<"history" | "loya" | "actions">("history");
 
 const typeLabel: Record<string, string> = {
   accrual: "Начисление",
@@ -77,11 +80,13 @@ onMounted(load);
 
 async function toggleStatus(): Promise<void> {
   actionError.value = "";
+  actionNote.value = "";
   if (!card.value) return;
   const next = card.value.member.status === "active" ? "blocked" : "active";
   try {
     await api.patch(`/v1/members/${props.id}/status`, { status: next });
     await load();
+    actionNote.value = next === "blocked" ? "Счёт заблокирован" : "Счёт разблокирован";
   } catch (e) {
     actionError.value = e instanceof Error ? e.message : "Ошибка";
   }
@@ -89,6 +94,7 @@ async function toggleStatus(): Promise<void> {
 
 async function adjust(): Promise<void> {
   actionError.value = "";
+  actionNote.value = "";
   try {
     await api.post("/v1/ops/adjustments", {
       memberId: props.id,
@@ -98,6 +104,7 @@ async function adjust(): Promise<void> {
     adjustPoints.value = "";
     adjustReason.value = "";
     await load();
+    actionNote.value = "Корректировка проведена";
   } catch (e) {
     actionError.value = e instanceof Error ? e.message : "Ошибка корректировки";
   }
@@ -107,115 +114,235 @@ function fmtDate(value: string): string {
   return new Date(value).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" });
 }
 
+function memberName(): string {
+  if (!card.value) return "Покупатель";
+  const c = card.value.member;
+  return [c.lastName, c.firstName, c.middleName].filter(Boolean).join(" ") || "Покупатель";
+}
+
 const canManage = () => auth.user?.role === "super_admin" || auth.user?.role === "tenant_admin";
 </script>
 
 <template>
   <AppLayout>
+    <nav class="breadcrumb" aria-label="Навигация">
+      <router-link to="/members">Покупатели</router-link>
+      <AppIcon name="chevronRight" :size="13" />
+      <span>Карточка</span>
+    </nav>
+
     <div class="page-head">
-      <div>
-        <h1>
-          {{ card ? [card.member.lastName, card.member.firstName].filter(Boolean).join(" ") || "Покупатель" : "Покупатель" }}
-        </h1>
-        <p v-if="card"><span class="mono">{{ card.member.phone }}</span> · с {{ fmtDate(card.member.createdAt) }}</p>
+      <div class="titles" style="display: flex; gap: 14px; align-items: center;">
+        <span class="avatar" style="width: 46px; height: 46px; font-size: 17px;" aria-hidden="true">
+          {{ (memberName()[0] ?? "?").toUpperCase() }}
+        </span>
+        <div>
+          <h1 style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+            {{ memberName() }}
+            <span v-if="card" class="chip" :class="card.member.status">
+              {{ card.member.status === "active" ? "активен" : "заблокирован" }}
+            </span>
+          </h1>
+          <p>
+            <span class="mono">{{ card?.member.phone }}</span>
+            <template v-if="card"> · с {{ fmtDate(card.member.createdAt) }}</template>
+          </p>
+        </div>
       </div>
-      <button type="button" class="ghost" @click="router.back()">← Назад</button>
+      <div class="actions" v-if="card">
+        <div style="text-align: right;">
+          <div class="balance-hero">{{ card.account.balancePoints.toLocaleString("ru-RU") }}</div>
+          <span class="muted" style="font-size: 12.5px;">
+            баллов · {{ card.account.status === "active" ? "счёт активен" : "счёт заблокирован" }}
+          </span>
+        </div>
+        <button type="button" class="ghost" @click="router.back()">Назад</button>
+      </div>
     </div>
-    <div v-if="error" class="error-note">{{ error }}</div>
 
-    <div class="two-col" v-if="card">
-      <div>
-        <div class="panel">
-          <div class="muted" style="font-size: 13px;">Баланс</div>
-          <div class="balance-hero">{{ card.account.balancePoints }}</div>
-          <div class="muted" style="font-size: 13px; margin-top: 2px;">
-            баллов · счёт {{ card.account.status === "active" ? "активен" : "заблокирован" }}
-          </div>
-        </div>
-        <div class="panel" style="margin-top: 16px;" v-if="progress">
-          <div class="row-actions" style="justify-content: space-between; align-items: baseline; margin-bottom: 6px;">
-            <h2 style="margin: 0;">Статус «Лоя»</h2>
-            <span v-if="progress.tier" class="chip active" style="font-size: 14px;">{{ progress.tier.name }}</span>
-          </div>
-          <template v-if="progress.cashback">
-            <div class="muted" style="font-size: 13px;">
-              Кешбэк в этом месяце: <b>{{ progress.cashback.percent }}%</b>
-              · траты {{ (progress.monthSpendMinor / 100).toLocaleString("ru-RU") }} ₽
-            </div>
-            <div
-              v-if="progress.cashback.nextStepProgress !== null"
-              style="height: 8px; border-radius: 4px; background: var(--line); margin-top: 8px; overflow: hidden;"
-            >
-              <div
-                style="height: 100%; border-radius: 4px; background: var(--accent, #2e7cf6);"
-                :style="{ width: `${Math.round(progress.cashback.nextStepProgress * 100)}%` }"
-              />
-            </div>
-            <div class="muted" style="font-size: 12px; margin-top: 4px;">
-              до следующего процента {{ Math.round((progress.cashback.nextStepProgress ?? 0) * 100) }}%
-            </div>
-          </template>
-          <div v-else class="muted" style="font-size: 13px;">
-            Правило «Личный кешбэк» не настроено — проценты и статусы не считаются.
-          </div>
-          <div v-if="progress.expiry.length" style="margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px;">
-            <div class="muted" style="font-size: 13px; margin-bottom: 4px;">Сгорают по сроку годности:</div>
-            <div v-for="month in progress.expiry" :key="month.earnedPeriod" class="muted" style="font-size: 13px;">
-              {{ month.points }} б. — до {{ new Date(month.expiresAt).toLocaleDateString("ru-RU") }}
-            </div>
-          </div>
-        </div>
-        <div class="panel" style="margin-top: 16px;" v-if="card.identities.length">
-          <h2 style="margin-bottom: 8px;">Подтверждения</h2>
-          <div v-for="identity in card.identities" :key="identity.provider" class="muted" style="font-size: 14px;">
-            {{ identity.provider === "telegram" ? "Telegram" : identity.provider }} — привязан {{ fmtDate(identity.verifiedAt) }}
-          </div>
-        </div>
-        <div class="panel" style="margin-top: 16px;" v-if="canManage()">
-          <h2 style="margin-bottom: 8px;">Действия</h2>
-          <div v-if="actionError" class="error-note">{{ actionError }}</div>
-          <div class="row-actions">
-            <button v-if="card.member.status === 'active'" type="button" class="danger" @click="toggleStatus">
-              Заблокировать счёт
-            </button>
-            <button v-else type="button" @click="toggleStatus">Разблокировать счёт</button>
-          </div>
-          <form style="margin-top: 18px; border-top: 1px solid var(--line); padding-top: 14px;" @submit.prevent="adjust">
-            <div class="grid-2">
-              <div class="field">
-                <label for="adj-points">Корректировка, ±баллы</label>
-                <input id="adj-points" v-model="adjustPoints" placeholder="Например, 5 или -3" />
-              </div>
-              <div class="field">
-                <label for="adj-reason">Причина (обязательна)</label>
-                <input id="adj-reason" v-model="adjustReason" placeholder="Почему корректируем" />
-              </div>
-            </div>
-            <button type="submit" :disabled="!adjustPoints || !adjustReason">Провести корректировку</button>
-          </form>
-        </div>
+    <div v-if="error" class="error-note" role="alert">
+      <AppIcon name="alert" :size="15" />
+      {{ error }}
+    </div>
+
+    <template v-if="card">
+      <div class="tabs" role="tablist" aria-label="Разделы карточки">
+        <button
+          type="button"
+          class="tab"
+          :class="{ on: tab === 'history' }"
+          role="tab"
+          :aria-selected="tab === 'history'"
+          @click="tab = 'history'"
+        >
+          История операций
+          <span class="count">{{ entries.length }}</span>
+        </button>
+        <button
+          type="button"
+          class="tab"
+          :class="{ on: tab === 'loya' }"
+          role="tab"
+          :aria-selected="tab === 'loya'"
+          @click="tab = 'loya'"
+        >
+          Программа «Лоя»
+        </button>
+        <button
+          v-if="canManage()"
+          type="button"
+          class="tab"
+          :class="{ on: tab === 'actions' }"
+          role="tab"
+          :aria-selected="tab === 'actions'"
+          @click="tab = 'actions'"
+        >
+          Действия
+        </button>
       </div>
 
-      <div>
-        <h2 style="margin-bottom: 10px;">История операций</h2>
+      <!-- История -->
+      <div v-if="tab === 'history'" class="table-wrap">
         <table class="list" v-if="entries.length">
           <thead>
-            <tr><th>Когда</th><th>Тип</th><th style="text-align: right;">Баллы</th><th style="text-align: right;">Баланс</th><th>Основание</th></tr>
+            <tr>
+              <th>Когда</th>
+              <th>Тип</th>
+              <th style="text-align: right;">Баллы</th>
+              <th style="text-align: right;">Баланс</th>
+              <th>Основание</th>
+            </tr>
           </thead>
           <tbody>
             <tr v-for="entry in entries" :key="entry.id">
-              <td class="muted">{{ fmtDate(entry.createdAt) }}</td>
+              <td class="muted" style="white-space: nowrap;">{{ fmtDate(entry.createdAt) }}</td>
               <td>{{ typeLabel[entry.entryType] ?? entry.entryType }}</td>
-              <td class="mono" style="text-align: right; font-weight: 600;" :style="{ color: entry.points > 0 ? 'var(--ok)' : 'var(--danger)' }">
-                {{ entry.points > 0 ? "+" : "" }}{{ entry.points }}
+              <td
+                class="num"
+                style="text-align: right; font-weight: 600;"
+                :style="{ color: entry.points > 0 ? 'var(--ok)' : 'var(--danger)' }"
+              >
+                {{ entry.points > 0 ? "+" : "" }}{{ entry.points.toLocaleString("ru-RU") }}
               </td>
-              <td class="mono muted" style="text-align: right;">{{ entry.balanceAfter }}</td>
+              <td class="num muted" style="text-align: right;">{{ entry.balanceAfter.toLocaleString("ru-RU") }}</td>
               <td class="muted" style="font-size: 13px;">{{ entry.reason ?? "" }}</td>
             </tr>
           </tbody>
         </table>
-        <div v-else class="empty panel">Операций пока нет.</div>
+        <div v-else class="empty">
+          <span class="empty-icon"><AppIcon name="inbox" :size="20" /></span>
+          Операций пока нет
+        </div>
       </div>
-    </div>
+
+      <!-- Программа Лоя -->
+      <div v-else-if="tab === 'loya'" class="split-2">
+        <div class="panel" v-if="progress">
+          <div class="panel-head">
+            <div>
+              <h2>Статус и кешбэк</h2>
+              <p>по тратам прошлого месяца</p>
+            </div>
+            <span v-if="progress.tier" class="chip active" style="font-size: 13px;">{{ progress.tier.name }}</span>
+          </div>
+          <template v-if="progress.cashback">
+            <div class="stat-line">
+              <span class="label"><AppIcon name="trendingUp" :size="15" /> Кешбэк в этом месяце</span>
+              <span class="value">{{ progress.cashback.percent }}%</span>
+            </div>
+            <div class="stat-line">
+              <span class="label"><AppIcon name="wallet" :size="15" /> Траты за месяц</span>
+              <span class="value">{{ (progress.monthSpendMinor / 100).toLocaleString("ru-RU") }} ₽</span>
+            </div>
+            <div class="stat-line">
+              <span class="label"><AppIcon name="calendar" :size="15" /> Траты в прошлом месяце</span>
+              <span class="value">{{ (progress.previousMonthSpendMinor / 100).toLocaleString("ru-RU") }} ₽</span>
+            </div>
+            <template v-if="progress.cashback.nextStepProgress !== null">
+              <div class="progress" style="margin-top: 10px;">
+                <i :style="{ width: `${Math.round(progress.cashback.nextStepProgress * 100)}%` }" />
+              </div>
+              <p class="muted" style="font-size: 12.5px; margin: 6px 0 0;">
+                до следующего процента — {{ Math.round(progress.cashback.nextStepProgress * 100) }}%
+              </p>
+            </template>
+          </template>
+          <p v-else class="muted" style="margin: 0; font-size: 13.5px;">
+            Правило «Личный кешбэк» не настроено — проценты и статусы не считаются.
+          </p>
+        </div>
+
+        <div>
+          <div class="panel" v-if="progress && progress.expiry.length" style="margin-bottom: 16px;">
+            <div class="panel-head">
+              <div>
+                <h2>Сгорают по сроку годности</h2>
+                <p>баллы сгорают, если их не тратить</p>
+              </div>
+            </div>
+            <div
+              v-for="month in progress.expiry"
+              :key="month.earnedPeriod"
+              class="stat-line"
+            >
+              <span class="label"><AppIcon name="calendar" :size="15" /> до {{ new Date(month.expiresAt).toLocaleDateString("ru-RU") }}</span>
+              <span class="value">{{ month.points.toLocaleString("ru-RU") }} б.</span>
+            </div>
+          </div>
+
+          <div class="panel" v-if="card.identities.length">
+            <div class="panel-head">
+              <div>
+                <h2>Подтверждения</h2>
+                <p>куда приходят коды списания</p>
+              </div>
+            </div>
+            <div v-for="identity in card.identities" :key="identity.provider" class="stat-line">
+              <span class="label"><AppIcon name="send" :size="15" /> {{ identity.provider === "telegram" ? "Telegram" : identity.provider }}</span>
+              <span class="muted" style="font-size: 12.5px;">привязан {{ fmtDate(identity.verifiedAt) }}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Действия -->
+      <div v-else-if="tab === 'actions'" class="split-2">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Блокировка счёта</h2>
+              <p>заблокированный счёт не участвует в начислениях и списаниях</p>
+            </div>
+          </div>
+          <div v-if="actionError" class="error-note">{{ actionError }}</div>
+          <div v-if="actionNote" class="ok-note"><AppIcon name="check" :size="15" />{{ actionNote }}</div>
+          <button v-if="card.member.status === 'active'" type="button" class="danger" @click="toggleStatus">
+            <AppIcon name="lock" :size="15" />
+            Заблокировать счёт
+          </button>
+          <button v-else type="button" @click="toggleStatus">Разблокировать счёт</button>
+        </div>
+
+        <form class="panel" @submit.prevent="adjust">
+          <div class="panel-head">
+            <div>
+              <h2>Корректировка баланса</h2>
+              <p>проводится с причиной — попадает в журнал</p>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="adj-points">Баллы, ±</label>
+              <input id="adj-points" v-model="adjustPoints" placeholder="Например, 5 или -3" />
+            </div>
+            <div class="field">
+              <label for="adj-reason">Причина (обязательна)</label>
+              <input id="adj-reason" v-model="adjustReason" placeholder="Почему корректируем" />
+            </div>
+          </div>
+          <button type="submit" :disabled="!adjustPoints || !adjustReason">Провести корректировку</button>
+        </form>
+      </div>
+    </template>
   </AppLayout>
 </template>
