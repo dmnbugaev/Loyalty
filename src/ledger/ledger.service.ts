@@ -19,6 +19,7 @@ import {
   promotionApplications,
   promotions,
   promotionRules,
+  purchaseRefunds,
   purchases,
   redemptionRequests,
   stores,
@@ -46,6 +47,10 @@ export interface AccrualInput {
   employeeId: string | null;
   amountMinor: number;
   externalRef?: string | null;
+  /** Basket lines recorded with the purchase, for product refunds. */
+  basket?: BasketLine[] | null;
+  /** Confirmed redemption of the same sale; linked to the new purchase. */
+  redemptionRequestId?: string | null;
   purchasedAt?: Date;
   idempotencyKey?: string | null;
   source: "cashier_panel" | "admin_panel" | "system";
@@ -78,6 +83,53 @@ export interface AdjustInput {
   /** Signed non-zero delta. */
   points: number;
   reason: string;
+}
+
+/** Basket line persisted on a purchase (see purchases.basket). */
+export interface StoredBasketLine {
+  productId: string;
+  qty: number;
+  unitPriceMinor: number;
+}
+
+/** A member's purchase with its refund state, for the РМК refund picker. */
+export interface PurchaseDto {
+  id: string;
+  purchasedAt: Date;
+  storeId: string;
+  storeName: string;
+  storeCity: string;
+  externalRef: string | null;
+  amountMinor: number;
+  accruedPoints: number;
+  spentPoints: number;
+  refundedAmountMinor: number;
+  refundedPoints: number;
+  returnedPoints: number;
+  refundablePoints: number;
+  refundableAmountMinor: number;
+  basket: StoredBasketLine[] | null;
+}
+
+export interface RefundPurchaseInput {
+  employeeId: string;
+  /** Money to return, kopecks; mutually exclusive with lines. */
+  amountMinor?: number;
+  lines?: { productId: string; qty: number }[];
+  reason: string;
+  source: "cashier_panel" | "admin_panel";
+}
+
+export interface RefundPurchaseResult {
+  refund: {
+    id: string;
+    amountMinor: number;
+    pointsReversed: number;
+    pointsReturned: number;
+    lines: { productId: string; qty: number }[] | null;
+    createdAt: Date;
+  };
+  entries: LedgerEntryDto[];
 }
 
 export interface LedgerEntryDto {
@@ -206,20 +258,38 @@ export class LedgerService {
         points = computeAccrualPoints(input.amountMinor, rule.parameters as AccrualParams);
       }
 
-      if (input.externalRef) {
+      // A purchase row backs every refundable sale: receipt-numbered ones
+      // always, and cashier-station sales even without a receipt (basket or
+      // a linked redemption keep the purchase addressable, РМК parity).
+      const wantPurchase =
+        Boolean(input.externalRef) ||
+        Boolean(input.basket?.length) ||
+        Boolean(input.redemptionRequestId);
+      if (wantPurchase) {
         const [purchase] = await tx
           .insert(purchases)
           .values({
             tenantId: input.tenantId,
             storeId: input.storeId,
             memberId: input.memberId,
-            externalRef: input.externalRef,
+            externalRef: input.externalRef ?? null,
             amountMinor: input.amountMinor,
+            basket: (input.basket ?? null) as Record<string, unknown>[] | null,
             purchasedAt: input.purchasedAt ?? new Date(),
             recordedBy: input.employeeId,
           })
           .returning();
         purchaseId = purchase.id;
+      }
+
+      if (input.redemptionRequestId && purchaseId) {
+        await this.linkRedemptionToPurchase(
+          tx,
+          input.tenantId,
+          input.accountId,
+          input.redemptionRequestId,
+          purchaseId,
+        );
       }
 
       if (points === 0) {
@@ -564,6 +634,345 @@ export class LedgerService {
     });
   }
 
+  /**
+   * Refunds a purchase the way the Teyca cashier station does: by amount or
+   * by basket lines. Reverses the accrued points proportionally (capped at
+   * what is still refundable) and gives back the points the buyer spent in
+   * that sale, when the sale's redemption is linked to the purchase.
+   * Everything is compensating entries — nothing is ever deleted (ADR 0005).
+   */
+  async refundPurchase(
+    purchaseId: string,
+    input: RefundPurchaseInput,
+  ): Promise<RefundPurchaseResult> {
+    if (input.lines?.length && input.amountMinor) {
+      throw new UnprocessableEntityException(
+        "Укажите либо сумму возврата, либо позиции — не оба сразу",
+      );
+    }
+    if (!input.lines?.length && !input.amountMinor) {
+      throw new UnprocessableEntityException("Нужна сумма возврата или позиции чека");
+    }
+
+    return this.db.transaction(async (tx) => {
+      const [purchase] = await tx
+        .select()
+        .from(purchases)
+        .where(eq(purchases.id, purchaseId))
+        .limit(1)
+        .for("update");
+      if (!purchase) throw new NotFoundException("Purchase not found");
+
+      const [account] = await tx
+        .select()
+        .from(accounts)
+        .where(
+          and(
+            eq(accounts.memberId, purchase.memberId),
+            eq(accounts.tenantId, purchase.tenantId),
+          ),
+        )
+        .limit(1);
+      if (!account) throw new NotFoundException("Account not found");
+      const locked = await this.lockAccount(tx, account.id, purchase.tenantId);
+      let balance = locked.balancePoints;
+
+      const prior = await tx
+        .select()
+        .from(purchaseRefunds)
+        .where(eq(purchaseRefunds.purchaseId, purchaseId));
+      const refundedAmount = prior.reduce((sum, row) => sum + Number(row.amountMinor), 0);
+      const refundedPoints = prior.reduce((sum, row) => sum + row.pointsReversed, 0);
+      const returnedQty = new Map<string, number>();
+      for (const row of prior) {
+        for (const line of (row.lines ?? []) as { productId: string; qty: number }[]) {
+          returnedQty.set(line.productId, (returnedQty.get(line.productId) ?? 0) + line.qty);
+        }
+      }
+
+      const [accrual] = await tx
+        .select()
+        .from(ledgerEntries)
+        .where(
+          and(eq(ledgerEntries.purchaseId, purchaseId), eq(ledgerEntries.entryType, "accrual")),
+        )
+        .limit(1);
+
+      // The refund amount: computed from basket lines, or taken as is.
+      let refundAmount: number;
+      let linesOut: { productId: string; qty: number }[] | null = null;
+      if (input.lines?.length) {
+        const basket = (purchase.basket ?? null) as StoredBasketLine[] | null;
+        if (!basket?.length) {
+          throw new UnprocessableEntityException(
+            "Покупка записана без товарных позиций — доступен возврат только на сумму",
+          );
+        }
+        refundAmount = 0;
+        linesOut = [];
+        for (const line of input.lines) {
+          const basketLine = basket.find((row) => row.productId === line.productId);
+          if (!basketLine) {
+            throw new UnprocessableEntityException("Товар не найден в чеке этой покупки");
+          }
+          const remaining = basketLine.qty - (returnedQty.get(line.productId) ?? 0);
+          if (line.qty > remaining) {
+            throw new ConflictException(
+              remaining > 0
+                ? `По товару можно вернуть ещё не более ${remaining} шт.`
+                : "По этому товару всё уже возвращено",
+            );
+          }
+          refundAmount += line.qty * basketLine.unitPriceMinor;
+          linesOut.push({ productId: line.productId, qty: line.qty });
+        }
+      } else {
+        refundAmount = input.amountMinor as number;
+      }
+
+      const purchaseAmount = Number(purchase.amountMinor);
+      const amountLeft = purchaseAmount - refundedAmount;
+      if (refundAmount > amountLeft) {
+        throw new ConflictException(
+          amountLeft > 0
+            ? `По чеку можно вернуть ещё не более ${amountLeft} коп.`
+            : "Чек уже полностью возвращён",
+        );
+      }
+
+      const written: LedgerEntryRow[] = [];
+
+      // 1) Give back the points spent in this sale (linked redemptions)
+      // first, as fresh lot-backed points — the balance=Σlots invariant must
+      // hold. Coming first also funds the accrual reversal of a full refund:
+      // the buyer may have spent everything the sale brought them.
+      let pointsReturned = 0;
+      const requests = await tx
+        .select({ id: redemptionRequests.id })
+        .from(redemptionRequests)
+        .where(
+          and(
+            eq(redemptionRequests.purchaseId, purchaseId),
+            eq(redemptionRequests.status, "confirmed"),
+          ),
+        );
+      if (requests.length > 0) {
+        const redemptionEntries = await tx
+          .select()
+          .from(ledgerEntries)
+          .where(
+            and(
+              eq(ledgerEntries.entryType, "redemption"),
+              inArray(
+                ledgerEntries.redemptionRequestId,
+                requests.map((row) => row.id),
+              ),
+            ),
+          );
+        for (const redemption of redemptionEntries) {
+          const spent = Math.abs(redemption.points);
+          const returnedRows = await tx
+            .select({ total: sql<number>`coalesce(sum(${ledgerEntries.points}), 0)::int` })
+            .from(ledgerEntries)
+            .where(
+              and(
+                eq(ledgerEntries.relatedEntryId, redemption.id),
+                eq(ledgerEntries.entryType, "adjustment"),
+              ),
+            );
+          const alreadyReturned = returnedRows[0]?.total ?? 0;
+          const remainingReturn = spent - alreadyReturned;
+          if (remainingReturn <= 0) continue;
+          const give = Math.min(
+            remainingReturn,
+            Math.round((spent * refundAmount) / purchaseAmount),
+          );
+          if (give <= 0) continue;
+          written.push(
+            await this.insertEntry(tx, {
+              tenantId: purchase.tenantId,
+              accountId: account.id,
+              entryType: "adjustment",
+              points: give,
+              balanceBefore: balance,
+              storeId: purchase.storeId,
+              employeeId: input.employeeId,
+              source: input.source,
+              purchaseId: purchase.id,
+              relatedEntryId: redemption.id,
+              reason: `Возврат списанных баллов по чеку: ${input.reason}`,
+              ruleSnapshot: {
+                purchaseId: purchase.id,
+                refundAmountMinor: refundAmount,
+                kind: "redemption_return",
+              },
+            }),
+          );
+          balance += give;
+          pointsReturned += give;
+        }
+      }
+
+      // 2) Reverse the accrued points, proportionally to the returned money.
+      let pointsReversed = 0;
+      if (accrual) {
+        const remainingPoints = accrual.points - refundedPoints;
+        if (remainingPoints > 0) {
+          pointsReversed = Math.min(
+            remainingPoints,
+            Math.round((accrual.points * refundAmount) / purchaseAmount),
+          );
+          if (pointsReversed > 0) {
+            if (balance < pointsReversed) {
+              throw new ConflictException(
+                "На счёте недостаточно баллов для отмены начисления — часть уже списана или сгорела",
+              );
+            }
+            written.push(
+              await this.insertEntry(tx, {
+                tenantId: purchase.tenantId,
+                accountId: account.id,
+                entryType: "refund",
+                points: -pointsReversed,
+                balanceBefore: balance,
+                storeId: purchase.storeId,
+                employeeId: input.employeeId,
+                source: input.source,
+                purchaseId: purchase.id,
+                relatedEntryId: accrual.id,
+                reason: input.reason,
+                ruleSnapshot: { purchaseId: purchase.id, refundAmountMinor: refundAmount },
+              }),
+            );
+            balance -= pointsReversed;
+          }
+        }
+      }
+
+      const [refundRow] = await tx
+        .insert(purchaseRefunds)
+        .values({
+          tenantId: purchase.tenantId,
+          purchaseId: purchase.id,
+          employeeId: input.employeeId,
+          amountMinor: refundAmount,
+          pointsReversed,
+          pointsReturned,
+          lines: linesOut as Record<string, unknown>[] | null,
+          reason: input.reason,
+        })
+        .returning();
+
+      return {
+        refund: {
+          id: refundRow.id,
+          amountMinor: Number(refundRow.amountMinor),
+          pointsReversed,
+          pointsReturned,
+          lines: linesOut,
+          createdAt: refundRow.createdAt,
+        },
+        entries: written.map(toEntryDto),
+      };
+    });
+  }
+
+  /** The member's purchases with refund state — the РМК «Возврат» picker. */
+  async purchasesForAccount(
+    memberId: string,
+    page: number,
+    limit: number,
+  ): Promise<{ items: PurchaseDto[]; total: number; page: number; limit: number }> {
+    const [rows, counted] = await Promise.all([
+      this.db
+        .select({
+          purchase: purchases,
+          storeName: stores.name,
+          storeCity: stores.city,
+        })
+        .from(purchases)
+        .innerJoin(stores, eq(stores.id, purchases.storeId))
+        .where(eq(purchases.memberId, memberId))
+        .orderBy(desc(purchases.purchasedAt))
+        .limit(limit)
+        .offset((page - 1) * limit),
+      this.db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(purchases)
+        .where(eq(purchases.memberId, memberId)),
+    ]);
+
+    const ids = rows.map((row) => row.purchase.id);
+    const total = counted[0]?.count ?? 0;
+    if (ids.length === 0) return { items: [], total, page, limit };
+
+    const [accruals, refundRows, requestRows] = await Promise.all([
+      this.db
+        .select({ purchaseId: ledgerEntries.purchaseId, points: ledgerEntries.points })
+        .from(ledgerEntries)
+        .where(
+          and(inArray(ledgerEntries.purchaseId, ids), eq(ledgerEntries.entryType, "accrual")),
+        ),
+      this.db.select().from(purchaseRefunds).where(inArray(purchaseRefunds.purchaseId, ids)),
+      this.db
+        .select({
+          purchaseId: redemptionRequests.purchaseId,
+          points: redemptionRequests.pointsRequested,
+        })
+        .from(redemptionRequests)
+        .where(
+          and(
+            inArray(redemptionRequests.purchaseId, ids),
+            eq(redemptionRequests.status, "confirmed"),
+          ),
+        ),
+    ]);
+
+    const items = rows.map(({ purchase, storeName, storeCity }) => {
+      const accrued = accruals
+        .filter((row) => row.purchaseId === purchase.id)
+        .reduce((sum, row) => sum + row.points, 0);
+      const purchaseRefundRows = refundRows.filter((row) => row.purchaseId === purchase.id);
+      const refundedAmount = purchaseRefundRows.reduce(
+        (sum, row) => sum + Number(row.amountMinor),
+        0,
+      );
+      const refundedPoints = purchaseRefundRows.reduce((sum, row) => sum + row.pointsReversed, 0);
+      const returnedPoints = purchaseRefundRows.reduce((sum, row) => sum + row.pointsReturned, 0);
+      const spentPoints = requestRows
+        .filter((row) => row.purchaseId === purchase.id)
+        .reduce((sum, row) => sum + row.points, 0);
+      return {
+        id: purchase.id,
+        purchasedAt: purchase.purchasedAt,
+        storeId: purchase.storeId,
+        storeName,
+        storeCity,
+        externalRef: purchase.externalRef,
+        amountMinor: Number(purchase.amountMinor),
+        accruedPoints: accrued,
+        spentPoints,
+        refundedAmountMinor: refundedAmount,
+        refundedPoints,
+        returnedPoints,
+        refundablePoints: accrued - refundedPoints,
+        refundableAmountMinor: Number(purchase.amountMinor) - refundedAmount,
+        basket: (purchase.basket ?? null) as StoredBasketLine[] | null,
+      } satisfies PurchaseDto;
+    });
+    return { items, total, page, limit };
+  }
+
+  async findPurchase(purchaseId: string): Promise<typeof purchases.$inferSelect> {
+    const [row] = await this.db
+      .select()
+      .from(purchases)
+      .where(eq(purchases.id, purchaseId))
+      .limit(1);
+    if (!row) throw new NotFoundException("Purchase not found");
+    return row;
+  }
+
   async adjust(input: AdjustInput): Promise<LedgerEntryDto> {
     if (!Number.isInteger(input.points) || input.points === 0) {
       throw new UnprocessableEntityException("points must be a non-zero integer");
@@ -761,6 +1170,46 @@ export class LedgerService {
       throw new ConflictException("Store is closed");
     }
     return row;
+  }
+
+  /**
+   * Back-fills redemption_requests.purchase_id when the cashier station
+   * completes a sale that spent bonuses: the refund flow uses the link to
+   * give the spent points back (Teyca parity).
+   */
+  private async linkRedemptionToPurchase(
+    tx: Db,
+    tenantId: string,
+    accountId: string,
+    requestId: string,
+    purchaseId: string,
+  ): Promise<void> {
+    const [request] = await tx
+      .select()
+      .from(redemptionRequests)
+      .where(eq(redemptionRequests.id, requestId))
+      .limit(1)
+      .for("update");
+    if (!request) throw new NotFoundException("Redemption request not found");
+    if (request.tenantId !== tenantId) {
+      throw new UnprocessableEntityException("Redemption request belongs to another network");
+    }
+    if (request.accountId !== accountId) {
+      throw new UnprocessableEntityException("Redemption request belongs to another member");
+    }
+    if (request.status !== "confirmed") {
+      throw new ConflictException(
+        `Списание ещё не подтверждено (статус: ${request.status}) — сначала введите код`,
+      );
+    }
+    if (request.purchaseId && request.purchaseId !== purchaseId) {
+      throw new ConflictException("Списание уже привязано к другой покупке");
+    }
+    if (request.purchaseId === purchaseId) return;
+    await tx
+      .update(redemptionRequests)
+      .set({ purchaseId, updatedAt: new Date() })
+      .where(eq(redemptionRequests.id, requestId));
   }
 
   /** Flat or tiered accrual rule — either type may serve as the base rule. */

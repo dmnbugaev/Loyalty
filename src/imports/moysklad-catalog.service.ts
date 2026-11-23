@@ -75,6 +75,7 @@ export class MoyskladCatalogService {
           .set({
             name: product.name,
             article: product.article,
+            groupName: product.groupName,
             minPriceMinor: product.minPriceMinor,
             salePriceMinor: product.salePriceMinor,
             dataHash,
@@ -89,6 +90,7 @@ export class MoyskladCatalogService {
           externalId: product.externalId,
           name: product.name,
           article: product.article,
+          groupName: product.groupName,
           minPriceMinor: product.minPriceMinor,
           salePriceMinor: product.salePriceMinor,
           dataHash,
@@ -123,41 +125,59 @@ export class MoyskladCatalogService {
     tenantId: string,
     search: string | undefined,
     limit = 50,
+    group?: string,
   ): Promise<
     {
       id: string;
       externalId: string;
       name: string;
       article: string | null;
+      groupName: string | null;
       minPriceMinor: number | null;
       salePriceMinor: number | null;
       archivedAt: Date | null;
     }[]
   > {
-    const searchFilter = search
-      ? or(
-          ilike(moyskladProducts.name, `%${search}%`),
-          ilike(moyskladProducts.article, `%${search}%`),
-        )
-      : undefined;
+    const filters = [eq(moyskladProducts.tenantId, tenantId)];
+    if (search) {
+      const searchFilter = or(
+        ilike(moyskladProducts.name, `%${search}%`),
+        ilike(moyskladProducts.article, `%${search}%`),
+      );
+      if (searchFilter) filters.push(searchFilter);
+    }
+    if (group) filters.push(eq(moyskladProducts.groupName, group));
     return this.db
       .select({
         id: moyskladProducts.id,
         externalId: moyskladProducts.externalId,
         name: moyskladProducts.name,
         article: moyskladProducts.article,
+        groupName: moyskladProducts.groupName,
         minPriceMinor: moyskladProducts.minPriceMinor,
         salePriceMinor: moyskladProducts.salePriceMinor,
         archivedAt: moyskladProducts.archivedAt,
       })
       .from(moyskladProducts)
-      .where(
-        searchFilter
-          ? and(eq(moyskladProducts.tenantId, tenantId), searchFilter)
-          : eq(moyskladProducts.tenantId, tenantId),
-      )
+      .where(and(...filters))
       .orderBy(asc(moyskladProducts.name))
       .limit(Math.min(Math.max(limit, 1), 100));
+  }
+
+  /** Distinct product group names — the РМК "Группы" side panel. */
+  async groupsForTenant(tenantId: string): Promise<string[]> {
+    const rows = await this.db
+      .selectDistinct({ groupName: moyskladProducts.groupName })
+      .from(moyskladProducts)
+      .where(
+        and(
+          eq(moyskladProducts.tenantId, tenantId),
+          isNull(moyskladProducts.archivedAt),
+          sql`${moyskladProducts.groupName} is not null and ${moyskladProducts.groupName} <> ''`,
+        ),
+      )
+      .orderBy(asc(moyskladProducts.groupName));
+    return rows.map((row) => row.groupName).filter((name): name is string => Boolean(name));
   }
 
   /** Point-wise upsert used by the product webhook (ADR 0008). */
@@ -167,6 +187,7 @@ export class MoyskladCatalogService {
       externalId: string;
       name: string;
       article: string | null;
+      groupName: string | null;
       minPriceMinor: number | null;
       salePriceMinor: number | null;
     },
@@ -193,6 +214,7 @@ export class MoyskladCatalogService {
         .set({
           name: product.name,
           article: product.article,
+          groupName: product.groupName,
           minPriceMinor: product.minPriceMinor,
           salePriceMinor: product.salePriceMinor,
           dataHash,
@@ -270,6 +292,7 @@ export class MoyskladCatalogService {
 function catalogHash(product: {
   name: string;
   article: string | null;
+  groupName: string | null;
   minPriceMinor: number | null;
   salePriceMinor: number | null;
 }): string {
@@ -278,6 +301,7 @@ function catalogHash(product: {
       JSON.stringify([
         product.name,
         product.article,
+        product.groupName,
         product.minPriceMinor,
         product.salePriceMinor,
       ]),

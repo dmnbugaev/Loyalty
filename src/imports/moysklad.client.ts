@@ -30,6 +30,8 @@ interface MsProduct {
   id: string;
   name?: string;
   article?: string;
+  /** Product folder (group), present when fetched with expand=productFolder. */
+  productFolder?: { name?: string } | null;
   /** "Минимальная цена" — kopecks as a fixed-point number. */
   minPrice?: { value?: number } | null;
   salePrices?: { value?: number }[];
@@ -51,6 +53,7 @@ export function toCatalogProduct(row: MsProduct): {
   externalId: string;
   name: string;
   article: string | null;
+  groupName: string | null;
   minPriceMinor: number | null;
   salePriceMinor: number | null;
 } {
@@ -58,6 +61,7 @@ export function toCatalogProduct(row: MsProduct): {
     externalId: row.id,
     name: row.name ?? row.id,
     article: row.article?.trim() || null,
+    groupName: row.productFolder?.name?.trim() || null,
     minPriceMinor:
       row.minPrice?.value !== undefined && row.minPrice.value !== null
         ? Math.max(0, Math.round(Number(row.minPrice.value)))
@@ -198,6 +202,7 @@ export class MoySkladClient {
     externalId: string;
     name: string;
     article: string | null;
+    groupName: string | null;
     minPriceMinor: number | null;
     salePriceMinor: number | null;
     raw: Record<string, unknown>;
@@ -208,6 +213,7 @@ export class MoySkladClient {
       const url =
         `https://api.moysklad.ru/api/remap/1.2/entity/product` +
         `?limit=${limit}&offset=${offset}` +
+        `&expand=productFolder` +
         `&filter=archived=false`;
       const response = await this.fetchWithRetry(url, { Authorization: `Bearer ${token}` });
       if (!response.ok) {
@@ -233,7 +239,7 @@ export class MoySkladClient {
 
   /** Reads one product by id (webhook follow-up pull). */
   async productById(slug: string, id: string): Promise<MsProduct | null> {
-    return this.getById<MsProduct>(slug, "product", id);
+    return this.getById<MsProduct>(slug, "product", id, "expand=productFolder");
   }
 
   /** Reads one sales document by id; entity is "demand" or "retaildemand". */
@@ -245,9 +251,16 @@ export class MoySkladClient {
     return this.getById<MsSaleDocument>(slug, entity, id);
   }
 
-  private async getById<T>(slug: string, entity: string, id: string): Promise<T | null> {
+  private async getById<T>(
+    slug: string,
+    entity: string,
+    id: string,
+    query?: string,
+  ): Promise<T | null> {
     const token = moyskladToken(slug);
-    const url = `https://api.moysklad.ru/api/remap/1.2/entity/${entity}/${id}`;
+    const url =
+      `https://api.moysklad.ru/api/remap/1.2/entity/${entity}/${id}` +
+      (query ? `?${query}` : "");
     const response = await this.fetchWithRetry(url, { Authorization: `Bearer ${token}` });
     if (response.status === 404) return null;
     if (!response.ok) {

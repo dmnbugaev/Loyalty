@@ -651,4 +651,250 @@ describe("Ledger engine (e2e)", () => {
       .expect(201);
     return response.body as { points: number; entry: { id: string } | null };
   }
+
+  /* -------------------------------------------------------------- */
+  /* Purchase refunds (РМК «Возврат», Teyca parity)                  */
+  /* -------------------------------------------------------------- */
+
+  it("records the basket on the purchase and lists purchases with refund state", async () => {
+    const [productA, productB] = await insertCatalogProducts("CAT-A1", "CAT-B1");
+    await request(app.getHttpServer())
+      .post("/v1/ops/accruals")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({
+        memberId,
+        storeId,
+        amountMinor: 150_000,
+        externalRef: "РМК-001",
+        basket: [
+          { productId: productA, qty: 2, unitPriceMinor: 50_000 },
+          { productId: productB, qty: 1, unitPriceMinor: 50_000 },
+        ],
+      })
+      .expect(201);
+
+    const list = await request(app.getHttpServer())
+      .get(`/v1/ops/accounts/${memberId}/purchases`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .expect(200);
+    expect(list.body.total).toBe(1);
+    const purchase = list.body.items[0];
+    expect(purchase.amountMinor).toBe(150_000);
+    expect(purchase.accruedPoints).toBe(75);
+    expect(purchase.refundablePoints).toBe(75);
+    expect(purchase.refundableAmountMinor).toBe(150_000);
+    expect(purchase.storeName).toBe("Садовая");
+    expect(purchase.basket).toHaveLength(2);
+    expect(purchase.basket[0]).toMatchObject({ productId: productA, qty: 2 });
+  });
+
+  it("partial refund by amount reverses points proportionally; over-refund is rejected", async () => {
+    await accrueViaApi(100_000, "ВОЗВРАТ-001"); // 50 points
+    const purchaseId = (await purchaseList()).items[0].id;
+
+    const refund = await request(app.getHttpServer())
+      .post(`/v1/ops/purchases/${purchaseId}/refund`)
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ amountMinor: 40_000, reason: "Частичный возврат товара" })
+      .expect(201);
+    expect(refund.body.refund.pointsReversed).toBe(20);
+    expect(await cardBalance()).toBe(30);
+
+    // Beyond the receipt remainder — rejected with the cap in the message.
+    await request(app.getHttpServer())
+      .post(`/v1/ops/purchases/${purchaseId}/refund`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ amountMinor: 61_000, reason: "Слишком много" })
+      .expect(409);
+
+    // The remainder still refunds; the receipt then closes fully.
+    const rest = await request(app.getHttpServer())
+      .post(`/v1/ops/purchases/${purchaseId}/refund`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ amountMinor: 60_000, reason: "Возврат остатка чека" })
+      .expect(201);
+    expect(rest.body.refund.pointsReversed).toBe(30);
+    expect(await cardBalance()).toBe(0);
+
+    await request(app.getHttpServer())
+      .post(`/v1/ops/purchases/${purchaseId}/refund`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ amountMinor: 1, reason: "Чек уже закрыт" })
+      .expect(409);
+  });
+
+  it("product refund computes the amount from basket lines and caps quantities", async () => {
+    const [productA, productB] = await insertCatalogProducts("CAT-A2", "CAT-B2");
+    await request(app.getHttpServer())
+      .post("/v1/ops/accruals")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({
+        memberId,
+        storeId,
+        amountMinor: 120_000,
+        externalRef: "РМК-ПОЗИЦИИ",
+        basket: [
+          { productId: productA, qty: 3, unitPriceMinor: 20_000 },
+          { productId: productB, qty: 1, unitPriceMinor: 60_000 },
+        ],
+      })
+      .expect(201); // 5% → 60 points
+    const purchaseId = (await purchaseList()).items[0].id;
+
+    // One unit of A: 200₽ of the 1200₽ sale → 1/6 of 60 points.
+    const refund = await request(app.getHttpServer())
+      .post(`/v1/ops/purchases/${purchaseId}/refund`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ lines: [{ productId: productA, qty: 1 }], reason: "Возврат одной позиции" })
+      .expect(201);
+    expect(refund.body.refund.amountMinor).toBe(20_000);
+    expect(refund.body.refund.pointsReversed).toBe(10);
+    expect(await cardBalance()).toBe(50);
+
+    // More units than bought (3 bought, 1 already returned).
+    await request(app.getHttpServer())
+      .post(`/v1/ops/purchases/${purchaseId}/refund`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ lines: [{ productId: productA, qty: 3 }], reason: "Слишком много позиций" })
+      .expect(409);
+
+    // Amount and lines together are ambiguous.
+    await request(app.getHttpServer())
+      .post(`/v1/ops/purchases/${purchaseId}/refund`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ amountMinor: 10_000, lines: [{ productId: productA, qty: 1 }], reason: "И то и то" })
+      .expect(422);
+
+    // A purchase recorded without a basket refunds by amount only.
+    await accrueViaApi(50_000, "БЕЗ-КОРЗИНЫ");
+    const plain = (await purchaseList()).items.find(
+      (row: { externalRef: string }) => row.externalRef === "БЕЗ-КОРЗИНЫ",
+    );
+    await request(app.getHttpServer())
+      .post(`/v1/ops/purchases/${plain.id}/refund`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ lines: [{ productId: productA, qty: 1 }], reason: "Нет позиций в чеке" })
+      .expect(422);
+  });
+
+  it("full refund returns the points spent in the same sale and keeps invariants", async () => {
+    await accrueViaApi(100_000, "ПРОД-001"); // 50 points
+    const redemption = await request(app.getHttpServer())
+      .post("/v1/ops/redemptions")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId, purchaseAmountMinor: 100_000, pointsRequested: 20 })
+      .expect(201);
+    await ledger.completeRedemption(redemption.body.id);
+    expect(await cardBalance()).toBe(30);
+
+    // The cashier station completes the sale, linking the redemption to it.
+    await request(app.getHttpServer())
+      .post("/v1/ops/accruals")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({
+        memberId,
+        storeId,
+        amountMinor: 100_000,
+        externalRef: "ПРОД-002",
+        redemptionRequestId: redemption.body.id,
+      })
+      .expect(201);
+
+    const sale = (await purchaseList()).items.find(
+      (row: { externalRef: string }) => row.externalRef === "ПРОД-002",
+    );
+    expect(sale.spentPoints).toBe(20);
+
+    const refund = await request(app.getHttpServer())
+      .post(`/v1/ops/purchases/${sale.id}/refund`)
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ amountMinor: 100_000, reason: "Полный возврат чека" })
+      .expect(201);
+    expect(refund.body.refund.pointsReturned).toBe(20);
+    expect(refund.body.refund.pointsReversed).toBe(50);
+    // The first (unreturned) purchase keeps its points: +50 −20 +50 +20 −50.
+    expect(await cardBalance()).toBe(50);
+
+    // Ledger and point-lot invariants survive the refund chain.
+    const report = await ledger.reconciliation(tenantId);
+    expect(report.mismatchCount).toBe(0);
+    expect(report.lotsMismatchCount).toBe(0);
+  });
+
+  it("rejects linking a redemption from another member or an unconfirmed one", async () => {
+    await accrueViaApi(100_000, "СВЯЗЬ-001");
+    const other = await request(app.getHttpServer())
+      .post("/v1/members")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ phone: "79005556677" })
+      .expect(201);
+    await bindTelegramIdentity(other.body.member.id);
+
+    const pending = await request(app.getHttpServer())
+      .post("/v1/ops/redemptions")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId, purchaseAmountMinor: 100_000, pointsRequested: 10 })
+      .expect(201);
+
+    // Not confirmed yet — the link must be refused.
+    await request(app.getHttpServer())
+      .post("/v1/ops/accruals")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({
+        memberId,
+        storeId,
+        amountMinor: 10_000,
+        externalRef: "СВЯЗЬ-002",
+        redemptionRequestId: pending.body.id,
+      })
+      .expect(409);
+
+    // Confirmed, but another member's redemption.
+    await ledger.completeRedemption(pending.body.id);
+    await request(app.getHttpServer())
+      .post("/v1/ops/accruals")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({
+        memberId: other.body.member.id,
+        storeId,
+        amountMinor: 10_000,
+        externalRef: "СВЯЗЬ-003",
+        redemptionRequestId: pending.body.id,
+      })
+      .expect(422);
+  });
+
+  async function purchaseList(): Promise<{
+    items: {
+      id: string;
+      externalRef: string | null;
+      amountMinor: number;
+      accruedPoints: number;
+      refundablePoints: number;
+      refundableAmountMinor: number;
+      spentPoints: number;
+      basket: { productId: string; qty: number; unitPriceMinor: number }[] | null;
+    }[];
+    total: number;
+  }> {
+    const response = await request(app.getHttpServer())
+      .get(`/v1/ops/accounts/${memberId}/purchases`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .expect(200);
+    return response.body;
+  }
+
+  async function insertCatalogProducts(...externalIds: string[]): Promise<string[]> {
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    const ids: string[] = [];
+    for (const externalId of externalIds) {
+      const rows = (await client`
+        insert into moysklad_products (tenant_id, external_id, name, data_hash)
+        values (${tenantId}, ${externalId}, ${`Товар ${externalId}`}, ${`hash-${externalId}`})
+        returning id`) as { id: string }[];
+      ids.push(rows[0].id);
+    }
+    await client.end();
+    return ids;
+  }
 });

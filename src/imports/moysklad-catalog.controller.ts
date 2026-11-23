@@ -53,6 +53,7 @@ export class MoyskladCatalogController {
   async list(
     @Query("search") search: string | undefined,
     @Query("tenantId") tenantId: string | undefined,
+    @Query("group") group: string | undefined,
     @Query("limit") limit: string | undefined,
     @CurrentEmployee() actor: AuthenticatedEmployee,
   ) {
@@ -60,6 +61,25 @@ export class MoyskladCatalogController {
       actor.role === "super_admin"
         ? resolveCreationTenant(actor, tenantId)
         : (actor.tenantId as string);
-    return this.catalog.listForTenant(scope, search?.trim() || undefined, Number(limit) || 50);
+    return this.catalog.listForTenant(
+      scope,
+      search?.trim() || undefined,
+      Number(limit) || 50,
+      group?.trim() || undefined,
+    );
+  }
+
+  /** Distinct product groups — the РМК "Группы" side panel. */
+  @Get("groups")
+  @Roles("super_admin", "tenant_admin", "manager", "cashier")
+  async groups(
+    @Query("tenantId") tenantId: string | undefined,
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+  ) {
+    const scope =
+      actor.role === "super_admin"
+        ? resolveCreationTenant(actor, tenantId)
+        : (actor.tenantId as string);
+    return { groups: await this.catalog.groupsForTenant(scope) };
   }
 }

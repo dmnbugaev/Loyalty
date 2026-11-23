@@ -29,6 +29,20 @@
       "when": 1795286475271,
       "tag": "0003_workable_overlord",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795456084403,
+      "tag": "0004_gorgeous_sphinx",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1795456404581,
+      "tag": "0005_violet_human_cannonball",
+      "breakpoints": true
     }
   ]
 }

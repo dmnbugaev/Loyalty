@@ -253,6 +253,11 @@ export const purchases = pgTable(
     externalRef: text(),
     /** Purchase amount in kopecks. */
     amountMinor: bigint({ mode: "number" }).notNull(),
+    /**
+     * Optional basket lines recorded at accrual (cashier workstation sales):
+     * [{ productId, qty, unitPriceMinor }] — the basis for product refunds.
+     */
+    basket: jsonb(),
     purchasedAt: timestamp({ withTimezone: true, mode: "date" }).notNull(),
     recordedBy: uuid().references(() => employees.id, { onDelete: "set null" }),
     createdAt: createdAt(),
@@ -264,6 +269,44 @@ export const purchases = pgTable(
     index("purchases_member_idx").on(t.memberId, t.purchasedAt),
     index("purchases_store_idx").on(t.storeId, t.purchasedAt),
     check("purchases_amount_positive", sql`${t.amountMinor} > 0`),
+  ],
+);
+
+/**
+ * Refunds of a purchase (РМК «Возврат», Teyca parity): a sale can be
+ * returned in parts — by amount or by basket lines. Each row is one refund
+ * act; the ledger keeps compensating entries linked via related_entry_id,
+ * this table carries the money/line bookkeeping the caps are computed from.
+ */
+export const purchaseRefunds = pgTable(
+  "purchase_refunds",
+  {
+    id: id(),
+    tenantId: uuid()
+      .notNull()
+      .references(() => tenants.id, { onDelete: "restrict" }),
+    purchaseId: uuid()
+      .notNull()
+      .references(() => purchases.id, { onDelete: "restrict" }),
+    employeeId: uuid().references(() => employees.id, { onDelete: "set null" }),
+    /** Money returned to the buyer, kopecks. */
+    amountMinor: bigint({ mode: "number" }).notNull(),
+    /** Accrual points reversed by this refund (>= 0). */
+    pointsReversed: integer().notNull().default(0),
+    /** Spent points given back to the buyer by this refund (>= 0). */
+    pointsReturned: integer().notNull().default(0),
+    /** Returned lines [{ productId, qty }] of a product-based refund. */
+    lines: jsonb(),
+    reason: text(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("purchase_refunds_purchase_idx").on(t.purchaseId, t.createdAt),
+    check("purchase_refunds_amount_positive", sql`${t.amountMinor} > 0`),
+    check(
+      "purchase_refunds_points_non_negative",
+      sql`${t.pointsReversed} >= 0 and ${t.pointsReturned} >= 0`,
+    ),
   ],
 );
 
@@ -286,6 +329,11 @@ export const redemptionRequests = pgTable(
     /** Purchase amount in kopecks (what the redemption is applied to). */
     purchaseAmountMinor: bigint({ mode: "number" }).notNull(),
     pointsRequested: integer().notNull(),
+    /**
+     * Purchase the redemption belonged to, back-filled when the cashier
+     * station completes the sale (accrual) — drives refund compensation.
+     */
+    purchaseId: uuid().references(() => purchases.id, { onDelete: "set null" }),
     /**
      * Optional basket lines for minimum-price checks:
      * [{ productId, qty, unitPriceMinor }] referencing moysklad_products.
@@ -714,6 +762,8 @@ export const moyskladProducts = pgTable(
     externalId: text().notNull(),
     name: text().notNull(),
     article: text(),
+    /** Product folder (group) name from MoySklad; powers the РМК group panel. */
+    groupName: text(),
     /** "Минимальная цена" from MoySklad, kopecks; NULL when not set. */
     minPriceMinor: bigint({ mode: "number" }),
     /** First sale price of the product, kopecks; NULL when absent. */

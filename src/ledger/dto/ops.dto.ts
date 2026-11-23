@@ -37,6 +37,24 @@ export class AccrualDto {
   @Length(1, 64)
   externalRef?: string;
 
+  /**
+   * Basket lines recorded with the purchase (cashier workstation sales);
+   * required for later product-based refunds.
+   */
+  @IsOptional()
+  @ArrayMaxSize(100)
+  @ValidateNested({ each: true })
+  @Type(() => BasketLineDto)
+  basket?: BasketLineDto[];
+
+  /**
+   * Confirmed redemption that belonged to this sale (cashier station): the
+   * purchase is linked back to it so a refund can return the spent points.
+   */
+  @IsOptional()
+  @IsUUID()
+  redemptionRequestId?: string;
+
   @IsOptional()
   @IsDateString()
   purchasedAt?: string;
@@ -104,6 +122,39 @@ export class RedemptionDto {
 export class RefundDto {
   @IsUUID()
   accrualEntryId!: string;
+
+  @IsString()
+  @MinLength(5)
+  @Length(5, 500)
+  reason!: string;
+}
+
+/** One returned basket line of a product-based refund (РМК «Возврат»). */
+export class RefundLineDto {
+  @IsUUID()
+  productId!: string;
+
+  /** Units returned; 0 lines are simply omitted by the client. */
+  @IsInt()
+  @Min(1)
+  @Max(1000)
+  qty!: number;
+}
+
+/** Refund a purchase by amount or by basket lines, Teyca-РМК style. */
+export class RefundPurchaseDto {
+  /** Return amount in kopecks; mutually exclusive with lines. */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  amountMinor?: number;
+
+  /** Product lines to return; the amount is computed from the basket. */
+  @IsOptional()
+  @ArrayMaxSize(100)
+  @ValidateNested({ each: true })
+  @Type(() => RefundLineDto)
+  lines?: RefundLineDto[];
 
   @IsString()
   @MinLength(5)

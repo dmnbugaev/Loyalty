@@ -22,7 +22,7 @@ import { MoyskladCatalogService } from "../imports/moysklad-catalog.service.js";
 import { MembersService, type MemberCard } from "../members/members.service.js";
 import { LedgerService } from "./ledger.service.js";
 import { TierProgressService } from "./tier-progress.service.js";
-import { AdjustDto, AccrualDto, BasketLineDto, CancelRedemptionDto, RedemptionDto, RefundDto } from "./dto/ops.dto.js";
+import { AdjustDto, AccrualDto, BasketLineDto, CancelRedemptionDto, RedemptionDto, RefundDto, RefundPurchaseDto } from "./dto/ops.dto.js";
 import { minPriceCapPoints } from "./rules-engine.js";
 import { IsString, Length } from "class-validator";
 import { VerificationService } from "../verification/verification.service.js";
@@ -86,6 +86,8 @@ export class OpsController {
       employeeId: actor.id,
       amountMinor: dto.amountMinor,
       externalRef: dto.externalRef ?? null,
+      basket: dto.basket ?? null,
+      redemptionRequestId: dto.redemptionRequestId ?? null,
       purchasedAt: dto.purchasedAt ? new Date(dto.purchasedAt) : undefined,
       idempotencyKey: dto.idempotencyKey ?? null,
       source: actor.role === "cashier" ? "cashier_panel" : "admin_panel",
@@ -278,6 +280,61 @@ export class OpsController {
     const card = await this.membersService.findById(memberId);
     assertTenantAccess(actor, card.member.tenantId);
     return this.tierProgress.forAccount(card.member.tenantId, memberId, card.account.id);
+  }
+
+  /** The member's purchases with refund state — the РМК «Возврат» picker. */
+  @Get("accounts/:memberId/purchases")
+  @Roles("super_admin", "tenant_admin", "manager", "cashier")
+  async purchases(
+    @Param("memberId", ParseUUIDPipe) memberId: string,
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+    @Query("page", new DefaultValuePipe(1), ParseIntPipe) page = 1,
+    @Query("limit", new DefaultValuePipe(20), ParseIntPipe) limit = 20,
+  ) {
+    const card = await this.membersService.findById(memberId);
+    assertTenantAccess(actor, card.member.tenantId);
+    return this.ledger.purchasesForAccount(
+      memberId,
+      Math.max(1, page),
+      Math.min(100, Math.max(1, limit)),
+    );
+  }
+
+  /** Refund a purchase by amount or basket lines, Teyca-РМК style. */
+  @Post("purchases/:purchaseId/refund")
+  @Roles("super_admin", "tenant_admin", "manager", "cashier")
+  async refundPurchase(
+    @Param("purchaseId", ParseUUIDPipe) purchaseId: string,
+    @Body() dto: RefundPurchaseDto,
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+  ) {
+    // Tenant check must happen before the mutation.
+    const purchase = await this.ledger.findPurchase(purchaseId);
+    const card = await this.membersService.findById(purchase.memberId);
+    assertTenantAccess(actor, card.member.tenantId);
+    await this.assertStoreAccess(actor, purchase.storeId);
+
+    const result = await this.ledger.refundPurchase(purchaseId, {
+      employeeId: actor.id,
+      amountMinor: dto.amountMinor,
+      lines: dto.lines,
+      reason: dto.reason,
+      source: actor.role === "cashier" ? "cashier_panel" : "admin_panel",
+    });
+    this.audit.record({
+      actor,
+      tenantId: card.member.tenantId,
+      action: "ops.purchase_refund",
+      entityType: "purchase",
+      entityId: purchaseId,
+      details: {
+        amountMinor: result.refund.amountMinor,
+        pointsReversed: result.refund.pointsReversed,
+        pointsReturned: result.refund.pointsReturned,
+        reason: dto.reason,
+      },
+    });
+    return result;
   }
 
   private async resolveMember(

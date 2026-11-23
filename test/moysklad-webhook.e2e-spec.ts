@@ -73,7 +73,8 @@ describe("MoySklad webhooks (e2e)", () => {
           webhookStore.delete(webhookItem[1]);
           return { ok: true, status: 200, text: async () => "" };
         }
-        const match = /\/entity\/([a-z]+)\/([0-9a-f-]+)\/?$/i.exec(url);
+        // Entity pulls may carry a query string (productById expands productFolder).
+        const match = /\/entity\/([a-z]+)\/([0-9a-f-]+)\/?(\?.*)?$/i.exec(url);
         if (match && entityStore.has(`${match[1]}/${match[2]}`)) {
           return {
             ok: true,
