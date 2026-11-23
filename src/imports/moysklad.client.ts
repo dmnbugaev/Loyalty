@@ -1,4 +1,5 @@
 import { Inject, Injectable, ServiceUnavailableException } from "@nestjs/common";
+import { domainToASCII } from "node:url";
 
 /** Injectable fetch so tests can stub the MoySklad API. */
 export const MOYSKLAD_FETCH = Symbol("MOYSKLAD_FETCH");
@@ -75,6 +76,18 @@ function moyskladToken(slug: string): string {
     throw new ServiceUnavailableException(`МойСклад token is not configured for ${slug}`);
   }
   return token.trim();
+}
+
+/**
+ * Normalizes a public base URL for webhook registration: Cyrillic domains
+ * (loyal.бункер-табак.рф) are converted to punycode so MoySklad always
+ * receives an ASCII https URL.
+ */
+export function toAsciiBaseUrl(baseUrl: string): string {
+  const url = new URL(baseUrl);
+  const ascii = domainToASCII(url.hostname);
+  if (ascii) url.hostname = ascii;
+  return url.toString().replace(/\/$/, "");
 }
 
 /** The URL secret of the incoming webhook endpoint for this network. */
@@ -259,7 +272,7 @@ export class MoySkladClient {
   ): Promise<{ registered: number; skipped: number; webhooks: MsWebhookRow[] }> {
     const token = moyskladToken(slug);
     const secret = moyskladWebhookSecret(slug);
-    const target = `${baseUrl.replace(/\/+$/, "")}/v1/webhooks/moysklad/${secret}`;
+    const target = `${toAsciiBaseUrl(baseUrl)}/v1/webhooks/moysklad/${secret}`;
 
     const existing = await this.webhooksList(slug);
     let registered = 0;

@@ -52,7 +52,9 @@ export class MoyskladWebhookAdminController {
   ) {
     const tenantId = resolveCreationTenant(actor, dto.tenantId);
     const tenant = await this.tenants.findById(tenantId);
-    const baseUrl = dto.baseUrl?.trim() || process.env.MOYSKLAD_WEBHOOK_URL_BASE;
+    const perTenant = `MOYSKLAD_WEBHOOK_URL_BASE_${tenant.slug.toUpperCase().replace(/-/g, "_")}`;
+    const baseUrl =
+      dto.baseUrl?.trim() || process.env[perTenant] || process.env.MOYSKLAD_WEBHOOK_URL_BASE;
     if (!baseUrl || !baseUrl.startsWith("https://")) {
       throw new NotFoundException(
         "baseUrl обязателен (https) — передайте явно или задайте MOYSKLAD_WEBHOOK_URL_BASE",

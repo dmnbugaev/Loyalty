@@ -346,6 +346,18 @@ describe("MoySklad webhooks (e2e)", () => {
     expect(afterDelete.body.items).toHaveLength(5);
   });
 
+  it("Cyrillic domain is registered as punycode", async () => {
+    const register = await request(app.getHttpServer())
+      .post("/v1/moysklad/webhooks")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ tenantId: bunkerId, baseUrl: "https://loyal.бункер-табак.рф" })
+      .expect(201);
+    expect(register.body.registered).toBe(6);
+    for (const webhook of register.body.webhooks) {
+      expect(webhook.url).toMatch(/^https:\/\/loyal\.xn----8sbabcv8afu6axg\.xn--p1ai\/v1\/webhooks\/moysklad\//);
+    }
+  });
+
   it("webhook registration requires an https baseUrl", async () => {
     await request(app.getHttpServer())
       .post("/v1/moysklad/webhooks")
