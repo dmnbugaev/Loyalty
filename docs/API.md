@@ -131,10 +131,85 @@ GET /v1/integrations/website/history?tenantSlug=prohook&phone=…&limit=20
   `priority` — активен один.
 - `redemption_cap`: `maxPercentOfPurchase?` (доля покупки, %),
   `maxPointsPerPurchase?`.
+- `welcome_bonus` (этап H, ADR 0009): `points` — приветственные баллы,
+  один раз при ручном создании покупателя (касса/панель); импорт и вебхуки
+  их не выдают.
 - Активная акция с правилом `accrual_percent` для магазина перекрывает
   базовое правило; версия акции фиксируется в проводке.
 - Нет активного правила — начисление невозможно (422): баллы не
   начисляются «по умолчанию».
+
+
+## Этап H: РМК, возвраты по чеку, экспорт
+
+### Корзина при начислении (для возвратов по товарам)
+
+`POST /v1/ops/accruals` принимает необязательные `basket` (те же позиции,
+что при списании) и `redemptionRequestId` — подтверждённое списание этой же
+продажи: покупка связывается с заявкой (`redemption_requests.purchase_id`),
+чтобы возврат вернул покупателю списанные баллы. Продажа «на сумму» без
+номера чека получает сгенерированный `externalRef` (`РМК-…`), чтобы покупка
+существовала и была доступна для возврата.
+
+### Покупки покупателя (выбор чека в РМК «Возврат»)
+
+```
+GET /v1/ops/accounts/:memberId/purchases?page=&limit=
+→ 200 { "items": [ { "id", "purchasedAt", "storeName", "storeCity",
+       "externalRef", "amountMinor", "accruedPoints", "spentPoints",
+       "refundedAmountMinor", "refundedPoints", "returnedPoints",
+       "refundablePoints", "refundableAmountMinor",
+       "basket": [ { "productId", "qty", "unitPriceMinor" } ] | null,
+       "returnedQty": { "<productId>": <qty> } } ], "total", "page", "limit" }
+```
+
+### Возврат по чеку (частичный или полный)
+
+```
+POST /v1/ops/purchases/:purchaseId/refund
+  { "amountMinor": 50000 }                     // возврат на сумму
+  | { "lines": [ { "productId", "qty" } ] }    // возврат по товарам (сумма из корзины)
+  + "reason" (5..500 символов)
+→ 201 { "refund": { "id", "amountMinor", "pointsReversed", "pointsReturned",
+                    "lines", "createdAt" },
+        "entries": [ …проводки… ] }
+```
+
+Роли: cashier/manager/tenant_admin/super_admin. Семантика: пропорциональный
+откат начисления (`баллы × сумма возврата / сумма чека`, не больше ещё не
+возвращённого), возврат списанных в этой продаже баллов (партия на 3 мес),
+компенсирующие проводки — ничего не удаляется (ADR 0005), инварианты
+`баланс = Σ проводок = Σ партий` сохраняются. Превышение остатка чека или
+количества по позиции → 409; «сумма + позиции» или «ни то ни другое» → 422.
+Каждый акт возврата фиксируется в `purchase_refunds`. Старый
+`POST /v1/ops/refunds` (полный возврат проводки) остаётся для совместимости.
+
+### Сводка для карточки покупателя
+
+```
+GET /v1/ops/accounts/:memberId/summary
+→ 200 { "purchasesCount", "totalSpendMinor", "avgCheckMinor", "lastPurchaseAt", "entriesCount" }
+```
+
+### Экспорт «Экспорт данных» (XLSX)
+
+```
+GET /v1/admin/export/members                       // вся база покупателей с балансами
+GET /v1/admin/export/operations?memberId&from&to   // журнал операций (XLSX)
+→ 200 application/vnd…spreadsheetml.sheet, Content-Disposition: attachment
+```
+
+Роли: manager и выше; суперадмин указывает `tenantId`. Лимит выгрузки
+операций — 100 000 строк.
+
+### Каталог МойСклад: группы товаров
+
+```
+GET /v1/moysklad/products/groups          → { "groups": [ "Жижа", … ] }
+GET  /v1/moysklad/products?group=&search= // фильтр по группе (панель «Группы» РМК)
+```
+
+Группа синхронизируется из `productFolder` (expand=productFolder).
 
 ## Этап G: статус «Лои», срок годности, МойСклад
 

@@ -78,9 +78,10 @@ erDiagram
 | Таблица | Назначение / ключевые поля |
 | --- | --- |
 | `accounts` | бонусные счета: 1:1 с member, `tenant_id`, `status`, `balance_points integer >= 0`. Инвариант: `balance_points = Σ points` по ledger_entries |
-| `purchases` | ручные записи о покупках: `external_ref` (номер чека; уникален в рамках `(tenant_id, store_id)` — защита от повторного начисления), `amount_minor bigint` (копейки), `purchased_at`, `recorded_by` |
+| `purchases` | ручные записи о покупках: `external_ref` (номер чека; уникален в рамках `(tenant_id, store_id)` — защита от повторного начисления), `amount_minor bigint` (копейки), `basket` jsonb (позиции продажи РМК — база возврата по товарам, этап H), `purchased_at`, `recorded_by` |
 | `ledger_entries` | append-only проводки: `entry_type` (accrual/redemption/refund/adjustment/expire/import_opening), `points` (целое со знаком ≠ 0), `balance_before`, `balance_after` + CHECK `balance_after = balance_before + points`, `store_id`, `employee_id`, `source`, `idempotency_key` (уникальный partial), `related_entry_id` (компенсация), `reason` (для adjustment), `rule_snapshot` jsonb (версия правила на момент применения), ссылки на purchase/redemption_request |
-| `redemption_requests` | заявки на списание: `account_id`, `store_id`, `employee_id`, `purchase_amount_minor`, `points_requested`, `basket` jsonb (позиции для проверки мин. цен), `min_price_cap_points` (зафиксированный потолок, ADR 0008), `status` (pending_verification/confirmed/cancelled/expired/rejected), `expires_at`, `idempotency_key` |
+| `redemption_requests` | заявки на списание: `account_id`, `store_id`, `employee_id`, `purchase_amount_minor`, `points_requested`, `basket` jsonb (позиции для проверки мин. цен), `min_price_cap_points` (зафиксированный потолок, ADR 0008), `status` (pending_verification/confirmed/cancelled/expired/rejected), `expires_at`, `idempotency_key`, `purchase_id` (ссылка назад на покупку продажи РМК — для возврата списанных баллов, этап H) |
+| `purchase_refunds` | акты возврата по чеку (этап H): `purchase_id`, `amount_minor`, `points_reversed` (откат начисления), `points_returned` (возврат списанных), `lines` jsonb (возвращённые позиции), `reason`; из сумм строки считаются допустимые остатки возврата |
 | `verification_challenges` | коды подтверждения: `redemption_request_id`, `channel`, `member_identity_id`, `code_hash` (только хеш!), `attempts_used`/`max_attempts`, `expires_at`, `consumed_at`; partial unique «один активный код на заявку» |
 | `verification_attempts` | журнал попыток (ok/wrong_code/expired/no_attempts/cancelled + ip) |
 | `member_period_stats` | траты месяца (ADR 0006): PK (member, период 'YYYY-MM'), `spend_minor bigint` — только денежная часть покупок; инкремент в транзакции проводки accrue |
@@ -158,6 +159,28 @@ COMMIT
 `balance < points_requested` и завершится безопасным отказом. Повтор POST —
 idempotency_key. Истёкшие заявки/коды закрывает sweeper-задача
 (`@nestjs/schedule`).
+
+### Возврат по чеку (РМК, этап H; частичный или полный)
+
+```
+BEGIN
+  1. SELECT * FROM purchases … FOR UPDATE; поиск account по member
+  2. SELECT … FOR UPDATE accounts (сериализация, как в accrue)
+  3. Сумма возврата: из корзины (Σ qty × цена позиции, с учётом уже
+     возвращённого по каждой позиции) либо прямая; контроль «не больше
+     остатка чека» по Σ purchase_refunds.amount_minor
+  4. Сначала ВОЗВРАТ списанных баллов этой продажи:
+     по redemption_requests.purchase_id = чек, status = confirmed →
+     компенсирующая проводка adjustment +points (своя партия на 3 мес,
+     ADR 0007), пропорционально сумме возврата — баланс растёт первым,
+     чтобы полный возврат не упёрся в нехватку баллов
+  5. Откат начисления: проводка refund −points = round(баллы × сумма
+     возврата / сумма чека), не больше ещё не откаченного; партия своей
+     проводки гасится первой, остаток FIFO
+  6. INSERT INTO purchase_refunds (акт возврата: суммы, позиции, причина)
+  7. audit_logs
+COMMIT — инварианты balance = Σ ledger = Σ активных партий сохраняются
+```
 
 ### Сгорание партий (sweeper, ежечасно; ADR 0007)
 
