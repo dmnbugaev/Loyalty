@@ -19,6 +19,7 @@ import {
 import { validateEnv } from "./config/env.validation.js";
 import { DatabaseModule } from "./database/database.module.js";
 import { EmployeesModule } from "./employees/employees.module.js";
+import { ExportsModule } from "./exports/exports.module.js";
 import { IntegrationsModule } from "./integrations/integrations.module.js";
 import { ImportsModule } from "./imports/imports.module.js";
 import { MoyskladWebhookModule } from "./imports/moysklad-webhook.module.js";
@@ -72,6 +73,7 @@ const maybeServeAdmin = existsSync(join(adminDist, "index.html"))
     EmployeesModule,
     AuthModule,
     IntegrationsModule,
+    ExportsModule,
     ImportsModule,
     MoyskladWebhookModule,
     HealthModule,
