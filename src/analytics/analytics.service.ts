@@ -1,16 +1,7 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { and, eq, gte, lte, sql } from "drizzle-orm";
 import { DB, type Db } from "../database/database.module.js";
-import {
-  accounts,
-  ledgerEntries,
-  memberIdentities,
-  members,
-  promotions,
-  purchaseRefunds,
-  purchases,
-  tenants,
-} from "../database/schema.js";
+import { accounts, ledgerEntries, members, promotions } from "../database/schema.js";
 import { PromotionsService } from "../promotions/promotions.service.js";
 
 export interface AnalyticsRange {
