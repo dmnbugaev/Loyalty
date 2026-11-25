@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Inject,
   Injectable,
@@ -9,6 +10,7 @@ import {
 import { and, eq, inArray, lte, sql } from "drizzle-orm";
 import { DB, type Db } from "../database/database.module.js";
 import {
+  promotionCombinations,
   promotions,
   promotionRules,
   promotionStores,
@@ -16,6 +18,7 @@ import {
   systemSettings,
   tenants,
 } from "../database/schema.js";
+import type { CombinationMode } from "./promotion-combination.js";
 import type {
   CreatePromotionDto,
   PromotionStatus,
@@ -23,6 +26,8 @@ import type {
 } from "./dto/promotion.dto.js";
 
 export type PromotionRow = typeof promotions.$inferSelect;
+/** A list row plus the size of its `selected`-mode partner list. */
+export type PromotionListItem = PromotionRow & { combinesWithCount: number };
 export const SLOT_SETTINGS_KEY = "promotions.max_active";
 const SLOT_DEFAULT = 20;
 
@@ -39,6 +44,8 @@ const TRANSITIONS: Record<PromotionStatus, PromotionStatus[]> = {
 export interface PromotionDetail extends PromotionRow {
   storeIds: string[];
   rules: { ruleType: string; parameters: Record<string, unknown> }[];
+  /** Partner ids for the `selected` combination mode (ADR 0011). */
+  combinesWith: string[];
 }
 
 @Injectable()
@@ -111,6 +118,7 @@ export class PromotionsService implements OnModuleInit {
     createdBy: string,
   ): Promise<PromotionDetail> {
     this.validatePeriod(dto.startsAt, dto.endsAt);
+    this.validateCombination(dto.combinationMode ?? "none", dto.combinesWith);
     const promotion = await this.db.transaction(async (tx) => {
       const [row] = await tx
         .insert(promotions)
@@ -122,13 +130,16 @@ export class PromotionsService implements OnModuleInit {
           endsAt: dto.endsAt ? new Date(dto.endsAt) : null,
           timezone: dto.timezone ?? "Europe/Moscow",
           priority: dto.priority ?? 100,
-          stackable: dto.stackable ?? false,
+          combinationMode: dto.combinationMode ?? "none",
           limits: (dto.limits ?? {}) as Record<string, unknown>,
           audience: (dto.audience ?? {}) as Record<string, unknown>,
           createdBy,
         })
         .returning();
       await this.replaceStoresAndRules(tx, row.id, dto.storeIds ?? [], dto.rules);
+      if (dto.combinesWith !== undefined && dto.combinesWith.length > 0) {
+        await this.replaceCombinations(tx, tenantId, row.id, dto.combinesWith);
+      }
       return row;
     });
     return this.findById(promotion.id);
@@ -137,7 +148,7 @@ export class PromotionsService implements OnModuleInit {
   async findById(id: string): Promise<PromotionDetail> {
     const [row] = await this.db.select().from(promotions).where(eq(promotions.id, id)).limit(1);
     if (!row) throw new NotFoundException("Promotion not found");
-    const [storeRows, ruleRows] = await Promise.all([
+    const [storeRows, ruleRows, partnerRows] = await Promise.all([
       this.db
         .select({ storeId: promotionStores.storeId })
         .from(promotionStores)
@@ -146,6 +157,10 @@ export class PromotionsService implements OnModuleInit {
         .select({ ruleType: promotionRules.ruleType, parameters: promotionRules.parameters })
         .from(promotionRules)
         .where(eq(promotionRules.promotionId, id)),
+      this.db
+        .select({ allowedPromotionId: promotionCombinations.allowedPromotionId })
+        .from(promotionCombinations)
+        .where(eq(promotionCombinations.promotionId, id)),
     ]);
     return {
       ...row,
@@ -154,16 +169,30 @@ export class PromotionsService implements OnModuleInit {
         ruleType: r.ruleType,
         parameters: r.parameters as Record<string, unknown>,
       })),
+      combinesWith: partnerRows.map((p) => p.allowedPromotionId),
     };
   }
 
-  async list(tenantId: string | null, status?: string): Promise<PromotionRow[]> {
+  async list(tenantId: string | null, status?: string): Promise<PromotionListItem[]> {
     const rows = await this.db
       .select()
       .from(promotions)
       .where(tenantId ? eq(promotions.tenantId, tenantId) : undefined)
       .orderBy(promotions.priority, promotions.createdAt);
-    return status ? rows.filter((r) => r.status === status) : rows;
+    const combinationRows = await this.db
+      .select({ promotionId: promotionCombinations.promotionId })
+      .from(promotionCombinations)
+      .innerJoin(promotions, eq(promotions.id, promotionCombinations.promotionId))
+      .where(tenantId ? eq(promotions.tenantId, tenantId) : undefined);
+    const counts = new Map<string, number>();
+    for (const row of combinationRows) {
+      counts.set(row.promotionId, (counts.get(row.promotionId) ?? 0) + 1);
+    }
+    const items: PromotionListItem[] = rows.map((row) => ({
+      ...row,
+      combinesWithCount: counts.get(row.id) ?? 0,
+    }));
+    return status ? items.filter((r) => r.status === status) : items;
   }
 
   async update(id: string, dto: UpdatePromotionDto): Promise<PromotionDetail> {
@@ -175,6 +204,16 @@ export class PromotionsService implements OnModuleInit {
       dto.startsAt !== undefined ? (dto.startsAt ?? undefined) : undefined,
       dto.endsAt !== undefined ? (dto.endsAt ?? undefined) : undefined,
     );
+    // Effective combination settings: a bare mode switch to "selected" keeps
+    // the current partner list; switching away clears it (ADR 0011).
+    const mode = (dto.combinationMode ?? current.combinationMode) as CombinationMode;
+    let partners: string[] | undefined;
+    if (dto.combinesWith !== undefined) {
+      partners = dto.combinesWith;
+    } else if (dto.combinationMode !== undefined) {
+      partners = dto.combinationMode === "selected" ? current.combinesWith : [];
+    }
+    this.validateCombination(mode, partners);
     await this.db.transaction(async (tx) => {
       await tx
         .update(promotions)
@@ -188,7 +227,7 @@ export class PromotionsService implements OnModuleInit {
             ? { endsAt: dto.endsAt ? new Date(dto.endsAt) : null }
             : {}),
           ...(dto.priority !== undefined ? { priority: dto.priority } : {}),
-          ...(dto.stackable !== undefined ? { stackable: dto.stackable } : {}),
+          ...(dto.combinationMode !== undefined ? { combinationMode: dto.combinationMode } : {}),
           ...(dto.limits !== undefined ? { limits: dto.limits } : {}),
           ...(dto.audience !== undefined ? { audience: dto.audience } : {}),
           version: current.version + 1,
@@ -202,6 +241,9 @@ export class PromotionsService implements OnModuleInit {
           dto.storeIds ?? current.storeIds,
           dto.rules ?? current.rules,
         );
+      }
+      if (partners !== undefined) {
+        await this.replaceCombinations(tx, current.tenantId, id, partners);
       }
     });
     return this.findById(id);
@@ -238,7 +280,8 @@ export class PromotionsService implements OnModuleInit {
         startsAt: source.startsAt?.toISOString(),
         endsAt: source.endsAt?.toISOString(),
         priority: source.priority,
-        stackable: source.stackable,
+        combinationMode: source.combinationMode as CombinationMode,
+        combinesWith: source.combinesWith,
         limits: source.limits as Record<string, unknown>,
         audience: source.audience as Record<string, unknown>,
         storeIds: source.storeIds,
@@ -321,6 +364,45 @@ export class PromotionsService implements OnModuleInit {
     if (startsAt && endsAt && new Date(endsAt) <= new Date(startsAt)) {
       throw new ConflictException("endsAt must be after startsAt");
     }
+  }
+
+  /** Combination settings must be consistent (ADR 0011). */
+  private validateCombination(
+    mode: CombinationMode,
+    partnerIds?: string[],
+  ): void {
+    if (partnerIds !== undefined && partnerIds.length > 0 && mode !== "selected") {
+      throw new BadRequestException("combinesWith requires combinationMode 'selected'");
+    }
+    if (mode === "selected" && (partnerIds === undefined || partnerIds.length === 0)) {
+      throw new BadRequestException("combinationMode 'selected' needs at least one partner");
+    }
+  }
+
+  /** Replace the partner rows of a `selected`-mode promotion, tenant-checked. */
+  private async replaceCombinations(
+    tx: Db,
+    tenantId: string,
+    promotionId: string,
+    partnerIds: string[],
+  ): Promise<void> {
+    if (partnerIds.includes(promotionId)) {
+      throw new BadRequestException("A promotion cannot combine with itself");
+    }
+    await tx
+      .delete(promotionCombinations)
+      .where(eq(promotionCombinations.promotionId, promotionId));
+    if (partnerIds.length === 0) return;
+    const known = await tx
+      .select({ id: promotions.id })
+      .from(promotions)
+      .where(and(eq(promotions.tenantId, tenantId), inArray(promotions.id, partnerIds)));
+    if (known.length !== partnerIds.length) {
+      throw new BadRequestException("Some combination partners do not exist in this network");
+    }
+    await tx
+      .insert(promotionCombinations)
+      .values(partnerIds.map((allowedPromotionId) => ({ promotionId, allowedPromotionId })));
   }
 
   private async replaceStoresAndRules(

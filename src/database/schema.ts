@@ -674,7 +674,8 @@ export const promotions = pgTable(
     endsAt: timestamp({ withTimezone: true, mode: "date" }),
     timezone: text().notNull().default("Europe/Moscow"),
     priority: integer().notNull().default(100),
-    stackable: boolean().notNull().default(false),
+    /** Stacking mode: none = exclusive, all = stacks with any promotion, selected = see promotion_combinations. */
+    combinationMode: text().notNull().default("none"),
     /** Per-member and total usage limits. */
     limits: jsonb().notNull().default(sql`'{}'::jsonb`),
     /** Audience segments (e.g. birth-month, new members). */
@@ -691,7 +692,29 @@ export const promotions = pgTable(
       "promotions_status",
       sql`${t.status} in ('draft', 'scheduled', 'active', 'suspended', 'finished', 'archived')`,
     ),
+    check("promotions_combination_mode", sql`${t.combinationMode} in ('none', 'all', 'selected')`),
     check("promotions_period", sql`${t.startsAt} is null or ${t.endsAt} is null or ${t.endsAt} > ${t.startsAt}`),
+  ],
+);
+
+/**
+ * Partners of a `selected`-mode promotion: the promotions it may stack with.
+ * Pairwise stacking still requires the other side to allow this promotion
+ * too (both sides must allow, see ADR 0011).
+ */
+export const promotionCombinations = pgTable(
+  "promotion_combinations",
+  {
+    promotionId: uuid()
+      .notNull()
+      .references(() => promotions.id, { onDelete: "cascade" }),
+    allowedPromotionId: uuid()
+      .notNull()
+      .references(() => promotions.id, { onDelete: "cascade" }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.promotionId, t.allowedPromotionId] }),
+    index("promotion_combinations_allowed_idx").on(t.allowedPromotionId),
   ],
 );
 
@@ -742,7 +765,7 @@ export const promotionApplications = pgTable(
     appliedAt: timestamp({ withTimezone: true, mode: "date" }).notNull().defaultNow(),
   },
   (t) => [
-    uniqueIndex("promotion_applications_entry_key").on(t.ledgerEntryId),
+    index("promotion_applications_entry_idx").on(t.ledgerEntryId),
     index("promotion_applications_promotion_idx").on(t.promotionId, t.memberId),
     index("promotion_applications_member_idx").on(t.memberId),
   ],

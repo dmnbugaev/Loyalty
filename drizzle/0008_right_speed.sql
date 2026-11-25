@@ -1,0 +1,2 @@
+ALTER TABLE "promotions" ADD COLUMN "combination_mode" text DEFAULT 'none' NOT NULL;--> statement-breakpoint
+ALTER TABLE "promotions" ADD CONSTRAINT "promotions_combination_mode" CHECK ("promotions"."combination_mode" in ('none', 'all', 'selected'));

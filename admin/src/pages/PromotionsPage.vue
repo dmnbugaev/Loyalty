@@ -13,8 +13,16 @@ interface Promotion {
   startsAt: string | null;
   endsAt: string | null;
   priority: number;
+  combinationMode: string;
+  combinesWithCount: number;
   version: number;
   createdAt: string;
+}
+
+interface PromotionDetail extends Promotion {
+  storeIds: string[];
+  combinesWith: string[];
+  rules: { ruleType: string; parameters: { percent?: number } }[];
 }
 
 interface SlotsReport {
@@ -34,6 +42,12 @@ const statusLabel: Record<string, string> = {
   archived: "в архиве",
 };
 
+const combinationLabel: Record<string, string> = {
+  none: "ни с чем",
+  all: "со всеми",
+  selected: "с выбранными",
+};
+
 const promotions = ref<Promotion[]>([]);
 const slots = ref<SlotsReport | null>(null);
 const stores = ref<Store[]>([]);
@@ -41,12 +55,16 @@ const filterStatus = ref("");
 const error = ref("");
 const actionError = ref("");
 const drawerOpen = ref(false);
+const editingId = ref<string | null>(null);
 
 const title = ref("");
 const percent = ref("10");
 const startsAt = ref("");
 const endsAt = ref("");
 const selectedStores = ref<string[]>([]);
+const priority = ref("100");
+const combinationMode = ref("none");
+const selectedPartners = ref<string[]>([]);
 const busy = ref(false);
 
 async function load(): Promise<void> {
@@ -66,29 +84,95 @@ onMounted(async () => {
   try {
     stores.value = await api.get<Store[]>("/v1/stores?includeClosed=true");
   } catch {
-    // Stores list is only needed for the create form.
+    // Stores list is only needed for the form.
   }
 });
 
-async function createPromotion(): Promise<void> {
+function toLocalInput(iso: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  const pad = (n: number): string => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function openCreate(): void {
+  actionError.value = "";
+  editingId.value = null;
+  title.value = "";
+  percent.value = "10";
+  startsAt.value = "";
+  endsAt.value = "";
+  selectedStores.value = [];
+  priority.value = "100";
+  combinationMode.value = "none";
+  selectedPartners.value = [];
+  drawerOpen.value = true;
+}
+
+async function openEdit(promotion: Promotion): Promise<void> {
+  actionError.value = "";
+  try {
+    const detail = await api.get<PromotionDetail>(`/v1/promotions/${promotion.id}`);
+    editingId.value = detail.id;
+    title.value = detail.title;
+    const rule = detail.rules.find((r) => r.ruleType === "accrual_percent");
+    percent.value = rule && rule.parameters.percent !== undefined ? String(rule.parameters.percent) : "";
+    startsAt.value = toLocalInput(detail.startsAt);
+    endsAt.value = toLocalInput(detail.endsAt);
+    selectedStores.value = [...detail.storeIds];
+    priority.value = String(detail.priority);
+    combinationMode.value = detail.combinationMode;
+    selectedPartners.value = [...detail.combinesWith];
+    drawerOpen.value = true;
+  } catch (e) {
+    actionError.value = e instanceof Error ? e.message : "Ошибка загрузки акции";
+  }
+}
+
+/** Other promotions of the network — candidates for the selected mode. */
+const partnerOptions = computed(() =>
+  promotions.value.filter((p) => p.id !== editingId.value),
+);
+
+const combinationInvalid = computed(
+  () => combinationMode.value === "selected" && selectedPartners.value.length === 0,
+);
+
+async function submitPromotion(): Promise<void> {
   actionError.value = "";
   busy.value = true;
   try {
-    await api.post("/v1/promotions", {
-      title: title.value,
+    const dates = {
       ...(startsAt.value ? { startsAt: new Date(startsAt.value).toISOString() } : {}),
       ...(endsAt.value ? { endsAt: new Date(endsAt.value).toISOString() } : {}),
-      storeIds: selectedStores.value,
-      rules: [{ ruleType: "accrual_percent", parameters: { percent: Number(percent.value) } }],
-    });
+    };
+    if (editingId.value) {
+      await api.patch(`/v1/promotions/${editingId.value}`, {
+        title: title.value,
+        ...(percent.value !== ""
+          ? { rules: [{ ruleType: "accrual_percent", parameters: { percent: Number(percent.value) } }] }
+          : {}),
+        ...dates,
+        storeIds: selectedStores.value,
+        priority: Number(priority.value) || 100,
+        combinationMode: combinationMode.value,
+        ...(combinationMode.value === "selected" ? { combinesWith: selectedPartners.value } : {}),
+      });
+    } else {
+      await api.post("/v1/promotions", {
+        title: title.value,
+        ...dates,
+        storeIds: selectedStores.value,
+        priority: Number(priority.value) || 100,
+        combinationMode: combinationMode.value,
+        ...(combinationMode.value === "selected" ? { combinesWith: selectedPartners.value } : {}),
+        rules: [{ ruleType: "accrual_percent", parameters: { percent: Number(percent.value) } }],
+      });
+    }
     drawerOpen.value = false;
-    title.value = "";
-    startsAt.value = "";
-    endsAt.value = "";
-    selectedStores.value = [];
     await load();
   } catch (e) {
-    actionError.value = e instanceof Error ? e.message : "Ошибка создания";
+    actionError.value = e instanceof Error ? e.message : "Ошибка сохранения";
   } finally {
     busy.value = false;
   }
@@ -114,8 +198,36 @@ async function clone(id: string): Promise<void> {
   }
 }
 
+/**
+ * Explicit priority (ADR 0011): move a promotion one step up/down by
+ * taking the neighbour's priority ± 1. Works even when priorities are tied.
+ */
+async function shift(id: string, dir: -1 | 1): Promise<void> {
+  actionError.value = "";
+  const list = promotions.value; // already sorted by priority asc
+  const idx = list.findIndex((p) => p.id === id);
+  const neighbour = list[idx + dir];
+  if (!neighbour || idx < 0) return;
+  const target = dir === -1
+    ? Math.max(1, neighbour.priority - 1)
+    : Math.min(1000, neighbour.priority + 1);
+  if (target === list[idx].priority) return;
+  try {
+    await api.patch(`/v1/promotions/${id}`, { priority: target });
+    await load();
+  } catch (e) {
+    actionError.value = e instanceof Error ? e.message : "Ошибка";
+  }
+}
+
 function fmtDate(value: string | null): string {
   return value ? new Date(value).toLocaleDateString("ru-RU") : "—";
+}
+
+function combinationText(promotion: Promotion): string {
+  return promotion.combinationMode === "selected"
+    ? `${combinationLabel.selected} · ${promotion.combinesWithCount}`
+    : (combinationLabel[promotion.combinationMode] ?? promotion.combinationMode);
 }
 
 const filtered = computed(() =>
@@ -137,7 +249,7 @@ const filtered = computed(() =>
             <i v-for="i in slots.max" :key="i" :class="{ used: i <= slots.used }" />
           </div>
         </template>
-        <button type="button" @click="drawerOpen = true">
+        <button type="button" @click="openCreate">
           <AppIcon name="plus" :size="16" />
           Новая акция
         </button>
@@ -166,6 +278,8 @@ const filtered = computed(() =>
           <tr>
             <th>Название</th>
             <th>Статус</th>
+            <th>Приоритет</th>
+            <th>Соединение</th>
             <th>Период</th>
             <th style="text-align: right;">Действия</th>
           </tr>
@@ -174,14 +288,35 @@ const filtered = computed(() =>
           <tr v-for="promotion in filtered" :key="promotion.id">
             <td>
               <b>{{ promotion.title }}</b>
-              <div class="faint" style="font-size: 11.5px;">приоритет {{ promotion.priority }} · версия {{ promotion.version }}</div>
+              <div class="faint" style="font-size: 11.5px;">версия {{ promotion.version }}</div>
             </td>
             <td><span class="chip" :class="promotion.status">{{ statusLabel[promotion.status] }}</span></td>
+            <td>
+              <span class="row-actions" style="flex-wrap: nowrap; align-items: center;">
+                <button
+                  type="button"
+                  class="link"
+                  :title="promotions[0] && promotion.id === promotions[0].id ? 'Уже самая приоритетная' : 'Поднять приоритет'"
+                  :disabled="promotion.id === promotions[0].id"
+                  @click="shift(promotion.id, -1)"
+                >↑</button>
+                <b class="num">{{ promotion.priority }}</b>
+                <button
+                  type="button"
+                  class="link"
+                  title="Понизить приоритет"
+                  :disabled="promotion.id === promotions[promotions.length - 1]?.id"
+                  @click="shift(promotion.id, 1)"
+                >↓</button>
+              </span>
+            </td>
+            <td class="muted">{{ combinationText(promotion) }}</td>
             <td class="muted" style="white-space: nowrap;">
               {{ fmtDate(promotion.startsAt) }} — {{ fmtDate(promotion.endsAt) }}
             </td>
             <td>
               <div class="row-actions" style="flex-wrap: nowrap; justify-content: flex-end;">
+                <button v-if="promotion.status !== 'archived'" type="button" class="link" @click="openEdit(promotion)">Изменить</button>
                 <button v-if="promotion.status === 'draft' || promotion.status === 'suspended'" type="button" class="link" @click="setStatus(promotion.id, 'active')">Активировать</button>
                 <button v-if="promotion.status === 'draft' && promotion.startsAt" type="button" class="link" @click="setStatus(promotion.id, 'scheduled')">Запланировать</button>
                 <button v-if="promotion.status === 'active'" type="button" class="link" @click="setStatus(promotion.id, 'suspended')">Приостановить</button>
@@ -200,18 +335,60 @@ const filtered = computed(() =>
 
     <Drawer
       :open="drawerOpen"
-      title="Новая акция"
-      subtitle="создаётся черновиком, активируете сами"
+      :title="editingId ? 'Изменение акции' : 'Новая акция'"
+      :subtitle="editingId ? 'изменения создают новую версию истории' : 'создаётся черновиком, активируете сами'"
       @close="drawerOpen = false"
     >
-      <form id="promo-form" @submit.prevent="createPromotion">
+      <form id="promo-form" @submit.prevent="submitPromotion">
         <div class="field">
           <label for="p-title">Название</label>
           <input id="p-title" v-model="title" placeholder="Например: Двойные баллы на выходных" required />
         </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="p-percent">Процент начисления</label>
+            <input id="p-percent" v-model="percent" inputmode="numeric" required class="num" />
+          </div>
+          <div class="field">
+            <label for="p-priority">Приоритет</label>
+            <input id="p-priority" v-model="priority" type="number" min="1" max="1000" class="num" />
+          </div>
+        </div>
+        <p class="faint" style="margin-top: -6px; font-size: 11.5px;">
+          меньше число — выше приоритет: при совпадении акций эта применяется первой
+        </p>
         <div class="field">
-          <label for="p-percent">Процент начисления</label>
-          <input id="p-percent" v-model="percent" inputmode="numeric" required class="num" />
+          <label>Соединение с другими акциями</label>
+          <div
+            class="row-actions"
+            style="flex-direction: column; align-items: flex-start; gap: 8px; border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px 12px;"
+          >
+            <label class="check">
+              <input type="radio" value="none" v-model="combinationMode" />
+              Не соединяется — применяется только эта акция
+            </label>
+            <label class="check">
+              <input type="radio" value="all" v-model="combinationMode" />
+              Соединяется со всеми акциями (проценты складываются)
+            </label>
+            <label class="check">
+              <input type="radio" value="selected" v-model="combinationMode" />
+              Соединяется только с выбранными
+            </label>
+          </div>
+        </div>
+        <div v-if="combinationMode === 'selected'" class="field">
+          <label>Акции для соединения (хотя бы одна)</label>
+          <div
+            class="row-actions"
+            style="flex-direction: column; align-items: flex-start; max-height: 160px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px 12px;"
+          >
+            <label v-for="p in partnerOptions" :key="p.id" class="check">
+              <input type="checkbox" :value="p.id" v-model="selectedPartners" />
+              {{ p.title }} <span class="faint" style="font-size: 11px;">приоритет {{ p.priority }}</span>
+            </label>
+            <span v-if="partnerOptions.length === 0" class="faint">других акций пока нет — создайте их и вернитесь</span>
+          </div>
         </div>
         <div class="grid-2">
           <div class="field">
@@ -239,8 +416,8 @@ const filtered = computed(() =>
       </form>
       <template #foot>
         <button type="button" class="ghost" @click="drawerOpen = false">Отмена</button>
-        <button type="submit" form="promo-form" :disabled="busy || !title">
-          {{ busy ? "Создаём…" : "Создать черновик" }}
+        <button type="submit" form="promo-form" :disabled="busy || !title || combinationInvalid || !percent">
+          {{ busy ? "Сохраняем…" : editingId ? "Сохранить" : "Создать черновик" }}
         </button>
       </template>
     </Drawer>

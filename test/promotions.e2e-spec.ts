@@ -229,8 +229,8 @@ describe("Promotions: 20 slots, lifecycle, accrual override (e2e)", () => {
       .expect(201);
     expect(atPromo.body.points).toBe(100);
     expect(atPromo.body.entry.ruleSnapshot).toMatchObject({
-      promotionId: promotion.body.id,
       ruleType: "promotion.accrual_percent",
+      promotions: [{ promotionId: promotion.body.id, promotionVersion: 1 }],
     });
 
     // Store B: base 5% → 50 points, no promotion snapshot.
@@ -315,7 +315,7 @@ describe("Promotions: 20 slots, lifecycle, accrual override (e2e)", () => {
       .send({ memberId, storeId: storeA, amountMinor: 100_000, externalRef: "C-2" })
       .expect(201);
     expect(second.body.points).toBe(200);
-    expect(second.body.entry.ruleSnapshot.promotionVersion).toBe(2);
+    expect(second.body.entry.ruleSnapshot.promotions[0].promotionVersion).toBe(2);
 
     const cloned = await request(app.getHttpServer())
       .post(`/v1/promotions/${original.body.id}/clone`)
@@ -323,6 +323,268 @@ describe("Promotions: 20 slots, lifecycle, accrual override (e2e)", () => {
       .expect(201);
     expect(cloned.body.status).toBe("draft");
     expect(cloned.body.title).toContain("копия");
+  });
+});
+
+describe("Promotions: stacking and combination modes, ADR 0011 (e2e)", () => {
+  let app: INestApplication<App>;
+  let tenants: TenantsService;
+  let employees: EmployeesService;
+  let adminToken: string;
+  let cashierToken: string;
+  let memberId: string;
+  let storeA: string;
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = await bootApp(moduleRef);
+    tenants = app.get(TenantsService);
+    employees = app.get(EmployeesService);
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  beforeEach(async () => {
+    await truncateAll();
+    app.get(RateLimitService).reset();
+    const tenantId = (await tenants.create({ slug: "prohook", name: "ProHook" })).id;
+    await employees.create({
+      login: "ph-admin",
+      password: PASSWORD,
+      fullName: "Admin",
+      role: "tenant_admin",
+      tenantId,
+    });
+    await employees.create({
+      login: "ph-cashier",
+      password: PASSWORD,
+      fullName: "Cashier",
+      role: "cashier",
+      tenantId,
+    });
+    adminToken = await login(app, "ph-admin");
+    cashierToken = await login(app, "ph-cashier");
+
+    const rule = await request(app.getHttpServer())
+      .post("/v1/loyalty-rules")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ name: "3%", ruleType: "accrual_percent", parameters: { percent: 3 } })
+      .expect(201);
+    await request(app.getHttpServer())
+      .patch(`/v1/loyalty-rules/${rule.body.id}/status`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "active" })
+      .expect(200);
+
+    const store = await request(app.getHttpServer())
+      .post("/v1/stores")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ name: "Садовая", address: "ул. Садовая, 4", city: "Саратов" })
+      .expect(201);
+    storeA = store.body.id as string;
+
+    const member = await request(app.getHttpServer())
+      .post("/v1/members")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ phone: "79001112233" })
+      .expect(201);
+    memberId = member.body.member.id as string;
+  });
+
+  async function createActive(
+    title: string,
+    percent: number,
+    extra: Record<string, unknown> = {},
+  ): Promise<string> {
+    const created = await request(app.getHttpServer())
+      .post("/v1/promotions")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        title,
+        rules: [{ ruleType: "accrual_percent", parameters: { percent } }],
+        ...extra,
+      })
+      .expect(201);
+    await request(app.getHttpServer())
+      .patch(`/v1/promotions/${created.body.id}/status`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "active" })
+      .expect(200);
+    return created.body.id as string;
+  }
+
+  async function accrue(externalRef: string) {
+    return request(app.getHttpServer())
+      .post("/v1/ops/accruals")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId: storeA, amountMinor: 100_000, externalRef })
+      .expect(201);
+  }
+
+  async function applicationRows(entryId: string) {
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    const rows = await client`select promotion_id from promotion_applications where ledger_entry_id = ${entryId} order by promotion_id`;
+    await client.end();
+    return rows as unknown as { promotion_id: string }[];
+  }
+
+  it("two all-mode promotions stack: percents add up, both applications recorded", async () => {
+    const wednesday = await createActive("Среда 10%", 10, {
+      combinationMode: "all",
+      priority: 1,
+    });
+    const double = await createActive("Двойной кешбэк 6%", 6, {
+      combinationMode: "all",
+      priority: 2,
+    });
+
+    const accrual = await accrue("S-1");
+    // 10% + 6% of 1000₽ = 100 + 60 = 160 points; base 3% is overridden.
+    expect(accrual.body.points).toBe(160);
+    const snapshot = accrual.body.entry.ruleSnapshot as {
+      promotions: { promotionId: string; points: number }[];
+    };
+    expect(snapshot.promotions).toHaveLength(2);
+    expect(snapshot.promotions[0]).toMatchObject({ promotionId: wednesday, points: 100 });
+    expect(snapshot.promotions[1]).toMatchObject({ promotionId: double, points: 60 });
+
+    const rows = await applicationRows(accrual.body.entry.id as string);
+    expect(rows).toHaveLength(2);
+  });
+
+  it("an exclusive promotion suppresses everything else by priority", async () => {
+    // Wednesday promo wins by priority; the all-mode double cashback is dropped.
+    const wednesday = await createActive("Среда 10%", 10, {
+      combinationMode: "none",
+      priority: 1,
+    });
+    const double = await createActive("Двойной кешбэк 6%", 6, {
+      combinationMode: "all",
+      priority: 2,
+    });
+
+    const accrual = await accrue("S-2");
+    expect(accrual.body.points).toBe(100);
+    const snapshot = accrual.body.entry.ruleSnapshot as {
+      promotions: { promotionId: string }[];
+    };
+    expect(snapshot.promotions).toHaveLength(1);
+    expect(snapshot.promotions[0].promotionId).toBe(wednesday);
+    expect(snapshot.promotions[0].promotionId).not.toBe(double);
+    expect(await applicationRows(accrual.body.entry.id as string)).toHaveLength(1);
+  });
+
+  it("selected mode stacks only with listed partners", async () => {
+    const a = await createActive("A: только с B", 10, { priority: 1 });
+    const partner = await createActive("B: со всеми", 6, { combinationMode: "all", priority: 2 });
+    const other = await createActive("C: посторонняя", 4, { combinationMode: "all", priority: 3 });
+    await request(app.getHttpServer())
+      .patch(`/v1/promotions/${a}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ combinationMode: "selected", combinesWith: [partner] })
+      .expect(200);
+
+    const accrual = await accrue("S-3");
+    // A stacks with B (listed, B=all), but C is not listed -> dropped.
+    expect(accrual.body.points).toBe(160);
+    const snapshot = accrual.body.entry.ruleSnapshot as {
+      promotions: { promotionId: string }[];
+    };
+    expect(snapshot.promotions.map((p) => p.promotionId)).toEqual([a, partner]);
+    void other;
+  });
+
+  it("equal priority: the older promotion wins deterministically", async () => {
+    await createActive("Первая (старше)", 10, { combinationMode: "none" });
+    await createActive("Вторая (младше)", 6, { combinationMode: "none" });
+
+    const accrual = await accrue("S-4");
+    expect(accrual.body.points).toBe(100);
+    const snapshot = accrual.body.entry.ruleSnapshot as {
+      promotions: { title: string }[];
+    };
+    expect(snapshot.promotions[0].title).toBe("Первая (старше)");
+  });
+
+  it("combined accrual never exceeds 100% of the purchase amount", async () => {
+    await createActive("80%", 80, { combinationMode: "all", priority: 1 });
+    await createActive("Ещё 80%", 80, { combinationMode: "all", priority: 2 });
+
+    const accrual = await accrue("S-5");
+    // 800 + 800 = 1600 raw, capped at 1000 points (100% of 1000₽).
+    expect(accrual.body.points).toBe(1000);
+  });
+
+  it("full refund reverses a stacked accrual", async () => {
+    await createActive("Среда 10%", 10, { combinationMode: "all", priority: 1 });
+    await createActive("Двойной кешбэк 6%", 6, { combinationMode: "all", priority: 2 });
+    const accrual = await accrue("S-6");
+    expect(accrual.body.points).toBe(160);
+
+    const refund = await request(app.getHttpServer())
+      .post("/v1/ops/refunds")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ accrualEntryId: accrual.body.entry.id, reason: "Возврат покупки" })
+      .expect(201);
+    expect(refund.body.points).toBe(-160);
+  });
+
+  it("combination settings roundtrip and validation errors", async () => {
+    const a = await createActive("Акция А", 10);
+    const b = await createActive("Акция Б", 6);
+    const bunkerId = (await tenants.create({ slug: "bunker", name: "Бункер" })).id;
+
+    // combinesWith without selected mode -> 400.
+    await request(app.getHttpServer())
+      .patch(`/v1/promotions/${a}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ combinesWith: [b] })
+      .expect(400);
+    // selected without partners -> 400.
+    await request(app.getHttpServer())
+      .patch(`/v1/promotions/${a}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ combinationMode: "selected" })
+      .expect(400);
+    // Unknown partner -> 400.
+    await request(app.getHttpServer())
+      .patch(`/v1/promotions/${a}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ combinationMode: "selected", combinesWith: [bunkerId] })
+      .expect(400);
+
+    // Happy path: selected with partner, detail reflects it.
+    const updated = await request(app.getHttpServer())
+      .patch(`/v1/promotions/${a}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ combinationMode: "selected", combinesWith: [b] })
+      .expect(200);
+    expect(updated.body.combinationMode).toBe("selected");
+    expect(updated.body.combinesWith).toEqual([b]);
+
+    // Switching away clears partners.
+    const cleared = await request(app.getHttpServer())
+      .patch(`/v1/promotions/${a}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ combinationMode: "none" })
+      .expect(200);
+    expect(cleared.body.combinationMode).toBe("none");
+    expect(cleared.body.combinesWith).toEqual([]);
+
+    // Clone keeps the combination settings.
+    await request(app.getHttpServer())
+      .patch(`/v1/promotions/${a}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ combinationMode: "selected", combinesWith: [b] })
+      .expect(200);
+    const cloned = await request(app.getHttpServer())
+      .post(`/v1/promotions/${a}/clone`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .expect(201);
+    expect(cloned.body.combinationMode).toBe("selected");
+    expect(cloned.body.combinesWith).toEqual([b]);
   });
 });
 

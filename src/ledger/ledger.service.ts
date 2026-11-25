@@ -17,6 +17,7 @@ import {
   outboxEvents,
   pointLots,
   promotionApplications,
+  promotionCombinations,
   promotions,
   promotionRules,
   purchaseRefunds,
@@ -25,6 +26,7 @@ import {
   stores,
 } from "../database/schema.js";
 import { periodEndExclusive, periodOf } from "./period.js";
+import { selectStackablePromotions, type StackCandidate } from "../promotions/promotion-combination.js";
 import {
   checkRedemptionLimits,
   computeAccrualPoints,
@@ -191,9 +193,10 @@ export class LedgerService {
           "No active accrual rule configured for this network",
         );
       }
-      // An active promotion for this store overrides the base rule
-      // (highest priority wins); the applied version is snapshotted.
-      const promotion = await this.activeAccrualPromotion(tx, input.tenantId, input.storeId);
+      // Active promotions for this store override the base rule. They apply
+      // in priority order and stack only per their combination modes
+      // (ADR 0011); the applied versions are snapshotted.
+      const stacked = await this.applicableAccrualPromotions(tx, input.tenantId, input.storeId);
 
       let purchaseId: string | null = null;
       if (input.externalRef) {
@@ -240,10 +243,21 @@ export class LedgerService {
         period: stats.period,
         spendSoFarMinor: stats.spendMinor,
       };
-      if (promotion) {
-        points = computeAccrualPoints(
+      // Each stacked promotion computes its own points (its own rounding and
+      // cap), the sum may never exceed 100% of the purchase amount — with
+      // 1 point = 1 ₽ = 100 kopecks that is amountMinor / 100 (ADR 0011).
+      const stackedPoints = stacked.map((promotion) => ({
+        promotion,
+        points: computeAccrualPoints(
           input.amountMinor,
           promotion.ruleParameters as AccrualParams,
+        ),
+      }));
+      if (stacked.length > 0) {
+        const amountCap = Math.floor(input.amountMinor / 100);
+        points = Math.min(
+          stackedPoints.reduce((sum, row) => sum + row.points, 0),
+          amountCap,
         );
       } else if (rule.ruleType === "tiered_cashback") {
         // Personal percent includes the current purchase: the very purchase
@@ -311,13 +325,16 @@ export class LedgerService {
         purchaseId,
         idempotencyKey: input.idempotencyKey ?? null,
         lotEarnedPeriod: stats.period,
-        ruleSnapshot: promotion
+        ruleSnapshot: stacked.length > 0
           ? {
-              promotionId: promotion.id,
-              title: promotion.title,
-              promotionVersion: promotion.version,
               ruleType: "promotion.accrual_percent",
-              parameters: promotion.ruleParameters,
+              promotions: stackedPoints.map(({ promotion, points: promotionPoints }) => ({
+                promotionId: promotion.id,
+                title: promotion.title,
+                promotionVersion: promotion.version,
+                parameters: promotion.ruleParameters,
+                points: promotionPoints,
+              })),
               cashback: cashbackSnapshot,
             }
           : {
@@ -329,13 +346,15 @@ export class LedgerService {
             },
       });
 
-      if (promotion) {
-        await tx.insert(promotionApplications).values({
-          promotionId: promotion.id,
-          promotionVersion: promotion.version,
-          ledgerEntryId: entry.id,
-          memberId: input.memberId,
-        });
+      if (stacked.length > 0) {
+        await tx.insert(promotionApplications).values(
+          stacked.map((promotion) => ({
+            promotionId: promotion.id,
+            promotionVersion: promotion.version,
+            ledgerEntryId: entry.id,
+            memberId: input.memberId,
+          })),
+        );
       }
 
       return { replay: false, points, entry: toEntryDto(entry) };
@@ -1361,15 +1380,18 @@ export class LedgerService {
   }
 
   /**
-   * Active promotion with an accrual_percent rule for the store
-   * (promotions without store restrictions apply everywhere).
+   * Active promotions with an accrual_percent rule for the store
+   * (promotions without store restrictions apply everywhere), ordered by
+   * priority asc with createdAt as a deterministic tie-break, filtered to
+   * the stackable subset per their combination modes (ADR 0011).
    */
-  private async activeAccrualPromotion(tx: Db, tenantId: string, storeId: string) {
-    const [row] = await tx
+  private async applicableAccrualPromotions(tx: Db, tenantId: string, storeId: string) {
+    const candidateRows = await tx
       .select({
         id: promotions.id,
         title: promotions.title,
         version: promotions.version,
+        combinationMode: promotions.combinationMode,
         ruleParameters: promotionRules.parameters,
       })
       .from(promotions)
@@ -1390,9 +1412,45 @@ export class LedgerService {
           )`,
         ),
       )
-      .orderBy(promotions.priority)
-      .limit(1);
-    return row ?? null;
+      .orderBy(promotions.priority, promotions.createdAt);
+
+    // A promotion may carry several rules; keep only its first accrual row.
+    const rows: (typeof candidateRows)[number][] = [];
+    const seen = new Set<string>();
+    for (const row of candidateRows) {
+      if (!seen.has(row.id)) {
+        seen.add(row.id);
+        rows.push(row);
+      }
+    }
+    if (rows.length === 0) return [];
+
+    const ids = rows.map((row) => row.id);
+    const partnerRows = await tx
+      .select({
+        promotionId: promotionCombinations.promotionId,
+        allowedPromotionId: promotionCombinations.allowedPromotionId,
+      })
+      .from(promotionCombinations)
+      .where(inArray(promotionCombinations.promotionId, ids));
+
+    const partners = new Map<string, Set<string>>();
+    for (const row of partnerRows) {
+      let set = partners.get(row.promotionId);
+      if (!set) {
+        set = new Set();
+        partners.set(row.promotionId, set);
+      }
+      set.add(row.allowedPromotionId);
+    }
+
+    return selectStackablePromotions(
+      rows.map((row) => ({
+        ...row,
+        combinationMode: row.combinationMode as StackCandidate["combinationMode"],
+      })),
+      (id) => partners.get(id) ?? new Set<string>(),
+    );
   }
 
   private async activeRedemptionCap(tx: Db, tenantId: string) {

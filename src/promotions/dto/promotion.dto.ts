@@ -2,7 +2,6 @@ import {
   ArrayMaxSize,
   ArrayUnique,
   IsArray,
-  IsBoolean,
   IsIn,
   IsInt,
   IsObject,
@@ -15,6 +14,7 @@ import {
 } from "class-validator";
 import { Type } from "class-transformer";
 import { ValidateNested } from "class-validator";
+import { COMBINATION_MODES, type CombinationMode } from "../promotion-combination.js";
 
 export const PROMOTION_STATUSES = [
   "draft",
@@ -63,9 +63,18 @@ export class CreatePromotionDto {
   @Max(1000)
   priority?: number;
 
+  /** Stacking mode (ADR 0011): none = exclusive, all = with everything, selected = combinesWith list. */
   @IsOptional()
-  @IsBoolean()
-  stackable?: boolean;
+  @IsIn(COMBINATION_MODES)
+  combinationMode?: CombinationMode;
+
+  /** Partner promotion ids; required non-empty when combinationMode is "selected". */
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @ArrayMaxSize(50)
+  @IsUUID(undefined, { each: true })
+  combinesWith?: string[];
 
   @IsOptional()
   @IsObject()
@@ -115,9 +124,18 @@ export class UpdatePromotionDto {
   @Max(1000)
   priority?: number;
 
+  /** Stacking mode (ADR 0011): none = exclusive, all = with everything, selected = combinesWith list. */
   @IsOptional()
-  @IsBoolean()
-  stackable?: boolean;
+  @IsIn(COMBINATION_MODES)
+  combinationMode?: CombinationMode;
+
+  /** Partner promotion ids; required non-empty when the resulting mode is "selected". */
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @ArrayMaxSize(50)
+  @IsUUID(undefined, { each: true })
+  combinesWith?: string[];
 
   @IsOptional()
   @IsObject()
