@@ -99,7 +99,9 @@ GET /v1/integrations/website/history?tenantSlug=prohook&phone=…&limit=20
 | Правила | `POST/GET/PATCH /v1/loyalty-rules` (+`/status`) | tenant_admin+ |
 | Акции | `POST/GET/PATCH /v1/promotions` (+`/status`, `/clone`), `GET /v1/promotions/slots` | tenant_admin+ |
 | Привязки | `GET /v1/identity-requests`, `POST …/:id/approve|reject` | approve — tenant_admin+ |
-| Аналитика | `GET /v1/admin/analytics?from&to&tenantId` | tenant_admin+ |
+| Аналитика | `GET /v1/admin/analytics?from&to&tenantId`, `GET /v1/admin/analytics/sales?from&to&storeId&groupBy`, `GET /v1/admin/analytics/stats` | tenant_admin+ (manager тоже) |
+| Операции (журнал) | `GET /v1/admin/operations?from&to&storeId&action&q&page`, `GET /v1/admin/operations/export` | tenant_admin+ (manager тоже) |
+| RFM | `GET /v1/admin/rfm`, `GET /v1/admin/rfm/members?segment`, `GET/POST /v1/admin/rfm/settings` | чтение tenant_admin+ (manager тоже), настройки tenant_admin+ |
 | Сверка | `GET /v1/admin/reconciliation` | tenant_admin+ |
 | Аудит | `GET /v1/audit-logs?action&entityType&page` | tenant_admin+ |
 | Здоровье | `GET /health` (без префикса, public) | — |
@@ -139,6 +141,77 @@ GET /v1/integrations/website/history?tenantSlug=prohook&phone=…&limit=20
 - Нет активного правила — начисление невозможно (422): баллы не
   начисляются «по умолчанию».
 
+
+## Этап I: аналитика, журнал операций, RFM, карты
+
+### Продажи
+
+```
+GET /v1/admin/analytics/sales?from&to&storeId&groupBy=day|week|month&tenantId
+```
+
+Выручка по покупкам, проведённым через программу (РМК и начисления из МойСклад), за вычетом возвратов. Ответ:
+
+```json
+{
+  "range": { "from": "...", "to": "..." },
+  "groupBy": "day",
+  "storeId": null,
+  "revenueNetMinor": 320000,
+  "refundedMinor": 30000,
+  "avgCheckMinor": 106666,
+  "clientsCount": 2,
+  "accrualPoints": 175,
+  "redemptionPoints": 0,
+  "salesCount": 3,
+  "returnsCount": 1,
+  "series": [
+    { "bucket": "2026-11-24", "revenueMinor": 150000, "salesCount": 2, "changePercent": null },
+    { "bucket": "2026-11-25", "revenueMinor": 200000, "salesCount": 1, "changePercent": 33.3 }
+  ]
+}
+```
+
+Возвраты приписываются к магазину чека (`purchase_refunds → purchases.store_id`), поэтому фильтр `storeId` честно режет обе стороны. `changePercent` — изменение к предыдущему ведёрку серии.
+
+### Статистика
+
+```
+GET /v1/admin/analytics/stats?tenantId
+```
+
+Сводка базы: `{ membersTotal, boundIdentities (привязки Telegram/MAX — аналог «установленных карт»), activeMembers, blockedMembers, bySource[] (источники регистрации — аналог охвата устройств), byTenant[] (разбивка по сетям, только для super_admin) }`.
+
+### Журнал «Операции»
+
+```
+GET /v1/admin/operations?from&to&storeId&action&q&page&limit&tenantId
+GET /v1/admin/operations/export?…   → XLSX
+```
+
+Лента событий лояльности: проводки Ledger (начисление/списание/возврат/корректировка/сгорание/перенос) плюс «Создание клиента», с суммой чека (`purchase_id → purchases.amount_minor`), каналом и магазином. `q` ищет по телефону (фрагмент), № карты и UUID покупателя. `action` — один из `accrual|redemption|refund|adjustment|expire|import_opening|member_created`. Экспорт — тот же набор фильтров, до 100 000 строк.
+
+### RFM-анализ
+
+```
+GET /v1/admin/rfm?tenantId&days&mode        → отчёт по сегментам
+GET /v1/admin/rfm/members?segment&page      → участники сегмента
+GET /v1/admin/rfm/settings?tenantId         → сохранённые настройки
+POST /v1/admin/rfm/settings?tenantId        ← { days, mode, thresholds? }
+```
+
+Окно по умолчанию 360 дней (30..1095). Режим `auto` — ранговое скоринговое: каждое измерение R/F/M ранжируется по различающимся значениям, верхняя треть получает 3, средняя 2, нижняя 1. Режим `manual` — явные границы `thresholds` (`recencyLow/High` в днях, `frequencyLow/High` в покупках, `monetaryLow/High` в копейках; в API копейки, в интерфейсе — рубли). Коды 111–333 переводятся таблицей в 10 сегментов Тейки: Чемпионы, Активные, Лояльные, Перспективные, Первые покупки, Новые / Нельзя терять, Разовые, В спячке, Потерянные. Покупатели, зарегистрированные в окне без покупок, попадают в «Новые». Настройки хранятся в `tenants.settings.rfm`.
+
+### Карты покупателя (ADR 0010)
+
+`members.cardNumber` — 7-значный номер, уникальный в сети. Поиск: `GET /v1/members/search?card=1000001`; операции принимают номер вместо memberId/phone:
+
+```json
+POST /v1/ops/accruals
+{ "cardNumber": 1000001, "storeId": "…", "amountMinor": 150000 }
+```
+
+Для super_admin разрешение по номеру недоступно (номера сетей совпадают) — только `memberId`. QR карты кодирует UUID покупателя: сканер РМК распознаёт его из ссылки/текста, ЛК печатает карту («Показать QR», «Печать карты»).
 
 ## Этап H: РМК, возвраты по чеку, экспорт
 

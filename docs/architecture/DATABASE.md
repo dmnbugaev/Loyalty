@@ -64,12 +64,12 @@ erDiagram
 
 | Таблица | Назначение / ключевые поля |
 | --- | --- |
-| `tenants` | сети: `slug` (уникальный), `name`, `status`, `settings` jsonb (курсы/лимиты по умолчанию) |
+| `tenants` | сети: `slug` (уникальный), `name`, `status`, `settings` jsonb (курсы/лимиты по умолчанию; с этапа I — ещё ключ `rfm`: окно дней, режим auto/manual, границы сегментов) |
 | `stores` | точки: `tenant_id`, `external_id` (UUID МойСклад; уникален в рамках сети), `name`, `address`, `city`, `status` (active/closed — физически не удаляем) |
 | `employees` | сотрудники: `login` (уникальный), `password_hash` (argon2id), `role` (super_admin/tenant_admin/manager/cashier), `tenant_id` NULL только у super_admin, `status` |
 | `employee_store_access` | доступ кассира/менеджера к точкам (PK: employee_id+store_id) |
 | `employee_login_history` | история входов (ip, user_agent, success) |
-| `members` | участники: `tenant_id`+`phone` (уникальная пара, телефон `7XXXXXXXXXX`), ФИО (nullable — импорт может не знать), `birth_date`, `status` (active/blocked), `source`, `external_refs` jsonb (`{teycaUserId, msCounterpartyId}`) |
+| `members` | участники: `tenant_id`+`phone` (уникальная пара, телефон `7XXXXXXXXXX`), ФИО (nullable — импорт может не знать), `birth_date`, `status` (active/blocked), `source`, `card_number` (номер карты покупателя: 7 цифр от 1000001, уникален в сети `members_tenant_card_number_key`, выдаётся в транзакции создания как `max+1` с ретраем на гонки — ADR 0010), `external_refs` jsonb (`{teycaUserId, msCounterpartyId}`) |
 | `member_identities` | привязки мессенджеров: `provider` (telegram/max), `provider_user_id`, `verified_at`; уникально `(member_id, provider)`; уникальность аккаунта НЕ глобальна — один Telegram может быть участником обеих сетей |
 | `member_consents` | согласия с версией и отзывом (`granted_at`, `revoked_at`) |
 
@@ -218,7 +218,10 @@ WHERE a.balance_points <> COALESCE(pl.s, 0);
 - FK-колонки — индексы везде (PostgreSQL не создаёт их сам).
 - Горячие выборки: `ledger_entries (account_id, created_at DESC)`,
   `ledger_entries (tenant_id, created_at DESC)`,
-  `members (tenant_id, phone) UNIQUE`, `redemption_requests (status, expires_at)`
+  `members (tenant_id, phone) UNIQUE`,
+  `members (tenant_id, card_number) UNIQUE` (номер карты, ADR 0010 — btree
+  не считает NULL равными, поэтому nullable-колонка безопасна),
+  `redemption_requests (status, expires_at)`
   (sweeper), `outbox_events (status, next_attempt_at)`.
 - Partial unique: `idempotency_key` (WHERE NOT NULL),
   `purchases (tenant_id, store_id, external_ref)` (WHERE NOT NULL),
