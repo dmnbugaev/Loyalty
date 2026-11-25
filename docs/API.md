@@ -85,6 +85,33 @@ GET /v1/integrations/website/history?tenantSlug=prohook&phone=…&limit=20
 Токены: `WEBSITE_API_TOKEN_PROHOOK`, `WEBSITE_API_TOKEN_BUNKER` в env Loyalty
 и в env бэкенда сайта; ротация — перевыпуск env с обеих сторон.
 
+### Боты — карта Лоя в чате (служебный блок, этап I)
+
+Вызывается бэкендом Mini App-бота (`@prohook_app_bot` / `@bunker_app_bot`)
+только для своих апдейтов; тот же сервисный токен, что и у сайтов.
+Витрины бонусов здесь нет (решения заказчика в обоих ботах) — только
+статус привязки и заявка на неё, без которых коды подтверждения списаний
+не доставить.
+
+```
+POST /v1/integrations/bot/loyalty
+  X-Service-Token: <WEBSITE_API_TOKEN_…>
+  { "tenantSlug", "telegramUserId", "historyLimit"? }
+→ 200 { "status": "bound", "member", "account", "progress", "history", "pendingRedemption" }
+→ 200 { "status": "not_bound", "message" }
+
+POST /v1/integrations/bot/identity-requests
+  X-Service-Token: <WEBSITE_API_TOKEN_…>
+  { "tenantSlug", "telegramUserId", "username"?, "phone" }
+→ 200 { "status": "pending", "requestId", "pairingCode" }
+→ 200 { "status": "already_bound" }
+→ 409 к счёту уже привязан другой Telegram
+```
+
+Одобрение — тот же `POST /v1/identity-requests/:id/approve` (проверка
+личности на кассе). Лимиты: 30 запросов/час на пользователя для снапшота,
+5/час для заявок на привязку.
+
 ## Основные группы (для админ-панели)
 
 | Группа | Эндпоинты | Роли |
