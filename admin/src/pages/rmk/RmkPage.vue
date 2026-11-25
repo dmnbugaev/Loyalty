@@ -124,7 +124,17 @@ async function findClient(query: string): Promise<Card | null> {
     return api.get<Card>(`/v1/members/${trimmed}`);
   }
   const digits = trimmed.replace(/\D/g, "");
-  if (digits.length < 10) return null;
+  if (digits.length < 10) {
+    // Short digits — a member card number typed by hand (ADR 0010).
+    if (digits.length >= 4) {
+      const found = await api.get<{ items: { id: string }[] }>(
+        `/v1/members/search?card=${encodeURIComponent(digits)}`,
+      );
+      if (!found.items[0]) return null;
+      return api.get<Card>(`/v1/members/${found.items[0].id}`);
+    }
+    return null;
+  }
   const phone = digits.length === 11 && digits.startsWith("8") ? `7${digits.slice(1)}` : digits;
   const found = await api.get<{ items: { id: string }[] }>(
     `/v1/members/search?phone=${encodeURIComponent(phone)}`,
@@ -679,8 +689,8 @@ onBeforeUnmount(() => {
           <div class="rmk-search">
             <input
               v-model="clientQuery"
-              placeholder="7 900 000-00-00"
-              aria-label="Телефон или карта покупателя"
+              placeholder="Телефон, № карты или QR-ссылка"
+              aria-label="Телефон, номер карты или QR-ссылка покупателя"
               @keydown.enter="searchClient"
             />
             <button type="button" class="icon-btn" :disabled="clientBusy" aria-label="Найти" @click="searchClient">

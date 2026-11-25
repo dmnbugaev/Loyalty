@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
+import QRCode from "qrcode";
 import AppLayout from "../components/AppLayout.vue";
 import AppIcon from "../components/AppIcon.vue";
+import Drawer from "../components/ui/Drawer.vue";
 import { api, downloadFile } from "../api.js";
 import { auth } from "../auth.js";
 
@@ -19,6 +21,7 @@ interface Card {
   member: {
     id: string;
     phone: string;
+    cardNumber: number | null;
     lastName: string | null;
     firstName: string | null;
     middleName: string | null;
@@ -186,6 +189,28 @@ function fmtRub(minor: number): string {
   return `${(minor / 100).toLocaleString("ru-RU", { maximumFractionDigits: 0 })} ₽`;
 }
 
+/* ------------------------------------------------------------------ */
+/* Member card: QR for the workstation + printable layout (ADR 0010)   */
+/* ------------------------------------------------------------------ */
+
+const cardQrOpen = ref(false);
+const cardQrDataUrl = ref("");
+
+async function showCardQr(): Promise<void> {
+  if (!cardQrDataUrl.value) {
+    // The QR carries the member UUID — the РМК scanner parses it from any text.
+    cardQrDataUrl.value = await QRCode.toDataURL(props.id, { margin: 1, width: 360 });
+  }
+  cardQrOpen.value = true;
+}
+
+async function printMemberCard(): Promise<void> {
+  if (!cardQrDataUrl.value && card.value) {
+    cardQrDataUrl.value = await QRCode.toDataURL(props.id, { margin: 1, width: 360 });
+  }
+  window.print();
+}
+
 function memberName(): string {
   if (!card.value) return "Покупатель";
   const c = card.value.member;
@@ -230,6 +255,14 @@ const canExport = () =>
             баллов · {{ card.account.status === "active" ? "счёт активен" : "счёт заблокирован" }}
           </span>
         </div>
+        <button type="button" class="ghost" @click="showCardQr">
+          <AppIcon name="qr" :size="15" />
+          Показать QR
+        </button>
+        <button type="button" class="ghost" @click="printMemberCard">
+          <AppIcon name="printer" :size="15" />
+          Печать карты
+        </button>
         <button type="button" class="ghost" @click="router.back()">Назад</button>
       </div>
     </div>
@@ -509,5 +542,113 @@ const canExport = () =>
         </form>
       </div>
     </template>
+
+    <!-- Карта покупателя: показать QR кассиру -->
+    <Drawer :open="cardQrOpen" title="Карта покупателя" subtitle="для идентификации на кассе" @close="cardQrOpen = false">
+      <div v-if="card" style="display: grid; justify-items: center; gap: 14px; padding: 8px 0;">
+        <img
+          v-if="cardQrDataUrl"
+          :src="cardQrDataUrl"
+          alt="QR-код карты покупателя"
+          style="width: 260px; height: 260px; border: 1px solid var(--border); border-radius: 12px; padding: 10px; background: #fff;"
+        />
+        <div style="text-align: center;">
+          <div class="mono" style="font-size: 26px; font-weight: 700; letter-spacing: 2px;">
+            {{ card.member.cardNumber ?? "—" }}
+          </div>
+          <p class="muted" style="margin: 6px 0 0; font-size: 13px;">
+            {{ memberName() }} · {{ card.member.phone }}
+          </p>
+        </div>
+        <p class="muted" style="margin: 0; font-size: 13px; text-align: center;">
+          Покажите QR кассиру — сканер РМК распознает карту, либо продиктуйте номер карты
+        </p>
+        <button type="button" class="ghost" @click="printMemberCard">
+          <AppIcon name="printer" :size="15" />
+          Распечатать карту
+        </button>
+      </div>
+    </Drawer>
+
+    <!-- Печатный макет карты (виден только при печати) -->
+    <div v-if="card" class="print-card" aria-hidden="true">
+      <div class="print-card-inner">
+        <div class="print-brand">Бонусная карта</div>
+        <img v-if="cardQrDataUrl" :src="cardQrDataUrl" alt="" class="print-qr" @error="() => {}" />
+        <div class="print-number">{{ card.member.cardNumber ?? "" }}</div>
+        <div class="print-name">{{ memberName() }}</div>
+        <div class="print-phone">{{ card.member.phone }}</div>
+        <div class="print-hint">Покажите карту кассиру при покупке</div>
+      </div>
+    </div>
   </AppLayout>
 </template>
+
+<style scoped>
+/* Печать карты: скрываем кабинет, оставляем только макет (ADR 0010). */
+.print-card {
+  display: none;
+}
+
+@media print {
+  body :deep(.app-shell),
+  body :deep(.page-head),
+  body :deep(.split),
+  body :deep(.panel),
+  body :deep(.breadcrumb) {
+    display: none !important;
+  }
+  .print-card {
+    display: block;
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #fff;
+  }
+  .print-card-inner {
+    width: 320px;
+    border: 2px solid #111;
+    border-radius: 18px;
+    padding: 22px;
+    text-align: center;
+    font-family: var(--font-sans, system-ui, sans-serif);
+    color: #111;
+    background: #fff;
+  }
+  .print-brand {
+    font-size: 15px;
+    font-weight: 800;
+    letter-spacing: 3px;
+    text-transform: uppercase;
+    margin-bottom: 12px;
+  }
+  .print-qr {
+    width: 210px;
+    height: 210px;
+    margin: 0 auto 12px;
+    display: block;
+  }
+  .print-number {
+    font-size: 30px;
+    font-weight: 800;
+    letter-spacing: 4px;
+    font-variant-numeric: tabular-nums;
+  }
+  .print-name {
+    font-size: 16px;
+    margin-top: 6px;
+  }
+  .print-phone {
+    font-size: 14px;
+    color: #444;
+    margin-top: 2px;
+  }
+  .print-hint {
+    margin-top: 14px;
+    font-size: 11px;
+    color: #666;
+  }
+}
+</style>
