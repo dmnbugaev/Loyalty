@@ -22,6 +22,7 @@ export const router = createRouter({
     { path: "/analytics", component: () => import("./pages/AnalyticsPage.vue") },
     { path: "/stats", component: () => import("./pages/StatsPage.vue") },
     { path: "/operations", component: () => import("./pages/OperationsPage.vue") },
+    { path: "/rfm", component: () => import("./pages/RfmPage.vue") },
     { path: "/audit", component: () => import("./pages/AuditPage.vue") },
     { path: "/:pathMatch(.*)*", redirect: "/" },
   ],

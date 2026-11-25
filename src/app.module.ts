@@ -5,6 +5,7 @@ import { ConfigModule } from "@nestjs/config";
 import { ServeStaticModule } from "@nestjs/serve-static";
 import { ScheduleModule } from "@nestjs/schedule";
 import { AnalyticsModule } from "./analytics/analytics.module.js";
+import { RfmModule } from "./rfm/rfm.module.js";
 import { AuditModule } from "./audit/audit.module.js";
 import { AuthModule } from "./auth/auth.module.js";
 import {
@@ -70,6 +71,7 @@ const maybeServeAdmin = existsSync(join(adminDist, "index.html"))
     LedgerModule,
     VerificationModule,
     AnalyticsModule,
+    RfmModule,
     EmployeesModule,
     AuthModule,
     IntegrationsModule,
