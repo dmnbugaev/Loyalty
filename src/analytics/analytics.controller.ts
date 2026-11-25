@@ -54,4 +54,14 @@ export class AnalyticsController {
     }
     return this.analytics.sales(listTenantFilter(actor, tenantId), range, storeId ?? null, group);
   }
+
+  /** Teyca «Статистика»: member base, bound identities, sources, networks. */
+  @Get("stats")
+  @Roles("super_admin", "tenant_admin", "manager")
+  async stats(
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+    @Query("tenantId") tenantId?: string,
+  ) {
+    return this.analytics.stats(listTenantFilter(actor, tenantId));
+  }
 }

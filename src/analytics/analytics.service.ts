@@ -4,10 +4,12 @@ import { DB, type Db } from "../database/database.module.js";
 import {
   accounts,
   ledgerEntries,
+  memberIdentities,
   members,
   promotions,
   purchaseRefunds,
   purchases,
+  tenants,
 } from "../database/schema.js";
 import { PromotionsService } from "../promotions/promotions.service.js";
 
@@ -17,6 +19,18 @@ export interface AnalyticsRange {
 }
 
 export type SalesGroupBy = "day" | "week" | "month";
+
+export interface StatsReport {
+  membersTotal: number;
+  /** Members with an approved messenger identity — the installed «cards». */
+  boundIdentities: number;
+  activeMembers: number;
+  blockedMembers: number;
+  /** Registration channels (Teyca's device coverage). */
+  bySource: { source: string; count: number }[];
+  /** Per-network breakdown for the super admin (Teyca's per-layout issuance). */
+  byTenant: { tenantId: string; tenantName: string; total: number; active: number; blocked: number }[];
+}
 
 export interface SalesReport {
   range: { from: string; to: string };
@@ -233,6 +247,73 @@ export class AnalyticsService {
       salesCount,
       returnsCount: kpiRow?.returns_count ?? 0,
       series: points,
+    };
+  }
+
+  /**
+   * Teyca «Статистика»: member base totals, bound identities (the analogue
+   * of installed cards), registration sources (device coverage) and a
+   * per-network breakdown for the super admin.
+   */
+  async stats(tenantId: string | null): Promise<StatsReport> {
+    const mTenant = tenantId ? sql`where m.tenant_id = ${tenantId}` : sql``;
+
+    const rows = await this.db.execute(sql`
+      select
+        (select count(*) from members m ${mTenant})::int as members_total,
+        (select count(*) from members m
+          where exists (select 1 from member_identities mi where mi.member_id = m.id)
+          ${tenantId ? sql`and m.tenant_id = ${tenantId}` : sql``})::int as bound_identities,
+        (select count(*) from members m where m.status = 'active' ${tenantId ? sql`and m.tenant_id = ${tenantId}` : sql``})::int as active_members,
+        (select count(*) from members m where m.status = 'blocked' ${tenantId ? sql`and m.tenant_id = ${tenantId}` : sql``})::int as blocked_members
+    `);
+    const totals = this.unwrap<{
+      members_total: number;
+      bound_identities: number;
+      active_members: number;
+      blocked_members: number;
+    }>(rows)[0];
+
+    const sourceRows = await this.db.execute(sql`
+      select m.source, count(*)::int as count
+      from members m
+      ${mTenant}
+      group by m.source
+      order by count(*) desc
+    `);
+
+    const byTenant =
+      tenantId === null
+        ? this.unwrap<{ tenant_id: string; tenant_name: string; total: number; active: number; blocked: number }>(
+            await this.db.execute(sql`
+              select t.id as tenant_id, t.name as tenant_name,
+                     count(m.id)::int as total,
+                     count(m.id) filter (where m.status = 'active')::int as active,
+                     count(m.id) filter (where m.status = 'blocked')::int as blocked
+              from tenants t
+              left join members m on m.tenant_id = t.id
+              group by t.id, t.name
+              order by count(m.id) desc
+            `),
+          ).map((r) => ({
+            tenantId: r.tenant_id,
+            tenantName: r.tenant_name,
+            total: r.total,
+            active: r.active,
+            blocked: r.blocked,
+          }))
+        : [];
+
+    return {
+      membersTotal: totals?.members_total ?? 0,
+      boundIdentities: totals?.bound_identities ?? 0,
+      activeMembers: totals?.active_members ?? 0,
+      blockedMembers: totals?.blocked_members ?? 0,
+      bySource: this.unwrap<{ source: string; count: number }>(sourceRows).map((r) => ({
+        source: r.source,
+        count: r.count,
+      })),
+      byTenant,
     };
   }
 
