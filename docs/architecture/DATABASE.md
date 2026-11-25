@@ -50,8 +50,9 @@ erDiagram
 
     promotions ||--o{ promotion_rules : "механики"
     promotions ||--o{ promotion_stores : "магазины"
+    promotions ||--o{ promotion_combinations : "разрешённые партнёры (selected)"
     promotions ||--o{ promotion_applications : "срабатывания"
-    ledger_entries ||--o| promotion_applications : "применена"
+    ledger_entries ||--o{ promotion_applications : "применены (стекинг, ADR 0011)"
 
     loyalty_rules ||--o{ ledger_entries : "snapshot в проводке"
     purchases ||--o{ ledger_entries : "начисления по чеку"
@@ -92,10 +93,11 @@ erDiagram
 | Таблица | Назначение / ключевые поля |
 | --- | --- |
 | `loyalty_rules` | базовые правила сети (процент начисления, лимиты списания): `rule_type`, `parameters` jsonb, `priority`, `status`, `valid_from/to`, `version` — в проводке хранится snapshot |
-| `promotions` | акции: `title`, `status` (draft/scheduled/active/suspended/finished/archived), `starts_at/ends_at`, `timezone`, `priority`, `stackable`, `limits` jsonb (по участнику/всего), `audience` jsonb, `version` |
+| `promotions` | акции: `title`, `status` (draft/scheduled/active/suspended/finished/archived), `starts_at/ends_at`, `timezone`, `priority` (меньше = выше), `combination_mode` none/all/selected (ADR 0011), `limits` jsonb (по участнику/всего), `audience` jsonb, `version` |
 | `promotion_stores` | точки действия акции |
 | `promotion_rules` | механики акции (`rule_type`, `parameters`) |
-| `promotion_applications` | срабатывания: `promotion_id`+`promotion_version`, `ledger_entry_id` (1:1), `member_id` — защита от повторного срабатывания и историческая точность |
+| `promotion_combinations` | партнёры акции в режиме `selected` (ADR 0011): `promotion_id`+`allowed_promotion_id` (PK); пара стекуется, только если обе стороны разрешают |
+| `promotion_applications` | срабатывания: `promotion_id`+`promotion_version`, `ledger_entry_id` (1:N при стекинге — строка на каждую применённую акцию), `member_id` — историческая точность |
 | `system_settings` | платформенные настройки (`key` PK, `value` jsonb): `promotions.max_active = 20` (изменяемо без правки кода), TTL кодов и т.п. |
 
 ### Сквозные службы
