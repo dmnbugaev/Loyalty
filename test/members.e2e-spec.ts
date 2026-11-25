@@ -275,6 +275,68 @@ describe("Members and accounts (e2e)", () => {
       .expect(400);
   });
 
+  it("search list carries Teyca-style stats: balance, cashback, avg check, spend", async () => {
+    const cashier = await login(app, "ph-cashier");
+    const storeId = (
+      await request(app.getHttpServer())
+        .post("/v1/stores")
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({ name: "Садовая", address: "ул. Садовая, 4", city: "Саратов" })
+        .expect(201)
+    ).body.id as string;
+
+    const rule = await request(app.getHttpServer())
+      .post("/v1/loyalty-rules")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        name: "Ступени",
+        ruleType: "tiered_cashback",
+        parameters: {
+          basePercent: 3,
+          stepMinor: 100_000,
+          stepPercent: 1,
+          tiers: [{ key: "friend", name: "Друг", thresholdMinor: 0 }],
+        },
+      })
+      .expect(201);
+    await request(app.getHttpServer())
+      .patch(`/v1/loyalty-rules/${rule.body.id}/status`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "active" })
+      .expect(200);
+
+    const created = await request(app.getHttpServer())
+      .post("/v1/members")
+      .set("Authorization", `Bearer ${cashier}`)
+      .send({ phone: "79001110077", firstName: "Стата" })
+      .expect(201);
+    const memberId = created.body.member.id as string;
+    for (const [amount, ref] of [
+      [100_000, "СПИС-1"],
+      [50_000, "СПИС-2"],
+    ] as const) {
+      await request(app.getHttpServer())
+        .post("/v1/ops/accruals")
+        .set("Authorization", `Bearer ${cashier}`)
+        .send({ memberId, storeId, amountMinor: amount, externalRef: ref })
+        .expect(201);
+    }
+
+    const search = await request(app.getHttpServer())
+      .get("/v1/members/search?phone=79001110077")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .expect(200);
+    expect(search.body.items).toHaveLength(1);
+    const listed = search.body.items[0];
+    expect(listed.totalSpendMinor).toBe(150_000);
+    expect(listed).toMatchObject({
+      balancePoints: 60, // tiered cashback over the two sales
+      cashbackPercent: 4, // 150 000 minor spend = one 100 000 step → 3 + 1
+      purchasesCount: 2,
+      avgCheckMinor: 75_000,
+    });
+  });
+
   it("client-card summary reports spend, avg check, ops and last purchase", async () => {
     const cashier = await login(app, "ph-cashier");
     const storeId = (

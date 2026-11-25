@@ -1,5 +1,5 @@
 import { Inject, Injectable, NotFoundException } from "@nestjs/common";
-import { and, asc, desc, eq, gte, lte } from "drizzle-orm";
+import { and, asc, desc, eq, gte, lte, sql } from "drizzle-orm";
 // exceljs is CommonJS; a named import does not survive pure Node ESM.
 import exceljs from "exceljs";
 const { Workbook } = exceljs;
@@ -47,41 +47,67 @@ export class ExportService {
   constructor(@Inject(DB) private readonly db: Db) {}
 
   async membersWorkbook(tenantId: string): Promise<Buffer> {
-    const rows = await this.db
-      .select({
-        phone: members.phone,
-        lastName: members.lastName,
-        firstName: members.firstName,
-        middleName: members.middleName,
-        balancePoints: accounts.balancePoints,
-        status: members.status,
-        source: members.source,
-        createdAt: members.createdAt,
-      })
-      .from(members)
-      .innerJoin(accounts, eq(accounts.memberId, members.id))
-      .where(eq(members.tenantId, tenantId))
-      .orderBy(desc(members.createdAt));
+    const [rows, spendRows] = await Promise.all([
+      this.db
+        .select({
+          id: members.id,
+          phone: members.phone,
+          cardNumber: members.cardNumber,
+          lastName: members.lastName,
+          firstName: members.firstName,
+          middleName: members.middleName,
+          balancePoints: accounts.balancePoints,
+          status: members.status,
+          source: members.source,
+          createdAt: members.createdAt,
+        })
+        .from(members)
+        .innerJoin(accounts, eq(accounts.memberId, members.id))
+        .where(eq(members.tenantId, tenantId))
+        .orderBy(desc(members.createdAt)),
+      this.db
+        .select({
+          memberId: purchases.memberId,
+          count: sql<number>`count(*)::int`,
+          total: sql<string>`coalesce(sum(${purchases.amountMinor}), 0)::bigint`,
+        })
+        .from(purchases)
+        .where(eq(purchases.tenantId, tenantId))
+        .groupBy(purchases.memberId),
+    ]);
+    const spendByMember = new Map(
+      spendRows.map((r) => [r.memberId, { count: r.count, total: Number(r.total) }]),
+    );
 
     const workbook = new Workbook();
     const sheet = workbook.addWorksheet("Покупатели");
     sheet.columns = [
       { header: "Телефон", key: "phone", width: 16 },
+      { header: "№ карты", key: "cardNumber", width: 10 },
       { header: "Фамилия", key: "lastName", width: 24 },
       { header: "Имя", key: "firstName", width: 20 },
       { header: "Отчество", key: "middleName", width: 24 },
       { header: "Баллы", key: "balancePoints", width: 10 },
+      { header: "Сумма покупок, ₽", key: "totalSpendRub", width: 18 },
+      { header: "Средний чек, ₽", key: "avgCheckRub", width: 16 },
       { header: "Статус", key: "status", width: 14 },
       { header: "Источник", key: "source", width: 18 },
       { header: "Создан", key: "createdAt", width: 20 },
     ];
     for (const row of rows) {
+      const spend = spendByMember.get(row.id);
+      const totalSpendMinor = spend?.total ?? 0;
+      const purchasesCount = spend?.count ?? 0;
       sheet.addRow({
         phone: row.phone,
+        cardNumber: row.cardNumber ?? "",
         lastName: row.lastName ?? "",
         firstName: row.firstName ?? "",
         middleName: row.middleName ?? "",
         balancePoints: row.balancePoints,
+        totalSpendRub: totalSpendMinor / 100,
+        avgCheckRub:
+          purchasesCount > 0 ? Math.round(totalSpendMinor / purchasesCount) / 100 : "",
         status: row.status === "active" ? "активен" : "заблокирован",
         source: row.source,
         createdAt: xlsxDate(row.createdAt),

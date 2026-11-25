@@ -154,19 +154,25 @@ describe("Excel export «Экспорт данных» (e2e)", () => {
     const rows = await parseXlsx(response.body as Buffer);
     expect(rows[0]).toEqual([
       "Телефон",
+      "№ карты",
       "Фамилия",
       "Имя",
       "Отчество",
       "Баллы",
+      "Сумма покупок, ₽",
+      "Средний чек, ₽",
       "Статус",
       "Источник",
       "Создан",
     ]);
     expect(rows).toHaveLength(2);
     expect(rows[1][0]).toBe("79001112233");
-    expect(rows[1][1]).toBe("Иванов");
-    expect(rows[1][4]).toBe("50");
-    expect(rows[1][5]).toBe("активен");
+    expect(rows[1][1]).toBe("1000001");
+    expect(rows[1][2]).toBe("Иванов");
+    expect(rows[1][5]).toBe("50");
+    expect(rows[1][6]).toBe("1000");
+    expect(rows[1][7]).toBe("1000");
+    expect(rows[1][8]).toBe("активен");
   });
 
   it("exports operations, scoped by member and period", async () => {

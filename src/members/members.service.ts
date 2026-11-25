@@ -7,16 +7,36 @@ import {
   NotFoundException,
   forwardRef,
 } from "@nestjs/common";
-import { and, desc, eq, ilike, or, sql } from "drizzle-orm";
+import { and, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import { DB, type Db } from "../database/database.module.js";
 import { isUniqueViolation, uniqueViolationConstraint } from "../common/pg-errors.js";
-import { accounts, memberIdentities, members } from "../database/schema.js";
+import {
+  accounts,
+  loyaltyRules,
+  memberIdentities,
+  memberPeriodStats,
+  members,
+  purchases,
+} from "../database/schema.js";
 import { normalizePhone } from "../common/phone.js";
 import { LedgerService } from "../ledger/ledger.service.js";
+import { periodOf } from "../ledger/period.js";
+import { computeCashbackPercent, type TieredCashbackParams } from "../ledger/rules-engine.js";
 import { nextCardNumber } from "./card-number.js";
 import type { CreateMemberDto, UpdateMemberDto } from "./dto/member.dto.js";
 
 export type MemberRow = typeof members.$inferSelect;
+
+/** Teyca-style list metrics attached to each member row. */
+export interface MemberListStats {
+  balancePoints: number;
+  cashbackPercent: number | null;
+  purchasesCount: number;
+  totalSpendMinor: number;
+  avgCheckMinor: number | null;
+}
+
+export type MemberListItem = MemberRow & MemberListStats;
 
 export interface MemberCard {
   member: MemberRow;
@@ -200,7 +220,7 @@ export class MembersService {
   async search(
     tenantId: string | null,
     query: SearchQuery,
-  ): Promise<{ items: MemberRow[]; total: number; page: number; limit: number }> {
+  ): Promise<{ items: MemberListItem[]; total: number; page: number; limit: number }> {
     const conditions = [
       ...(tenantId ? [eq(members.tenantId, tenantId)] : []),
       ...(query.phone ? [eq(members.phone, normalizePhone(query.phone))] : []),
@@ -218,15 +238,83 @@ export class MembersService {
     }
     const where = conditions.length > 0 ? and(...conditions) : undefined;
 
-    const [items, countRows] = await Promise.all([
-      where === undefined
-        ? this.db.select().from(members).orderBy(desc(members.createdAt)).limit(query.limit).offset((query.page - 1) * query.limit)
-        : this.db.select().from(members).where(where).orderBy(desc(members.createdAt)).limit(query.limit).offset((query.page - 1) * query.limit),
-      where === undefined
-        ? this.db.select({ count: sql<number>`count(*)::int` }).from(members)
-        : this.db.select({ count: sql<number>`count(*)::int` }).from(members).where(where),
+    const [rows, countRows] = await Promise.all([
+      this.db
+        .select({ member: members, balancePoints: accounts.balancePoints })
+        .from(members)
+        .leftJoin(accounts, eq(accounts.memberId, members.id))
+        .where(where)
+        .orderBy(desc(members.createdAt))
+        .limit(query.limit)
+        .offset((query.page - 1) * query.limit),
+      this.db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(members)
+        .where(where),
     ]);
+    const items = await this.enrichWithStats(
+      rows.map((r) => ({ ...r.member, balancePoints: r.balancePoints ?? 0 })),
+    );
     return { items, total: countRows[0]?.count ?? 0, page: query.page, limit: query.limit };
+  }
+
+  /**
+   * Attaches purchase aggregates and the running-month cashback percent to a
+   * page of members (Teyca «Клиенты» columns). Three batched queries, never
+   * per-member loops.
+   */
+  private async enrichWithStats<T extends MemberRow & { balancePoints: number }>(
+    base: T[],
+  ): Promise<(T & Omit<MemberListStats, "balancePoints">)[]> {
+    if (base.length === 0) return base as (T & Omit<MemberListStats, "balancePoints">)[];
+    const ids = base.map((m) => m.id);
+    const period = periodOf(new Date());
+
+    const [purchaseRows, statRows, ruleRows] = await Promise.all([
+      this.db
+        .select({
+          memberId: purchases.memberId,
+          count: sql<number>`count(*)::int`,
+          total: sql<string>`coalesce(sum(${purchases.amountMinor}), 0)::bigint`,
+        })
+        .from(purchases)
+        .where(inArray(purchases.memberId, ids))
+        .groupBy(purchases.memberId),
+      this.db
+        .select({
+          memberId: memberPeriodStats.memberId,
+          spendMinor: memberPeriodStats.spendMinor,
+        })
+        .from(memberPeriodStats)
+        .where(and(inArray(memberPeriodStats.memberId, ids), eq(memberPeriodStats.period, period))),
+      this.db
+        .select({ tenantId: loyaltyRules.tenantId, parameters: loyaltyRules.parameters })
+        .from(loyaltyRules)
+        .where(and(eq(loyaltyRules.ruleType, "tiered_cashback"), eq(loyaltyRules.status, "active"))),
+    ]);
+
+    const purchaseByMember = new Map(purchaseRows.map((r) => [r.memberId, r]));
+    const spendByMember = new Map(
+      statRows.map((r) => [r.memberId, Number(r.spendMinor)]),
+    );
+    const cashbackParams = new Map(
+      ruleRows.map((r) => [r.tenantId, r.parameters as TieredCashbackParams]),
+    );
+
+    return base.map((member) => {
+      const purchase = purchaseByMember.get(member.id);
+      const purchasesCount = purchase?.count ?? 0;
+      const totalSpendMinor = Number(purchase?.total ?? 0);
+      const params = cashbackParams.get(member.tenantId);
+      const monthSpend = spendByMember.get(member.id) ?? 0;
+      return {
+        ...member,
+        cashbackPercent: params ? computeCashbackPercent(monthSpend, params) : null,
+        purchasesCount,
+        totalSpendMinor,
+        avgCheckMinor: purchasesCount > 0 ? Math.round(totalSpendMinor / purchasesCount) : null,
+      };
+    });
   }
 
   async update(id: string, dto: UpdateMemberDto): Promise<void> {

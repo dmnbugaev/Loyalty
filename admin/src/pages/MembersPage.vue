@@ -10,11 +10,17 @@ import { auth } from "../auth.js";
 interface Member {
   id: string;
   phone: string;
+  cardNumber: number | null;
   lastName: string | null;
   firstName: string | null;
   status: string;
   source: string;
   createdAt: string;
+  balancePoints: number;
+  cashbackPercent: number | null;
+  purchasesCount: number;
+  totalSpendMinor: number;
+  avgCheckMinor: number | null;
 }
 
 interface Card {
@@ -39,6 +45,7 @@ const total = ref(0);
 const page = ref(1);
 const searchPhone = ref("");
 const searchName = ref("");
+const searchCard = ref("");
 const searchStatus = ref<"" | "active" | "blocked">("");
 const error = ref("");
 const busy = ref(false);
@@ -56,13 +63,34 @@ const creating = ref(false);
 
 /* «Изменить таблицу» — Teyca-style column picker (persisted). */
 const COLUMNS_KEY = "loyalty_members_columns";
+const DEFAULT_COLUMNS: Record<string, boolean> = {
+  phone: true,
+  name: true,
+  card: false,
+  bonuses: true,
+  cashback: true,
+  spend: false,
+  status: true,
+  source: false,
+  createdAt: true,
+};
+const COLUMN_TITLES: Record<string, string> = {
+  phone: "Телефон",
+  name: "Имя",
+  card: "№ карты",
+  bonuses: "Бонусы",
+  cashback: "Кешбэк",
+  spend: "Ср. чек и сумма",
+  status: "Статус",
+  source: "Источник",
+  createdAt: "С нами с",
+};
 const columns = ref<Record<string, boolean>>(
   (() => {
     try {
-      return { phone: true, name: true, status: true, source: false, createdAt: true,
-        ...JSON.parse(localStorage.getItem(COLUMNS_KEY) ?? "{}") as Record<string, boolean> };
+      return { ...DEFAULT_COLUMNS, ...JSON.parse(localStorage.getItem(COLUMNS_KEY) ?? "{}") as Record<string, boolean> };
     } catch {
-      return { phone: true, name: true, status: true, source: false, createdAt: true };
+      return { ...DEFAULT_COLUMNS };
     }
   })(),
 );
@@ -94,6 +122,7 @@ async function load(): Promise<void> {
     const params = new URLSearchParams({ page: String(page.value), limit: "25" });
     if (searchPhone.value.trim()) params.set("phone", searchPhone.value.trim());
     if (searchName.value.trim()) params.set("name", searchName.value.trim());
+    if (/^\d{1,9}$/.test(searchCard.value.trim())) params.set("card", searchCard.value.trim());
     if (searchStatus.value) params.set("status", searchStatus.value);
     const result = await api.get<{ items: Member[]; total: number }>(
       `/v1/members/search?${params.toString()}`,
@@ -146,6 +175,11 @@ function fmtDate(value: string): string {
   return new Date(value).toLocaleDateString("ru-RU");
 }
 
+function fmtRub(minor: number | null): string {
+  if (minor === null) return "—";
+  return `${Math.round(minor / 100).toLocaleString("ru-RU")} ₽`;
+}
+
 function memberName(member: { lastName: string | null; firstName: string | null }): string {
   return [member.lastName, member.firstName].filter(Boolean).join(" ") || "Без имени";
 }
@@ -194,6 +228,13 @@ function totalPages(): number {
             style="width: 190px;"
             @keydown.enter="page = 1; load()"
           />
+          <input
+            v-model="searchCard"
+            inputmode="numeric"
+            placeholder="№ карты"
+            style="width: 110px;"
+            @keydown.enter="page = 1; load()"
+          />
           <select v-model="searchStatus" style="width: 150px;" @change="page = 1; load()">
             <option value="">Все статусы</option>
             <option value="active">Активные</option>
@@ -232,12 +273,7 @@ function totalPages(): number {
               <header>Изменить таблицу</header>
               <label v-for="(on, key) in columns" :key="key" class="check-line">
                 <input type="checkbox" :checked="on" @change="toggleColumn(String(key))" />
-                <span>{{
-                  key === "phone" ? "Телефон" :
-                  key === "name" ? "Имя" :
-                  key === "status" ? "Статус" :
-                  key === "source" ? "Источник" : "С нами с"
-                }}</span>
+                <span>{{ COLUMN_TITLES[String(key)] ?? key }}</span>
               </label>
             </div>
           </div>
@@ -250,6 +286,10 @@ function totalPages(): number {
               <tr>
                 <th v-if="columns.phone">Телефон</th>
                 <th v-if="columns.name">Имя</th>
+                <th v-if="columns.card">№ карты</th>
+                <th v-if="columns.bonuses" class="num">Бонусы</th>
+                <th v-if="columns.cashback" class="num">Кешбэк</th>
+                <th v-if="columns.spend">Средний чек / сумма</th>
                 <th v-if="columns.status">Статус</th>
                 <th v-if="columns.source">Источник</th>
                 <th v-if="columns.createdAt">С нами с</th>
@@ -267,6 +307,19 @@ function totalPages(): number {
               >
                 <td v-if="columns.phone" class="mono">{{ member.phone }}</td>
                 <td v-if="columns.name">{{ memberName(member) }}</td>
+                <td v-if="columns.card" class="mono">{{ member.cardNumber ?? "—" }}</td>
+                <td v-if="columns.bonuses" class="num">
+                  <b class="num">{{ member.balancePoints.toLocaleString("ru-RU") }}</b>
+                </td>
+                <td v-if="columns.cashback" class="num">
+                  {{ member.cashbackPercent === null ? "—" : `${member.cashbackPercent}%` }}
+                </td>
+                <td v-if="columns.spend" class="muted">
+                  <span v-if="member.purchasesCount > 0">
+                    {{ fmtRub(member.avgCheckMinor) }} · {{ fmtRub(member.totalSpendMinor) }}
+                  </span>
+                  <span v-else>—</span>
+                </td>
                 <td v-if="columns.status">
                   <span class="chip" :class="member.status">
                     {{ member.status === "active" ? "активен" : "заблокирован" }}
@@ -326,6 +379,10 @@ function totalPages(): number {
             <div class="inspector-row">
               <dt>С нами с</dt>
               <dd class="num">{{ fmtDate(selected.member.createdAt) }}</dd>
+            </div>
+            <div v-if="selected.member.cardNumber" class="inspector-row">
+              <dt>Карта</dt>
+              <dd class="mono num">№ {{ selected.member.cardNumber }}</dd>
             </div>
             <div v-if="selected.identities.length" class="inspector-row">
               <dt>Привязки</dt>
