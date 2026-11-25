@@ -1,7 +1,14 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { and, eq, gte, lte, sql } from "drizzle-orm";
 import { DB, type Db } from "../database/database.module.js";
-import { accounts, ledgerEntries, members, promotions } from "../database/schema.js";
+import {
+  accounts,
+  ledgerEntries,
+  members,
+  promotions,
+  purchaseRefunds,
+  purchases,
+} from "../database/schema.js";
 import { PromotionsService } from "../promotions/promotions.service.js";
 
 export interface AnalyticsRange {
@@ -9,10 +16,35 @@ export interface AnalyticsRange {
   to: Date;
 }
 
+export type SalesGroupBy = "day" | "week" | "month";
+
+export interface SalesReport {
+  range: { from: string; to: string };
+  groupBy: SalesGroupBy;
+  storeId: string | null;
+  /** Purchases minus refunds, kopecks. */
+  revenueNetMinor: number;
+  /** Sum of refunds, kopecks. */
+  refundedMinor: number;
+  avgCheckMinor: number | null;
+  /** Distinct buyers over the period. */
+  clientsCount: number;
+  accrualPoints: number;
+  redemptionPoints: number;
+  salesCount: number;
+  returnsCount: number;
+  series: {
+    bucket: string;
+    revenueMinor: number;
+    salesCount: number;
+    changePercent: number | null;
+  }[];
+}
+
 /**
  * All metrics are computed from real ledger/member data — no placeholders.
- * Revenue and average ticket are intentionally absent: without complete
- * sales data they cannot be computed honestly (spec §15).
+ * Revenue comes from purchases recorded through the program (РМК sales and
+ * МойСklad-webhook accruals) — the same coverage Teyca's «Продажи» had.
  */
 @Injectable()
 export class AnalyticsService {
@@ -91,6 +123,123 @@ export class AnalyticsService {
       dailySeries,
       recentEntries,
     };
+  }
+
+  /**
+   * Teyca «Продажи» dashboard: revenue from purchases recorded through the
+   * program (gross minus refunds), avg check, buyers, points flow, sales vs
+   * returns, plus a bucketed series with day/week/month grouping.
+   */
+  async sales(
+    tenantId: string | null,
+    range: AnalyticsRange,
+    storeId: string | null,
+    groupBy: SalesGroupBy,
+  ): Promise<SalesReport> {
+    const pTenant = tenantId ? sql`and p.tenant_id = ${tenantId}` : sql``;
+    const pStore = storeId ? sql`and p.store_id = ${storeId}` : sql``;
+    const rpStore = storeId ? sql`and rp.store_id = ${storeId}` : sql``;
+    const rTenant = tenantId ? sql`and pr.tenant_id = ${tenantId}` : sql``;
+    const leTenant = tenantId ? sql`and le.tenant_id = ${tenantId}` : sql``;
+    const leStore = storeId ? sql`and le.store_id = ${storeId}` : sql``;
+
+    const kpi = await this.db.execute(sql`
+      select
+        (select coalesce(sum(p.amount_minor), 0) from purchases p
+          where p.purchased_at >= ${range.from.toISOString()} and p.purchased_at <= ${range.to.toISOString()}
+          ${pTenant} ${pStore})::bigint as gross_minor,
+        (select count(*) from purchases p
+          where p.purchased_at >= ${range.from.toISOString()} and p.purchased_at <= ${range.to.toISOString()}
+          ${pTenant} ${pStore})::int as sales_count,
+        (select count(distinct p.member_id) from purchases p
+          where p.purchased_at >= ${range.from.toISOString()} and p.purchased_at <= ${range.to.toISOString()}
+          ${pTenant} ${pStore})::int as clients_count,
+        (select coalesce(sum(pr.amount_minor), 0) from purchase_refunds pr
+          join purchases rp on rp.id = pr.purchase_id
+          where pr.created_at >= ${range.from.toISOString()} and pr.created_at <= ${range.to.toISOString()}
+          ${rTenant} ${rpStore})::bigint as refunded_minor,
+        (select count(*) from purchase_refunds pr
+          join purchases rp on rp.id = pr.purchase_id
+          where pr.created_at >= ${range.from.toISOString()} and pr.created_at <= ${range.to.toISOString()}
+          ${rTenant} ${rpStore})::int as returns_count,
+        (select coalesce(sum(case when le.entry_type = 'accrual' then le.points end), 0) from ledger_entries le
+          where le.created_at >= ${range.from.toISOString()} and le.created_at <= ${range.to.toISOString()}
+          ${leTenant} ${leStore})::int as accrual_points,
+        (select coalesce(sum(case when le.entry_type = 'redemption' then -le.points end), 0) from ledger_entries le
+          where le.created_at >= ${range.from.toISOString()} and le.created_at <= ${range.to.toISOString()}
+          ${leTenant} ${leStore})::int as redemption_points
+    `);
+
+    const trunc = groupBy === "day" ? "day" : groupBy === "week" ? "week" : "month";
+    const step = groupBy === "day" ? "1 day" : groupBy === "week" ? "1 week" : "1 month";
+    const series = await this.db.execute(sql`
+      with buckets as (
+        select generate_series(
+          date_trunc(${trunc}, ${range.from.toISOString()}::timestamptz),
+          date_trunc(${trunc}, ${range.to.toISOString()}::timestamptz),
+          ${step}::interval
+        ) as bucket
+      ),
+      revenue as (
+        select date_trunc(${trunc}, p.purchased_at) as bucket,
+               coalesce(sum(p.amount_minor), 0)::bigint as revenue_minor,
+               count(*)::int as sales_count
+        from purchases p
+        where p.purchased_at >= ${range.from.toISOString()} and p.purchased_at <= ${range.to.toISOString()}
+        ${pTenant} ${pStore}
+        group by 1
+      )
+      select b.bucket::text as bucket,
+             coalesce(r.revenue_minor, 0)::bigint as revenue_minor,
+             coalesce(r.sales_count, 0)::int as sales_count
+      from buckets b
+      left join revenue r on r.bucket = b.bucket
+      order by b.bucket
+    `);
+
+    const kpiRow = this.unwrap<{ gross_minor: string; sales_count: number; clients_count: number; refunded_minor: string; returns_count: number; accrual_points: number; redemption_points: number }>(kpi)[0];
+    const seriesRows = this.unwrap<{ bucket: string; revenue_minor: string; sales_count: number }>(series);
+
+    const grossMinor = Number(kpiRow?.gross_minor ?? 0);
+    const refundedMinor = Number(kpiRow?.refunded_minor ?? 0);
+    const salesCount = kpiRow?.sales_count ?? 0;
+    const revenueNetMinor = grossMinor - refundedMinor;
+
+    const points = seriesRows.map((row, index) => {
+      const revenueMinor = Number(row.revenue_minor);
+      const previous = index > 0 ? Number(seriesRows[index - 1].revenue_minor) : null;
+      const changePercent =
+        previous !== null && previous > 0
+          ? Math.round(((revenueMinor - previous) / previous) * 1000) / 10
+          : null;
+      return {
+        bucket: row.bucket.slice(0, 10),
+        revenueMinor,
+        salesCount: row.sales_count,
+        changePercent,
+      };
+    });
+
+    return {
+      range: { from: range.from.toISOString(), to: range.to.toISOString() },
+      groupBy,
+      storeId,
+      revenueNetMinor,
+      refundedMinor,
+      avgCheckMinor: salesCount > 0 ? Math.round(revenueNetMinor / salesCount) : null,
+      clientsCount: kpiRow?.clients_count ?? 0,
+      accrualPoints: kpiRow?.accrual_points ?? 0,
+      redemptionPoints: kpiRow?.redemption_points ?? 0,
+      salesCount,
+      returnsCount: kpiRow?.returns_count ?? 0,
+      series: points,
+    };
+  }
+
+  /** postgres.js wraps execute() results in { rows } — normalize both shapes. */
+  private unwrap<T>(rows: unknown): T[] {
+    const list = (rows as unknown as { rows?: unknown[] }).rows ?? (rows as unknown as unknown[]);
+    return list as T[];
   }
 
   /** Per-day accrual/redemption points and new members over the range — powers admin sparklines. */

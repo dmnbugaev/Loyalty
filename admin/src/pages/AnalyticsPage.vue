@@ -3,80 +3,154 @@ import { computed, onMounted, ref } from "vue";
 import AppLayout from "../components/AppLayout.vue";
 import AppIcon from "../components/AppIcon.vue";
 import { api } from "../api.js";
+import { auth } from "../auth.js";
 
-interface DailyPoint {
-  day: string;
-  accrualPoints: number;
-  redemptionPoints: number;
-  newMembers: number;
+interface SeriesPoint {
+  bucket: string;
+  revenueMinor: number;
+  salesCount: number;
+  changePercent: number | null;
 }
 
-interface Overview {
+interface SalesReport {
   range: { from: string; to: string };
-  membersTotal: number;
-  membersNew: number;
-  accrualCount: number;
+  groupBy: "day" | "week" | "month";
+  revenueNetMinor: number;
+  refundedMinor: number;
+  avgCheckMinor: number | null;
+  clientsCount: number;
   accrualPoints: number;
-  redemptionCount: number;
   redemptionPoints: number;
-  outstandingBalance: number;
-  activePromotions: number;
-  slots: { max: number; used: number; byTenant: { tenantName: string; active: number; scheduled: number }[] };
-  dailySeries?: DailyPoint[];
+  salesCount: number;
+  returnsCount: number;
+  series: SeriesPoint[];
 }
 
-const overview = ref<Overview | null>(null);
+interface StoreRow {
+  id: string;
+  name: string;
+  city: string | null;
+  status: string;
+}
+
+const GROUP_LABELS: Record<string, string> = {
+  day: "По дням",
+  week: "По неделям",
+  month: "По месяцам",
+};
+
+const report = ref<SalesReport | null>(null);
+const stores = ref<StoreRow[]>([]);
+const storeId = ref("");
+const groupBy = ref<"day" | "week" | "month">("day");
 const error = ref("");
-const from = ref("");
-const to = ref("");
+const busy = ref(false);
+
+function isoDaysAgo(days: number): string {
+  return new Date(Date.now() - days * 24 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+const from = ref(isoDaysAgo(7));
+const to = ref(new Date().toISOString().slice(0, 10));
+
+const canPickStore = () =>
+  auth.user?.role === "super_admin" || auth.user?.role === "tenant_admin" || auth.user?.role === "manager";
 
 async function load(): Promise<void> {
+  busy.value = true;
   error.value = "";
   try {
-    const params = new URLSearchParams();
-    if (from.value) params.set("from", new Date(from.value).toISOString());
-    if (to.value) params.set("to", new Date(to.value).toISOString());
-    const query = params.toString() ? `?${params.toString()}` : "";
-    overview.value = await api.get<Overview>(`/v1/admin/analytics${query}`);
+    const params = new URLSearchParams({ groupBy: groupBy.value });
+    if (from.value) params.set("from", new Date(`${from.value}T00:00:00`).toISOString());
+    if (to.value) params.set("to", new Date(`${to.value}T23:59:59`).toISOString());
+    if (storeId.value) params.set("storeId", storeId.value);
+    report.value = await api.get<SalesReport>(`/v1/admin/analytics/sales?${params.toString()}`);
   } catch (e) {
     error.value = e instanceof Error ? e.message : "Ошибка загрузки";
+  } finally {
+    busy.value = false;
   }
 }
 
-onMounted(load);
+onMounted(async () => {
+  if (canPickStore()) {
+    try {
+      stores.value = await api.get<StoreRow[]>("/v1/stores");
+    } catch {
+      stores.value = [];
+    }
+  }
+  await load();
+});
 
-/* Mirrored daily bars: accruals up (green), redemptions down (red). */
-const CHART_W = 720;
-const CHART_H = 180;
+/* Revenue bars + percent-change line (Teyca «Выручка» chart). */
+const CHART_W = 760;
+const CHART_H = 220;
+const PAD_L = 8;
+const PAD_R = 44;
+const PAD_T = 14;
+const PAD_B = 22;
 
 const chart = computed(() => {
-  const series = overview.value?.dailySeries ?? [];
+  const series = report.value?.series ?? [];
   if (series.length === 0) return null;
-  const max = Math.max(1, ...series.map((d) => Math.max(d.accrualPoints, d.redemptionPoints)));
-  const plotH = (CHART_H - 24) / 2;
-  const step = CHART_W / series.length;
-  const barW = Math.max(3, Math.min(14, step * 0.55));
-  const bars = series.map((d, i) => {
-    const cx = i * step + step / 2;
-    const upH = (d.accrualPoints / max) * plotH;
-    const downH = (d.redemptionPoints / max) * plotH;
-    const mid = 12 + plotH;
-    return {
-      x: cx - barW / 2,
-      up: mid - upH,
-      upH,
-      down: mid,
-      downH,
-      day: d.day,
-      accrualPoints: d.accrualPoints,
-      redemptionPoints: d.redemptionPoints,
-    };
-  });
-  return { bars, mid: 12 + plotH, barW };
+  const maxRevenue = Math.max(1, ...series.map((d) => d.revenueMinor));
+  const changes = series.map((d) => d.changePercent).filter((c): c is number => c !== null);
+  const maxChange = Math.max(10, ...changes.map((c) => Math.abs(c)));
+  const plotW = CHART_W - PAD_L - PAD_R;
+  const plotH = CHART_H - PAD_T - PAD_B;
+  const step = plotW / series.length;
+  const barW = Math.max(4, Math.min(26, step * 0.6));
+  const yRevenue = (value: number) => PAD_T + plotH - (value / maxRevenue) * plotH;
+  const zeroChange = PAD_T + plotH / 2;
+  const yChange = (value: number) => zeroChange - (value / maxChange) * (plotH / 2 - 6);
+
+  const bars = series.map((d, i) => ({
+    x: PAD_L + i * step + (step - barW) / 2,
+    y: yRevenue(d.revenueMinor),
+    h: PAD_T + plotH - yRevenue(d.revenueMinor),
+    w: barW,
+    ...d,
+  }));
+  const line = series
+    .map((d, i) => {
+      if (d.changePercent === null) return null;
+      return {
+        x: PAD_L + i * step + step / 2,
+        y: yChange(d.changePercent),
+        changePercent: d.changePercent,
+        bucket: d.bucket,
+      };
+    })
+    .filter((p): p is { x: number; y: number; changePercent: number; bucket: string } => p !== null);
+
+  return {
+    bars,
+    line,
+    zeroChange,
+    maxRevenue,
+    gridY: [0.25, 0.5, 0.75, 1].map((f) => PAD_T + plotH - f * plotH),
+  };
 });
 
 function fmtNum(value: number): string {
   return value.toLocaleString("ru-RU");
+}
+
+function fmtRub(minor: number | null): string {
+  if (minor === null) return "—";
+  return `${Math.round(minor / 100).toLocaleString("ru-RU")} ₽`;
+}
+
+function fmtCompactRub(minor: number): string {
+  const rub = Math.round(minor / 100);
+  if (rub >= 1_000_000) return `${(rub / 1_000_000).toLocaleString("ru-RU", { maximumFractionDigits: 1 })} млн`;
+  if (rub >= 1000) return `${(rub / 1000).toLocaleString("ru-RU", { maximumFractionDigits: 1 })} тыс`;
+  return String(rub);
+}
+
+function fmtBucket(bucket: string): string {
+  return new Date(bucket).toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" });
 }
 </script>
 
@@ -84,20 +158,32 @@ function fmtNum(value: number): string {
   <AppLayout>
     <div class="page-head">
       <div class="titles">
-        <h1>Аналитика</h1>
-        <p v-if="overview">
-          период: {{ new Date(overview.range.from).toLocaleDateString("ru-RU") }} —
-          {{ new Date(overview.range.to).toLocaleDateString("ru-RU") }}
+        <h1>Продажи</h1>
+        <p v-if="report">
+          {{ new Date(report.range.from).toLocaleDateString("ru-RU") }} —
+          {{ new Date(report.range.to).toLocaleDateString("ru-RU") }}
         </p>
       </div>
-      <div class="actions">
-        <div class="toolbar" style="margin-bottom: 0;">
-          <label class="muted" for="a-from" style="font-size: 13px;">с</label>
-          <input id="a-from" v-model="from" type="date" @change="load" />
-          <label class="muted" for="a-to" style="font-size: 13px;">по</label>
-          <input id="a-to" v-model="to" type="date" @change="load" />
-        </div>
-      </div>
+    </div>
+
+    <div class="toolbar" style="flex-wrap: wrap;">
+      <label class="muted" for="s-from" style="font-size: 13px;">Период с</label>
+      <input id="s-from" v-model="from" type="date" style="width: 150px;" @change="load" />
+      <label class="muted" for="s-to" style="font-size: 13px;">по</label>
+      <input id="s-to" v-model="to" type="date" style="width: 150px;" @change="load" />
+      <select v-model="groupBy" style="width: 140px;" @change="load">
+        <option v-for="(label, value) in GROUP_LABELS" :key="value" :value="value">{{ label }}</option>
+      </select>
+      <select v-if="canPickStore()" v-model="storeId" style="width: 200px;" @change="load">
+        <option value="">Все точки продаж</option>
+        <option v-for="store in stores" :key="store.id" :value="store.id">
+          {{ store.city ? `${store.city} · ` : "" }}{{ store.name }}
+        </option>
+      </select>
+      <button type="button" @click="load" :disabled="busy">
+        <AppIcon name="refresh" :size="15" />
+        {{ busy ? "Считаем…" : "Обновить" }}
+      </button>
     </div>
 
     <div v-if="error" class="error-note" role="alert">
@@ -105,62 +191,86 @@ function fmtNum(value: number): string {
       {{ error }}
     </div>
 
-    <template v-if="overview">
+    <template v-if="report">
       <section class="kpi-grid" aria-label="Метрики периода">
         <div class="kpi">
           <div class="kpi-top">
-            <span class="kpi-icon"><AppIcon name="users" :size="16" /></span>
-            <span class="kpi-label">Новых покупателей</span>
+            <span class="kpi-icon ok"><AppIcon name="trendingUp" :size="16" /></span>
+            <span class="kpi-label">Выручка</span>
           </div>
-          <div class="kpi-value">{{ fmtNum(overview.membersNew) }}</div>
+          <div class="kpi-value">{{ fmtRub(report.revenueNetMinor) }}</div>
           <div class="kpi-foot">
-            <span class="kpi-sub">всего <b>{{ fmtNum(overview.membersTotal) }}</b></span>
+            <span class="kpi-sub">возвраты <b>{{ fmtRub(report.refundedMinor) }}</b></span>
+          </div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-top">
+            <span class="kpi-icon"><AppIcon name="file" :size="16" /></span>
+            <span class="kpi-label">Средний чек</span>
+          </div>
+          <div class="kpi-value">{{ fmtRub(report.avgCheckMinor) }}</div>
+          <div class="kpi-foot">
+            <span class="kpi-sub">по покупкам через программу</span>
+          </div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-top">
+            <span class="kpi-icon"><AppIcon name="users" :size="16" /></span>
+            <span class="kpi-label">Клиентов</span>
+          </div>
+          <div class="kpi-value">{{ fmtNum(report.clientsCount) }}</div>
+          <div class="kpi-foot">
+            <span class="kpi-sub">покупали в периоде</span>
           </div>
         </div>
         <div class="kpi">
           <div class="kpi-top">
             <span class="kpi-icon ok"><AppIcon name="trendingUp" :size="16" /></span>
-            <span class="kpi-label">Начисления</span>
+            <span class="kpi-label">Начислено баллов</span>
           </div>
-          <div class="kpi-value">+{{ fmtNum(overview.accrualPoints) }}</div>
+          <div class="kpi-value">+{{ fmtNum(report.accrualPoints) }}</div>
           <div class="kpi-foot">
-            <span class="kpi-sub"><b>{{ fmtNum(overview.accrualCount) }}</b> операций</span>
+            <span class="kpi-sub"><b>{{ fmtNum(report.salesCount) }}</b> продаж</span>
           </div>
         </div>
         <div class="kpi">
           <div class="kpi-top">
             <span class="kpi-icon danger"><AppIcon name="trendingDown" :size="16" /></span>
-            <span class="kpi-label">Списания</span>
+            <span class="kpi-label">Списано баллов</span>
           </div>
-          <div class="kpi-value">−{{ fmtNum(overview.redemptionPoints) }}</div>
+          <div class="kpi-value">−{{ fmtNum(report.redemptionPoints) }}</div>
           <div class="kpi-foot">
-            <span class="kpi-sub"><b>{{ fmtNum(overview.redemptionCount) }}</b> операций</span>
+            <span class="kpi-sub"><b>{{ fmtNum(report.returnsCount) }}</b> возвратов</span>
           </div>
         </div>
         <div class="kpi">
           <div class="kpi-top">
-            <span class="kpi-icon warn"><AppIcon name="wallet" :size="16" /></span>
-            <span class="kpi-label">Остаток на счетах</span>
+            <span class="kpi-icon warn"><AppIcon name="refresh" :size="16" /></span>
+            <span class="kpi-label">Продажи и возвраты</span>
           </div>
-          <div class="kpi-value">{{ fmtNum(overview.outstandingBalance) }} <small>б.</small></div>
+          <div class="kpi-value">
+            <span class="num" style="color: var(--accent);">{{ fmtNum(report.salesCount) }}</span>
+            <span class="muted"> / </span>
+            <span class="num" style="color: var(--danger-dot);">{{ fmtNum(report.returnsCount) }}</span>
+          </div>
           <div class="kpi-foot">
-            <span class="kpi-sub">бонусные обязательства</span>
+            <span class="kpi-sub">штук за период</span>
           </div>
         </div>
       </section>
 
-      <div class="panel" v-if="chart" style="margin-bottom: 16px;">
+      <div class="panel" v-if="chart">
         <div class="panel-head">
           <div>
-            <h2>Баллы по дням</h2>
-            <p>начисления вверх, списания вниз</p>
+            <h2>Выручка</h2>
+            <p>по покупкам, проведённым через программу лояльности</p>
           </div>
           <div class="row-actions" style="gap: 16px;">
             <span class="kpi-sub" style="display: inline-flex; align-items: center; gap: 6px;">
-              <i style="width: 9px; height: 9px; border-radius: 2px; background: var(--ok-dot);" /> начисления
+              <i style="width: 9px; height: 9px; border-radius: 2px; background: var(--accent);" /> выручка за период
             </span>
             <span class="kpi-sub" style="display: inline-flex; align-items: center; gap: 6px;">
-              <i style="width: 9px; height: 9px; border-radius: 2px; background: var(--danger-dot);" /> списания
+              <i style="width: 9px; height: 3px; border-radius: 2px; background: var(--ok-dot);" /> процентное изменение
             </span>
           </div>
         </div>
@@ -168,66 +278,51 @@ function fmtNum(value: number): string {
           :viewBox="`0 0 ${CHART_W} ${CHART_H}`"
           style="width: 100%; height: auto; display: block;"
           role="img"
-          aria-label="Баллы по дням: начисления и списания"
+          aria-label="Выручка по периодам и процентное изменение"
         >
-          <line :y1="chart.mid" :y2="chart.mid" x2="720" stroke="var(--border-strong)" stroke-width="1" />
-          <g v-for="bar in chart.bars" :key="bar.day">
+          <g v-for="(gy, i) in chart.gridY" :key="i">
+            <line :y1="gy" :y2="gy" x1="8" :x2="CHART_W - 44" stroke="var(--border)" stroke-dasharray="3 4" />
+          </g>
+          <g v-for="bar in chart.bars" :key="bar.bucket">
             <rect
               :x="bar.x"
-              :y="bar.up"
-              :width="chart.barW"
-              :height="bar.upH"
+              :y="bar.y"
+              :width="bar.w"
+              :height="bar.h"
               rx="2"
-              fill="var(--ok-dot)"
+              fill="var(--accent)"
               opacity="0.85"
             >
-              <title>{{ bar.day }}: +{{ bar.accrualPoints }} б. начислено</title>
-            </rect>
-            <rect
-              :x="bar.x"
-              :y="bar.down"
-              :width="chart.barW"
-              :height="bar.downH"
-              rx="2"
-              fill="var(--danger-dot)"
-              opacity="0.85"
-            >
-              <title>{{ bar.day }}: −{{ bar.redemptionPoints }} б. списано</title>
+              <title>{{ bar.bucket }}: {{ fmtRub(bar.revenueMinor) }}, продаж {{ bar.salesCount }}</title>
             </rect>
           </g>
+          <polyline
+            :points="chart.line.map((p) => `${p.x},${p.y}`).join(' ')"
+            fill="none"
+            stroke="var(--ok-dot)"
+            stroke-width="2"
+            stroke-linejoin="round"
+          />
+          <g v-for="point in chart.line" :key="`p-${point.bucket}`">
+            <circle :cx="point.x" :cy="point.y" r="3" fill="var(--ok-dot)">
+              <title>{{ point.bucket }}: {{ point.changePercent > 0 ? "+" : "" }}{{ point.changePercent }}%</title>
+            </circle>
+          </g>
         </svg>
-      </div>
-
-      <div class="panel" v-if="overview.slots.byTenant.length">
-        <div class="panel-head">
-          <div>
-            <h2>Активные акции по сетям</h2>
-            <p>сколько слотов занято в каждой сети</p>
-          </div>
-        </div>
-        <div class="table-wrap" style="box-shadow: none;">
-          <table class="list">
-            <thead>
-              <tr>
-                <th>Сеть</th>
-                <th style="text-align: right;">Активные</th>
-                <th style="text-align: right;">Запланированные</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="tenant in overview.slots.byTenant" :key="tenant.tenantName">
-                <td>{{ tenant.tenantName }}</td>
-                <td class="num" style="text-align: right; font-weight: 600;">{{ tenant.active }}</td>
-                <td class="num muted" style="text-align: right;">{{ tenant.scheduled }}</td>
-              </tr>
-            </tbody>
-          </table>
+        <div
+          style="display: flex; justify-content: space-between; padding: 6px 8px 0;"
+          class="kpi-sub"
+          v-if="chart.bars.length"
+        >
+          <span>{{ fmtBucket(chart.bars[0].bucket) }}</span>
+          <span>{{ fmtBucket(chart.bars[Math.floor(chart.bars.length / 2)].bucket) }}</span>
+          <span>{{ fmtBucket(chart.bars[chart.bars.length - 1].bucket) }}</span>
         </div>
       </div>
 
       <p class="muted" style="margin-top: 20px; max-width: 720px; font-size: 13.5px;">
-        Выручка и средний чек здесь не показываются: для их честного расчёта нужны данные обо всех
-        продажах, а не только о покупках с начислением баллов.
+        Выручка учитывает покупки, проведённые через программу лояльности (продажи РМК и начисления из МойСклад),
+        за вычетом возвратов — как и «Продажи» в Тейке. Общая кассовая выручка магазинов здесь не видна.
       </p>
     </template>
   </AppLayout>
