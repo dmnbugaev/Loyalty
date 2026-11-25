@@ -1,0 +1,111 @@
+# Деплой Loyalty на vapeserver (5.63.158.22)
+
+Паттерн сайтов vapeserver: bare-репозиторий + post-receive + systemd + nginx
+(см. `docs/architecture/EXISTING_SYSTEM_AUDIT.md` §9). Всё из этого каталога
+копируется/используется на сервере; в git файлы хранятся как источник.
+
+Статус: **заблокирован SSH-бан текущего IP** (обрыв до баннера на порту 22222
+и с этой машины, и через myserver). Разбан — через консоль хостера:
+`fail2ban-client set sshd unbanip <наш-IP>` (или sshguard аналог), затем
+`ssh vapeserver 'echo ok'`.
+
+## 0. DNS (вне сервера)
+
+У регистратора доменов добавить A-записи (оба домена уже смотрят на 5.63.158.22):
+
+```
+loyal.прохук.рф      → 5.63.158.22   (loyal.xn--j1ahceql.xn--p1ai)
+loyal.бункер-табак.рф → 5.63.158.22  (loyal.xn----8sbabcv8afu6axg.xn--p1ai)
+```
+
+Без этих записей вебхуки МойСклад (уже зарегистрированные на loyal.*) не
+дойдут и TLS не выпустить.
+
+## 1. PostgreSQL 18
+
+Предпочтительно Docker (в репо есть `compose.yaml`):
+
+```bash
+ssh vapeserver
+docker --version || # если нет docker: apt install docker.io docker-compose-plugin
+cd /var/www/Loyalty && docker compose up -d db
+```
+
+Альтернатива без Docker: PGDG-репозиторий (`apt install postgresql-18`),
+пользователь/база по `.env` ниже. Порт наружу не открывать — только 127.0.0.1.
+
+## 2. Каталог приложения и bare-репозиторий
+
+```bash
+sudo mkdir -p /var/repo/loyalty.git && sudo chown admin /var/repo/loyalty.git
+git init --bare /var/repo/loyalty.git
+install -m 755 deploy/post-receive /var/repo/loyalty.git/hooks/post-receive
+```
+
+`post-receive` делает checkout в `/var/www/Loyalty`, npm ci, build,
+`db:migrate` и рестартует сервис. Права на рестарт:
+
+```bash
+# sudoers: admin может рестартовать только loyalty
+echo 'admin ALL=(root) NOPASSWD: /bin/systemctl restart loyalty.service' \
+  | sudo tee /etc/sudoers.d/loyalty-deploy
+```
+
+## 3. .env продакшена
+
+`/var/www/Loyalty/.env` — по образцу `.env.example`, секреты генерируются
+заново (не копировать локальные!). Обязательные группы: DATABASE_URL (порт
+Docker-PG), JWT_SECRET, OTP_HMAC_SECRET/OTP_ENCRYPTION_KEY,
+TELEGRAM_BOT_TOKEN_PROHOOK/BUNKER (токены действующих ботов),
+WEBSITE_API_TOKEN_PROHOOK/BUNKER (совпадают с теми, что будут в `.env`
+сайтов и MiniApp-серверов), MOYSKLAD_TOKEN_*, MOYSKLAD_WEBHOOK_SECRET_*,
+MOYSKLAD_WEBHOOK_URL_BASE_BUNKER=https://loyal.бункер-табак.рф,
+MOYSKLAD_WEBHOOK_URL_BASE_PROHOOK=https://loyal.прохук.рф, APP_PORT=3000.
+
+## 4. Первый деплой и сиды
+
+```bash
+git remote add vapeserver vapeserver:/var/repo/loyalty.git  # локально
+git push vapeserver main                                    # хук поднимет всё
+```
+
+Сиды (один раз, идемпотентные):
+
+```bash
+cd /var/www/Loyalty
+node scripts/seed-loyalty.mjs                 # tenants prohook/bunker + правила
+node scripts/seed-admin.mjs -- --login <login> --password '...'
+```
+
+## 5. systemd и nginx
+
+```bash
+sudo install deploy/loyalty.service /etc/systemd/system/loyalty.service
+sudo systemctl daemon-reload && sudo systemctl enable --now loyalty
+
+sudo cp deploy/nginx-loyalty.conf /etc/nginx/sites-available/loyalty
+sudo ln -sf /etc/nginx/sites-available/loyalty /etc/nginx/sites-enabled/
+sudo nginx -t
+# TLS (после DNS-записей шага 0):
+sudo certbot --nginx -d loyal.xn--j1ahceql.xn--p1ai -d loyal.xn----8sbabcv8afu6axg.xn--p1ai
+sudo systemctl reload nginx
+```
+
+## 6. Смоук
+
+```bash
+curl -fsS https://loyal.xn--j1ahceql.xn--p1ai/health
+# вебхук МойСклад: продажа на кассе → проводка в журнале операций админки
+# OTP: привязка карты в @prohook_app_bot → заявка → approve → списание с кодом
+```
+
+## 7. После запуска
+
+- Импорт базы Тейки (ProHook) и контрагентов МойСклад (Бункер) — через
+  админку `POST /v1/imports/teyca` (файл) и `POST /v1/imports/moysklad`
+  (сначала dryRun=true).
+- ЛК сайтов переводится на `GET /v1/integrations/website/balance`
+  (env `LOYALTY_API_URL` в проектах сайтов) — блокер: в Loyalty нужны
+  термины программы (курсы ₽↔баллы) и импортированные балансы, иначе
+  у всех клиентов нули.
+- Бэкапы БД (pg_dump по cron), монитор-пробки в MonitorBot, баннинг SSH.

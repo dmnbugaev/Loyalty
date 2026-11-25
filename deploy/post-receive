@@ -1,0 +1,38 @@
+#!/bin/bash
+# hooks/post-receive на сервере в bare-репозитории /var/repo/loyalty.git
+# Паттерн сайтов vapeserver: checkout → npm ci → build → migrate → restart.
+set -euo pipefail
+
+TARGET=/var/www/Loyalty
+BRANCH=main
+
+while read -r oldrev newrev refname; do
+  if [ "$refname" != "refs/heads/$BRANCH" ]; then
+    echo "post-receive: пропускаю $refname (деплоится только $BRANCH)"
+    continue
+  fi
+
+  echo "post-receive: деплой ${newrev:0:7} → $TARGET"
+  mkdir -p "$TARGET"
+  git --work-tree="$TARGET" --git-dir=/var/repo/loyalty.git checkout -f "$BRANCH"
+
+  cd "$TARGET"
+  echo "post-receive: npm ci"
+  npm ci --omit=dev=false >/dev/null
+
+  echo "post-receive: build"
+  npm run build >/dev/null
+
+  # Миграции читают DATABASE_URL из .env рядом с приложением.
+  echo "post-receive: db:migrate"
+  set -a; . ./.env; set +a
+  npm run db:migrate >/dev/null
+
+  echo "post-receive: restart loyalty.service"
+  sudo systemctl restart loyalty.service
+  sleep 3
+  systemctl is-active loyalty.service
+  curl -fsS "http://127.0.0.1:${APP_PORT:-3000}/health" >/dev/null \
+    && echo "post-receive: health OK" \
+    || { echo "post-receive: HEALTH FAILED"; exit 1; }
+done

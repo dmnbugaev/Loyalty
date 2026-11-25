@@ -1,0 +1,24 @@
+# /etc/systemd/system/loyalty.service — vapeserver (Debian/Ubuntu, Node 22+)
+[Unit]
+Description=Loyalty API (ProHook + Bunker)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=admin
+WorkingDirectory=/var/www/Loyalty
+# .env живёт рядом с приложением и НЕ в git (DATABASE_URL, JWT, токены ботов)
+EnvironmentFile=/var/www/Loyalty/.env
+ExecStart=/usr/bin/node dist/main.js
+Restart=always
+RestartSec=5
+# 3000: сброс соединения при деплое недопустим — очередь миграций короткая,
+# старт приложения быстрый (без внешних ожиданий).
+TimeoutStartSec=60
+# Логи — в journald: journalctl -u loyalty -f
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
