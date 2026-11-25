@@ -32,6 +32,19 @@ export interface MiniAppIdentityRequestInput {
   phone: string;
 }
 
+export interface BotIdentityRequestInput {
+  tenantSlug: string;
+  telegramUserId: number;
+  username?: string | null;
+  phone: string;
+}
+
+type CreateRequestResult = {
+  status: "pending" | "already_bound";
+  requestId?: string;
+  pairingCode?: string;
+};
+
 @Injectable()
 export class IdentityRequestsService {
   constructor(
@@ -45,19 +58,44 @@ export class IdentityRequestsService {
    * Mini App entry point: the initData signature proves messenger account
    * ownership; the phone alone proves nothing — staff approve in person.
    */
-  async createFromMiniApp(input: MiniAppIdentityRequestInput): Promise<{
-    status: "pending" | "already_bound";
-    requestId?: string;
-    pairingCode?: string;
-  }> {
+  async createFromMiniApp(input: MiniAppIdentityRequestInput): Promise<CreateRequestResult> {
     const tenant = await this.tenantBySlug(input.tenantSlug);
     const botToken = this.telegramToken(tenant.slug);
     const parsed = parseInitData(input.initData, botToken, INITDATA_MAX_AGE_SECONDS);
     if (!parsed.user || parsed.reject) {
       throw new UnauthorizedException("Invalid Telegram initData");
     }
-    const phone = normalizePhone(input.phone);
-    const providerUserId = String(parsed.user.id);
+    return this.createTelegramRequest(
+      tenant,
+      String(parsed.user.id),
+      parsed.user.username ?? null,
+      input.phone,
+    );
+  }
+
+  /**
+   * Chat-side bot entry point (service-token guarded): the trusted bot server
+   * passes the Telegram user id straight from the update. The approval step is
+   * identical to the Mini App path — staff verify the person in store.
+   */
+  async createFromBot(input: BotIdentityRequestInput): Promise<CreateRequestResult> {
+    const tenant = await this.tenantBySlug(input.tenantSlug);
+    return this.createTelegramRequest(
+      tenant,
+      String(input.telegramUserId),
+      input.username ?? null,
+      input.phone,
+    );
+  }
+
+  /** Shared Mini App / bot path: conflict checks, then a pending request. */
+  private async createTelegramRequest(
+    tenant: typeof tenants.$inferSelect,
+    providerUserId: string,
+    username: string | null,
+    phoneInput: string,
+  ): Promise<CreateRequestResult> {
+    const phone = normalizePhone(phoneInput);
 
     const member = await this.membersService.findByPhone(tenant.id, phone);
     if (member) {
@@ -81,17 +119,17 @@ export class IdentityRequestsService {
       }
     }
 
+    const values = {
+      tenantId: tenant.id,
+      provider: "telegram",
+      providerUserId,
+      providerUsername: username,
+      phone,
+    };
     try {
       const [request] = await this.db
         .insert(identityRequests)
-        .values({
-          tenantId: tenant.id,
-          provider: "telegram",
-          providerUserId,
-          providerUsername: parsed.user.username ?? null,
-          phone,
-          pairingCode: generatePairingCode(),
-        })
+        .values({ ...values, pairingCode: generatePairingCode() })
         .returning();
       return { status: "pending", requestId: request.id, pairingCode: request.pairingCode };
     } catch (error) {
@@ -99,14 +137,7 @@ export class IdentityRequestsService {
         // pairing code collision — one retry with a fresh code
         const [request] = await this.db
           .insert(identityRequests)
-          .values({
-            tenantId: tenant.id,
-            provider: "telegram",
-            providerUserId,
-            providerUsername: parsed.user.username ?? null,
-            phone,
-            pairingCode: generatePairingCode(),
-          })
+          .values({ ...values, pairingCode: generatePairingCode() })
           .returning();
         return { status: "pending", requestId: request.id, pairingCode: request.pairingCode };
       }

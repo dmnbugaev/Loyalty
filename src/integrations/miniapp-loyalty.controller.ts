@@ -10,19 +10,16 @@ import {
   UnauthorizedException,
 } from "@nestjs/common";
 import { IsDateString, IsOptional, IsString, Length, Matches, MaxLength } from "class-validator";
-import { and, desc, eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { RateLimitService } from "../auth/rate-limit.service.js";
 import { Public } from "../auth/decorators/public.decorator.js";
 import { DB, type Db } from "../database/database.module.js";
-import { TierProgressService } from "../ledger/tier-progress.service.js";
 import {
   accounts,
-  ledgerEntries,
   memberIdentities,
   members,
-  redemptionRequests,
-  stores,
 } from "../database/schema.js";
+import { ClientLoyaltyService } from "./client-loyalty.service.js";
 import { MembersService } from "../members/members.service.js";
 import { parseInitData } from "./telegram/initdata.js";
 import { telegramBotToken, tenantBySlug } from "./telegram-tenant.js";
@@ -76,7 +73,7 @@ export class MiniAppLoyaltyController {
     @Inject(DB) private readonly db: Db,
     private readonly membersService: MembersService,
     private readonly rate: RateLimitService,
-    private readonly tierProgress: TierProgressService,
+    private readonly clientLoyalty: ClientLoyaltyService,
   ) {}
 
   /** Balance, recent history and any pending redemption for the member. */
@@ -89,64 +86,8 @@ export class MiniAppLoyaltyController {
     }
     const tenant = await tenantBySlug(this.db, dto.tenantSlug);
     const user = this.verify(dto);
-    const bound = await this.boundMember(tenant.id, String(user.id));
-    if (!bound) return NOT_BOUND;
-
-    const [entryRows, pending, progress] = await Promise.all([
-      this.db
-        .select()
-        .from(ledgerEntries)
-        .where(eq(ledgerEntries.accountId, bound.account.id))
-        .orderBy(desc(ledgerEntries.createdAt))
-        .limit(20),
-      this.db
-        .select({
-          id: redemptionRequests.id,
-          pointsRequested: redemptionRequests.pointsRequested,
-          expiresAt: redemptionRequests.expiresAt,
-          storeName: stores.name,
-        })
-        .from(redemptionRequests)
-        .innerJoin(stores, eq(stores.id, redemptionRequests.storeId))
-        .where(
-          and(
-            eq(redemptionRequests.accountId, bound.account.id),
-            eq(redemptionRequests.status, "pending_verification"),
-          ),
-        )
-        .orderBy(desc(redemptionRequests.createdAt))
-        .limit(1),
-      this.tierProgress.forAccount(tenant.id, bound.member.id, bound.account.id),
-    ]);
-
-    return {
-      status: "bound" as const,
-      member: {
-        id: bound.member.id,
-        phone: bound.member.phone,
-        firstName: bound.member.firstName,
-        lastName: bound.member.lastName,
-        middleName: bound.member.middleName,
-        birthDate: bound.member.birthDate,
-        status: bound.member.status,
-      },
-      account: {
-        balancePoints: bound.account.balancePoints,
-        status: bound.account.status,
-      },
-      // Customer-facing progress: percents and dates only, never amounts
-      // (the customer should not be told how much to spend).
-      progress: TierProgressService.forClient(progress),
-      history: entryRows.map((entry) => ({
-        id: entry.id,
-        entryType: entry.entryType,
-        points: entry.points,
-        balanceAfter: entry.balanceAfter,
-        createdAt: entry.createdAt,
-        reason: entry.reason,
-      })),
-      pendingRedemption: pending[0] ?? null,
-    };
+    const snapshot = await this.clientLoyalty.snapshot(tenant.id, String(user.id));
+    return snapshot ?? NOT_BOUND;
   }
 
   /** The member updates their own profile data. */

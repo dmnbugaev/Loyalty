@@ -11,6 +11,13 @@ process.env.OTP_ENCRYPTION_KEY ??= "11111111111111111111111111111111111111111111
 process.env.OTP_HMAC_SECRET ??= "2222222222222222222222222222222222222222222222222222222222222222";
 process.env.TELEGRAM_BOT_TOKEN_PROHOOK ??= "7000000001:TEST-token-for-e2e";
 process.env.WEBSITE_API_TOKEN_PROHOOK ??= "website-test-token-prohook";
+// Hermeticity: the developer's real .env may carry live network tokens.
+// process.env wins over the .env file (dotenv does not override), so pin
+// the values the suites reason about: no Bunker bot token (tenant-scoping
+// test expects the honest "not configured" failure) and a test-only Bunker
+// service token (cross-network request must fail token comparison).
+process.env.TELEGRAM_BOT_TOKEN_BUNKER = "";
+process.env.WEBSITE_API_TOKEN_BUNKER = "website-test-token-bunker";
 
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
