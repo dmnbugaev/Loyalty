@@ -58,14 +58,17 @@ export class MembersController {
     @Query("phone") phone?: string,
     @Query("name") name?: string,
     @Query("status") status?: "active" | "blocked",
+    @Query("card") card?: string,
     @Query("tenantId") tenantId?: string,
     @Query("page", new DefaultValuePipe(1), ParseIntPipe) page = 1,
     @Query("limit", new DefaultValuePipe(20), ParseIntPipe) limit = 20,
   ) {
+    const cardNumber = card ? Number.parseInt(card, 10) : undefined;
     return this.membersService.search(listTenantFilter(actor, tenantId), {
       phone,
       name,
       status,
+      ...(Number.isInteger(cardNumber) ? { cardNumber } : {}),
       page: Math.max(1, page),
       limit: Math.min(100, Math.max(1, limit)),
     });

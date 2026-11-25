@@ -23,6 +23,13 @@ export class AccrualDto {
   @Length(6, 20)
   phone?: string;
 
+  /** Member card number typed/scanned at the workstation (ADR 0010). */
+  @IsOptional()
+  @IsInt()
+  @Min(1000000)
+  @Max(9999999)
+  cardNumber?: number;
+
   @IsUUID()
   storeId!: string;
 
@@ -91,6 +98,13 @@ export class RedemptionDto {
   @IsString()
   @Length(6, 20)
   phone?: string;
+
+  /** Member card number typed/scanned at the workstation (ADR 0010). */
+  @IsOptional()
+  @IsInt()
+  @Min(1000000)
+  @Max(9999999)
+  cardNumber?: number;
 
   @IsUUID()
   storeId!: string;

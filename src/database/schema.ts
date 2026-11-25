@@ -156,6 +156,11 @@ export const members = pgTable(
     birthDate: date({ mode: "string" }),
     status: text().notNull().default("active"),
     source: text().notNull(),
+    /**
+     * Short member card number (7 digits from 1000001), unique per tenant —
+     * the cashier-facing identifier scanned/typed at the workstation (ADR 0010).
+     */
+    cardNumber: integer(),
     /** External card refs: { teycaUserId?, msCounterpartyId? }. */
     externalRefs: jsonb().notNull().default(sql`'{}'::jsonb`),
     createdAt: createdAt(),
@@ -163,6 +168,7 @@ export const members = pgTable(
   },
   (t) => [
     uniqueIndex("members_tenant_phone_key").on(t.tenantId, t.phone),
+    uniqueIndex("members_tenant_card_number_key").on(t.tenantId, t.cardNumber),
     index("members_tenant_status_idx").on(t.tenantId, t.status),
     check("members_phone_format", sql`${t.phone} ~ '^7[0-9]{10}$'`),
     check("members_status", sql`${t.status} in ('active', 'blocked')`),

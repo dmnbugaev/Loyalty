@@ -43,6 +43,13 @@
       "when": 1795456404581,
       "tag": "0005_violet_human_cannonball",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795602366922,
+      "tag": "0006_crazy_killmonger",
+      "breakpoints": true
     }
   ]
 }

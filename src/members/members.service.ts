@@ -9,10 +9,11 @@ import {
 } from "@nestjs/common";
 import { and, desc, eq, ilike, or, sql } from "drizzle-orm";
 import { DB, type Db } from "../database/database.module.js";
-import { isUniqueViolation } from "../common/pg-errors.js";
+import { isUniqueViolation, uniqueViolationConstraint } from "../common/pg-errors.js";
 import { accounts, memberIdentities, members } from "../database/schema.js";
 import { normalizePhone } from "../common/phone.js";
 import { LedgerService } from "../ledger/ledger.service.js";
+import { nextCardNumber } from "./card-number.js";
 import type { CreateMemberDto, UpdateMemberDto } from "./dto/member.dto.js";
 
 export type MemberRow = typeof members.$inferSelect;
@@ -27,6 +28,7 @@ export interface SearchQuery {
   phone?: string;
   name?: string;
   status?: "active" | "blocked";
+  cardNumber?: number;
   page: number;
   limit: number;
 }
@@ -65,34 +67,64 @@ export class MembersService {
     }
     const phone = normalizePhone(dto.phone);
     try {
-      const card = await this.db.transaction(async (tx) => {
-        const [member] = await tx
-          .insert(members)
-          .values({
-            tenantId,
-            phone,
-            lastName: dto.lastName ?? null,
-            firstName: dto.firstName ?? null,
-            middleName: dto.middleName ?? null,
-            birthDate: dto.birthDate ?? null,
-            source,
-          })
-          .returning();
-        const [account] = await tx
-          .insert(accounts)
-          .values({ memberId: member.id, tenantId })
-          .returning();
-        return { member, account, identities: [] };
-      });
+      const card = await this.insertWithCardNumber(dto, tenantId, source, phone);
       if (WELCOME_BONUS_SOURCES.has(source)) {
         await this.grantWelcomeBonus(tenantId, card.member.id);
       }
       return card;
     } catch (error) {
+      if (uniqueViolationConstraint(error) === "members_tenant_phone_key") {
+        throw new ConflictException("Member with this phone already exists in the network");
+      }
       if (isUniqueViolation(error)) {
         throw new ConflictException("Member with this phone already exists in the network");
       }
       throw error;
+    }
+  }
+
+  /**
+   * Retries the insert when concurrent creations draw the same card number
+   * (per-tenant unique index); phone conflicts propagate to the caller.
+   */
+  private async insertWithCardNumber(
+    dto: CreateMemberDto,
+    tenantId: string,
+    source: string,
+    phone: string,
+  ): Promise<MemberCard> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.db.transaction(async (tx) => {
+          const cardNumber = await nextCardNumber(tx, tenantId);
+          const [member] = await tx
+            .insert(members)
+            .values({
+              tenantId,
+              phone,
+              cardNumber,
+              lastName: dto.lastName ?? null,
+              firstName: dto.firstName ?? null,
+              middleName: dto.middleName ?? null,
+              birthDate: dto.birthDate ?? null,
+              source,
+            })
+            .returning();
+          const [account] = await tx
+            .insert(accounts)
+            .values({ memberId: member.id, tenantId })
+            .returning();
+          return { member, account: toAccountDto(account), identities: [] };
+        });
+      } catch (error) {
+        if (
+          uniqueViolationConstraint(error) === "members_tenant_card_number_key" &&
+          attempt < 3
+        ) {
+          continue;
+        }
+        throw error;
+      }
     }
   }
 
@@ -142,6 +174,18 @@ export class MembersService {
     return { member: row.member, account: toAccountDto(row.account), identities: [] };
   }
 
+  /** Card number is only unique per tenant — the tenant scope is mandatory. */
+  async findByCardNumber(tenantId: string, cardNumber: number): Promise<MemberCard | null> {
+    const [row] = await this.db
+      .select({ member: members, account: accounts })
+      .from(members)
+      .innerJoin(accounts, eq(accounts.memberId, members.id))
+      .where(and(eq(members.tenantId, tenantId), eq(members.cardNumber, cardNumber)))
+      .limit(1);
+    if (!row) return null;
+    return { member: row.member, account: toAccountDto(row.account), identities: [] };
+  }
+
   async findByAccountId(accountId: string): Promise<MemberCard> {
     const [row] = await this.db
       .select({ member: members, account: accounts })
@@ -161,6 +205,7 @@ export class MembersService {
       ...(tenantId ? [eq(members.tenantId, tenantId)] : []),
       ...(query.phone ? [eq(members.phone, normalizePhone(query.phone))] : []),
       ...(query.status ? [eq(members.status, query.status)] : []),
+      ...(query.cardNumber ? [eq(members.cardNumber, query.cardNumber)] : []),
     ];
     if (query.name) {
       const pattern = `%${query.name.trim()}%`;

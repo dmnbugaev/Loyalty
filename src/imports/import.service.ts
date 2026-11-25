@@ -2,6 +2,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { normalizePhone } from "../common/phone.js";
 import { isUniqueViolation } from "../common/pg-errors.js";
+import { nextCardNumber } from "../members/card-number.js";
 import { DB, type Db } from "../database/database.module.js";
 import {
   accounts,
@@ -90,11 +91,13 @@ export class ImportService {
             stats.imported += 1;
             stats.openingPoints += row.balance;
           } else {
+            const cardNumber = await nextCardNumber(tx, input.tenantId);
             const [member] = await tx
               .insert(members)
               .values({
                 tenantId: input.tenantId,
                 phone,
+                cardNumber,
                 lastName: row.lastName ?? null,
                 firstName: row.firstName ?? null,
                 middleName: row.middleName ?? null,
@@ -194,11 +197,13 @@ export class ImportService {
         : [];
       if (byRef) return { outcome: "skipped", memberId: byRef.id };
 
+      const cardNumber = await nextCardNumber(tx, tenantId);
       const [member] = await tx
         .insert(members)
         .values({
           tenantId,
           phone,
+          cardNumber,
           lastName: row.lastName ?? null,
           firstName: row.firstName ?? null,
           middleName: row.middleName ?? null,

@@ -74,7 +74,7 @@ export class OpsController {
     @Body() dto: AccrualDto,
     @CurrentEmployee() actor: AuthenticatedEmployee,
   ) {
-    const card = await this.resolveMember(actor, dto.memberId, dto.phone);
+    const card = await this.resolveMember(actor, dto.memberId, dto.phone, dto.cardNumber);
     assertTenantAccess(actor, card.member.tenantId);
     await this.assertStoreAccess(actor, dto.storeId);
 
@@ -112,7 +112,7 @@ export class OpsController {
     @Body() dto: RedemptionDto,
     @CurrentEmployee() actor: AuthenticatedEmployee,
   ) {
-    const card = await this.resolveMember(actor, dto.memberId, dto.phone);
+    const card = await this.resolveMember(actor, dto.memberId, dto.phone, dto.cardNumber);
     assertTenantAccess(actor, card.member.tenantId);
     await this.assertStoreAccess(actor, dto.storeId);
 
@@ -353,12 +353,13 @@ export class OpsController {
     actor: AuthenticatedEmployee,
     memberId?: string,
     phone?: string,
+    cardNumber?: number,
   ): Promise<MemberCard> {
     if (memberId) {
       return this.membersService.findById(memberId);
     }
+    const tenantId = actor.role === "super_admin" ? null : actor.tenantId;
     if (phone) {
-      const tenantId = actor.role === "super_admin" ? null : actor.tenantId;
       if (!tenantId) {
         throw new NotFoundException("Super admin must use memberId");
       }
@@ -366,7 +367,15 @@ export class OpsController {
       if (found) return found;
       throw new NotFoundException("Member not found");
     }
-    throw new NotFoundException("memberId or phone is required");
+    if (cardNumber) {
+      if (!tenantId) {
+        throw new NotFoundException("Super admin must use memberId");
+      }
+      const found = await this.membersService.findByCardNumber(tenantId, cardNumber);
+      if (found) return found;
+      throw new NotFoundException("Member not found");
+    }
+    throw new NotFoundException("memberId, phone or cardNumber is required");
   }
 
   private async resolveAccount(
