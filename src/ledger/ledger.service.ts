@@ -1122,6 +1122,49 @@ export class LedgerService {
     return { entryId: entry.id, alreadyExisted: false };
   }
 
+  /**
+   * Signed balance correction from an external mirror sync (ADR 0013): brings
+   * the Loya balance in line with the system of record (e.g. Teyca) for as
+   * long as that system runs the program. Idempotent per key — the syncer
+   * replays windows freely, the anchor absorbs duplicates.
+   */
+  async syncAdjustment(input: {
+    tenantId: string;
+    accountId: string;
+    points: number;
+    reason: string;
+    idempotencyKey: string;
+  }): Promise<{ replayed: boolean; points: number }> {
+    if (!Number.isInteger(input.points) || input.points === 0) {
+      throw new UnprocessableEntityException("points must be a non-zero integer");
+    }
+    return this.db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select({ id: ledgerEntries.id, points: ledgerEntries.points })
+        .from(ledgerEntries)
+        .where(eq(ledgerEntries.idempotencyKey, input.idempotencyKey))
+        .limit(1);
+      if (existing) return { replayed: true, points: existing.points };
+
+      const account = await this.lockAccount(tx, input.accountId, input.tenantId);
+      if (account.balancePoints + input.points < 0) {
+        throw new ConflictException("Коррекция уведёт баланс в минус");
+      }
+      const entry = await this.insertEntry(tx, {
+        tenantId: input.tenantId,
+        accountId: account.id,
+        entryType: "adjustment",
+        points: input.points,
+        balanceBefore: account.balancePoints,
+        employeeId: null,
+        source: "system",
+        reason: input.reason,
+        idempotencyKey: input.idempotencyKey,
+      });
+      return { replayed: false, points: entry.points };
+    });
+  }
+
   /* ---------------------------------------------------------------- */
   /* Reads                                                             */
   /* ---------------------------------------------------------------- */
