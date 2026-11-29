@@ -9,17 +9,17 @@
 `fail2ban-client set sshd unbanip <наш-IP>` (или sshguard аналог), затем
 `ssh vapeserver 'echo ok'`.
 
-## 0. DNS (вне сервера)
+## 0. DNS — ГОТОВО 29.11.2026
 
-У регистратора доменов добавить A-записи (оба домена уже смотрят на 5.63.158.22):
+Владелец добавил A-записи (проверено через 8.8.8.8; префикс `loyalty.*`
+выбран им при создании записей):
 
 ```
-loyal.прохук.рф      → 5.63.158.22   (loyal.xn--j1ahceql.xn--p1ai)
-loyal.бункер-табак.рф → 5.63.158.22  (loyal.xn----8sbabcv8afu6axg.xn--p1ai)
+loyalty.прохук.рф      → 5.63.158.22   (loyalty.xn--j1ahceql.xn--p1ai)
+loyalty.бункер-табак.рф → 5.63.158.22  (loyalty.xn----8sbabcv8afu6axg.xn--p1ai)
 ```
 
-Без этих записей вебхуки МойСклад (уже зарегистрированные на loyal.*) не
-дойдут и TLS не выпустить.
+.env (`MOYSKLAD_WEBHOOK_URL_BASE_*`) и nginx приведены к `loyalty.*`.
 
 ## 1. PostgreSQL 18
 
@@ -59,8 +59,8 @@ Docker-PG), JWT_SECRET, OTP_HMAC_SECRET/OTP_ENCRYPTION_KEY,
 TELEGRAM_BOT_TOKEN_PROHOOK/BUNKER (токены действующих ботов),
 WEBSITE_API_TOKEN_PROHOOK/BUNKER (совпадают с теми, что будут в `.env`
 сайтов и MiniApp-серверов), MOYSKLAD_TOKEN_*, MOYSKLAD_WEBHOOK_SECRET_*,
-MOYSKLAD_WEBHOOK_URL_BASE_BUNKER=https://loyal.бункер-табак.рф,
-MOYSKLAD_WEBHOOK_URL_BASE_PROHOOK=https://loyal.прохук.рф, APP_PORT=3000.
+MOYSKLAD_WEBHOOK_URL_BASE_BUNKER=https://loyalty.бункер-табак.рф,
+MOYSKLAD_WEBHOOK_URL_BASE_PROHOOK=https://loyalty.прохук.рф, APP_PORT=3000.
 
 ## 4. Первый деплой и сиды
 
@@ -87,14 +87,14 @@ sudo cp deploy/nginx-loyalty.conf /etc/nginx/sites-available/loyalty
 sudo ln -sf /etc/nginx/sites-available/loyalty /etc/nginx/sites-enabled/
 sudo nginx -t
 # TLS (после DNS-записей шага 0):
-sudo certbot --nginx -d loyal.xn--j1ahceql.xn--p1ai -d loyal.xn----8sbabcv8afu6axg.xn--p1ai
+sudo certbot --nginx -d loyalty.xn--j1ahceql.xn--p1ai -d loyalty.xn----8sbabcv8afu6axg.xn--p1ai
 sudo systemctl reload nginx
 ```
 
 ## 6. Смоук
 
 ```bash
-curl -fsS https://loyal.xn--j1ahceql.xn--p1ai/health
+curl -fsS https://loyalty.xn--j1ahceql.xn--p1ai/health
 # вебхук МойСклад: продажа на кассе → проводка в журнале операций админки
 # OTP: привязка карты в @prohook_app_bot → заявка → approve → списание с кодом
 ```
