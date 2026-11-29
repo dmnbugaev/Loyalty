@@ -12,7 +12,8 @@ services:
       # Только localhost: на vapeserver Postgres не должен смотреть наружу.
       - '127.0.0.1:${POSTGRES_PORT:-5432}:5432'
     volumes:
-      - db-data:/var/lib/postgresql/data
+      # postgres:18 хранит данные в /var/lib/postgresql/<версия>/<имя_БД>.
+      - db-data:/var/lib/postgresql
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}']
       interval: 5s
