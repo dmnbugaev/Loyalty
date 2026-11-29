@@ -17,8 +17,9 @@ export interface MsWebhookRow {
   action?: string | string[];
 }
 
-interface MsCounterparty {
+export interface MsCounterparty {
   id: string;
+  updated?: string;
   name?: string;
   phone?: string;
   actualMobilePhone?: string;
@@ -40,6 +41,8 @@ interface MsProduct {
 
 export interface MsSaleDocument {
   id: string;
+  updated?: string;
+  meta?: { href?: string };
   name?: string;
   moment?: string;
   /** Document total in kopecks. */
@@ -238,6 +241,36 @@ export class MoySkladClient {
           raw: row as unknown as Record<string, unknown>,
         };
       }
+      if (rows.length < limit) break;
+    }
+  }
+
+  /**
+   * Pages entities updated since the given moment (MoySklad standard filter
+   * updatedFrom, format "YYYY-MM-DD HH:mm:ss"). The poller uses this instead
+   * of webhooks — one mechanism for catching up on counterparties, sales and
+   * products without any push channel.
+   */
+  async *updatedSince<T extends { id: string; updated?: string }>(
+    slug: string,
+    entity: "counterparty" | "demand" | "retaildemand" | "product" | "variant",
+    sinceMs: string,
+  ): AsyncGenerator<T> {
+    const token = moyskladToken(slug);
+    const limit = 100;
+    for (let offset = 0; ; offset += limit) {
+      const url =
+        `https://api.moysklad.ru/api/remap/1.2/entity/${entity}` +
+        `?limit=${limit}&offset=${offset}` +
+        `&updatedFrom=${encodeURIComponent(sinceMs)}`;
+      const response = await this.fetchWithRetry(url, { Authorization: `Bearer ${token}` });
+      if (!response.ok) {
+        throw new ServiceUnavailableException(`МойСклад API вернул HTTP ${response.status}`);
+      }
+      const body = JSON.parse(await response.text()) as { rows?: T[] };
+      const rows = body.rows ?? [];
+      if (rows.length === 0) break;
+      for (const row of rows) yield row;
       if (rows.length < limit) break;
     }
   }

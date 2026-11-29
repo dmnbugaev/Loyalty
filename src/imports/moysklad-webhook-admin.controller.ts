@@ -16,6 +16,7 @@ import { Roles } from "../auth/decorators/roles.decorator.js";
 import { resolveCreationTenant } from "../common/tenant-scope.js";
 import { TenantsService } from "../tenants/tenants.service.js";
 import { MoySkladClient } from "./moysklad.client.js";
+import { MoyskladPollerService } from "./moysklad-poller.service.js";
 
 export class RegisterWebhooksDto {
   @IsOptional()
@@ -102,5 +103,39 @@ export class MoyskladWebhookAdminController {
       entityId: id,
     });
     return { removed: id };
+  }
+}
+
+/**
+ * Manual run of the MoySklad intake poller (the webhook-free mechanism,
+ * owner decision 29.11.2026). Runs over all active networks; safe to call
+ * anytime — accrual idempotency anchors are the same as the webhook path.
+ */
+@Controller("moysklad/poll")
+@Roles("super_admin", "tenant_admin")
+export class MoyskladPollAdminController {
+  constructor(
+    private readonly poller: MoyskladPollerService,
+    private readonly audit: AuditService,
+  ) {}
+
+  @Post()
+  async run(@CurrentEmployee() actor: AuthenticatedEmployee) {
+    const report = await this.poller.pollOnce();
+    this.audit.record({
+      actor,
+      tenantId: actor.tenantId ?? null,
+      action: "moysklad.poll_run",
+      entityType: "tenant",
+      entityId: actor.tenantId ?? "all",
+      details: {
+        tenants: report.tenants.map((t) => ({
+          slug: t.slug,
+          counterparties: t.counterparties,
+          sales: t.sales,
+        })),
+      },
+    });
+    return report;
   }
 }

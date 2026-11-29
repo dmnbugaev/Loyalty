@@ -6,7 +6,7 @@ import { accounts, members, stores, tenants } from "../database/schema.js";
 import { LedgerService } from "../ledger/ledger.service.js";
 import { ImportService } from "./import.service.js";
 import { MoyskladCatalogService } from "./moysklad-catalog.service.js";
-import { MoySkladClient, toCatalogProduct } from "./moysklad.client.js";
+import { MoySkladClient, toCatalogProduct, type MsCounterparty, type MsSaleDocument } from "./moysklad.client.js";
 
 interface WebhookEvent {
   entity: string;
@@ -131,9 +131,20 @@ export class MoyskladWebhookService {
   }
 
   /** Counterparty in the bonus program → a Loya member, once (ADR 0008). */
-  private async onCounterparty(tenant: { id: string; slug: string }, id: string): Promise<string> {
+  async onCounterparty(tenant: { id: string; slug: string }, id: string): Promise<string> {
     const row = await this.moysklad.counterpartyById(tenant.slug, id);
     if (!row) return "skipped (counterparty disappeared)";
+    return this.syncCounterpartyRow(tenant, row);
+  }
+
+  /**
+   * Counterparty row → member. Shared by the webhook follow-up pull and the
+   * poller (which already holds the full row from the list walk).
+   */
+  async syncCounterpartyRow(
+    tenant: { id: string; slug: string },
+    row: MsCounterparty,
+  ): Promise<string> {
     if (!row.bonusProgram) return "skipped (not in the bonus program)";
 
     const phone = (row.actualMobilePhone ?? row.phone ?? "").trim();
@@ -151,7 +162,7 @@ export class MoyskladWebhookService {
     return result.outcome === "imported" ? `member ${result.memberId} registered` : "skipped (exists)";
   }
 
-  private async onProduct(tenant: { id: string; slug: string }, id: string): Promise<string> {
+  async onProduct(tenant: { id: string; slug: string }, id: string): Promise<string> {
     const row = await this.moysklad.productById(tenant.slug, id);
     if (!row) return "skipped (product disappeared)";
     const outcome = await this.catalog.upsertOne(tenant.id, toCatalogProduct(row));
@@ -164,13 +175,29 @@ export class MoyskladWebhookService {
    * documents accrue once. Bonus spending is NOT auto-redeemed here — the
    * member confirms redemptions with a code, as before (ADR 0008).
    */
-  private async onSale(
+  async onSale(
     tenant: { id: string; slug: string },
     entity: "demand" | "retaildemand",
     id: string,
   ): Promise<string> {
     const doc = await this.moysklad.saleDocumentById(tenant.slug, entity, id);
     if (!doc) return "skipped (document disappeared)";
+    return this.syncSaleDoc(tenant, entity, doc);
+  }
+
+  /**
+   * Sale document row → accrual. Shared by the webhook follow-up pull and
+   * the poller (which walks documents with updatedFrom and passes rows
+   * directly). The MoySklad document id anchors idempotency: replayed
+   * notifications and repeated documents accrue once.
+   */
+  async syncSaleDoc(
+    tenant: { id: string; slug: string },
+    entity: "demand" | "retaildemand",
+    doc: MsSaleDocument,
+  ): Promise<string> {
+    const id = doc.id || uuidFromHref(doc.meta?.href);
+    if (!id) return "skipped (no document id)";
     const sum = Math.round(Number(doc.sum ?? 0));
     if (sum <= 0) return "skipped (zero sum)";
 
@@ -182,7 +209,7 @@ export class MoyskladWebhookService {
       .where(and(eq(stores.tenantId, tenant.id), eq(stores.externalId, storeUuid)))
       .limit(1);
     if (!store) {
-      this.logger.warn(`webhook ${tenant.slug}: store ${storeUuid} not mapped to Loya`);
+      this.logger.warn(`sync ${tenant.slug}: store ${storeUuid} not mapped to Loya`);
       return "skipped (store not mapped)";
     }
 
