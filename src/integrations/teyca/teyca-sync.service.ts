@@ -188,14 +188,19 @@ export class TeycaSyncService implements OnModuleInit, OnModuleDestroy {
 
     if (prevBonus === undefined) {
       // Новая карта у существующего участника: прибавляем её баланс.
-      await this.ledger.syncAdjustment({
-        tenantId: tenant.id,
-        accountId: await this.mustAccount(existing.id),
-        points: pass.bonus,
-        reason: `Синхронизация Тейки: добавлена карта ${pass.userId} (+${pass.bonus})`,
-        idempotencyKey: `teyca-new:${pass.userId}`,
-      });
-      report.adjusted += 1;
+      // Карта с нулевым балансом добавляется в зеркало без коррекции.
+      if (pass.bonus !== 0) {
+        await this.ledger.syncAdjustment({
+          tenantId: tenant.id,
+          accountId: await this.mustAccount(existing.id),
+          points: pass.bonus,
+          reason: `Синхронизация Тейки: добавлена карта ${pass.userId} (+${pass.bonus})`,
+          idempotencyKey: `teyca-new:${pass.userId}`,
+        });
+        report.adjusted += 1;
+      } else {
+        report.unchanged += 1;
+      }
     } else if (prevBonus !== pass.bonus) {
       const delta = pass.bonus - prevBonus;
       const result = await this.ledger.syncAdjustment({
