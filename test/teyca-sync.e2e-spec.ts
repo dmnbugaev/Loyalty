@@ -118,7 +118,9 @@ describe("Teyca mirror sync (e2e)", () => {
     expect(member.first_name).toBe("Александра");
     // postgres.js отдаёт DATE как Date — сравниваем календарную часть.
     expect(new Date(member.birth_date).toISOString().slice(0, 10)).toBe("1999-03-09");
-    expect(Number((member.external_refs as { teycaBalance: number }).teycaBalance)).toBe(500);
+    expect((member.external_refs as { teycaBalances: Record<string, number> }).teycaBalances).toEqual({
+      "101": 500,
+    });
     const [account] = await client`
       select a.balance_points from accounts a
       join members m on m.id = a.member_id
@@ -131,16 +133,18 @@ describe("Teyca mirror sync (e2e)", () => {
     const sync = app.get(TeycaSyncService);
     await sync.syncAll();
 
-    // Тейка меняет балансы: u1 списала 50, u2 накопила 120, новый u3.
+    // Тейка меняет балансы: u1 списала 50, u2 накопила 120, новый u3;
+    // u4 — ВТОРАЯ карта того же телефона (300): баллы складываются.
     stubState.passes = [
       { user_id: 101, bonus: 450, phone: "79271112233" },
       { user_id: 102, bonus: 120, phone: "79271112244" },
       { user_id: 103, bonus: 75, phone: "79271112255" },
+      { user_id: 201, bonus: 200, phone: "79271112233" },
     ];
     const report = await sync.syncAll();
     expect(report.membersCreated).toBe(1);
-    expect(report.adjusted).toBe(2);
-    expect(report.unchanged).toBe(0);
+    expect(report.adjusted).toBe(3);
+    expect(report.errors).toBe(0);
 
     const client = postgres(process.env.DATABASE_URL!, { max: 1 });
     const balances = await client`
@@ -148,7 +152,8 @@ describe("Teyca mirror sync (e2e)", () => {
       from accounts a join members m on m.id = a.member_id
       order by uid`;
     expect(balances).toEqual([
-      { uid: "101", balance_points: 450 },
+      // Две карты одного телефона: (500 − 50) + 200 = 650.
+      { uid: "101", balance_points: 650 },
       { uid: "102", balance_points: 120 },
       { uid: "103", balance_points: 75 },
     ]);
@@ -156,6 +161,7 @@ describe("Teyca mirror sync (e2e)", () => {
       select idempotency_key, points from ledger_entries
       where entry_type = 'adjustment' order by idempotency_key`;
     expect(entries).toEqual([
+      { idempotency_key: "teyca-new:201", points: 200 },
       { idempotency_key: "teyca:101:500-450", points: -50 },
       { idempotency_key: "teyca:102:0-120", points: 120 },
     ]);
@@ -163,12 +169,13 @@ describe("Teyca mirror sync (e2e)", () => {
 
     // Тот же проход ещё раз: всё unchanged, проводки не задваиваются.
     const second = await sync.syncAll();
-    expect(second.unchanged).toBe(3);
+    expect(second.unchanged).toBe(4);
     expect(second.adjusted).toBe(0);
+    expect(second.reconciled).toBe(0);
     const checker = postgres(process.env.DATABASE_URL!, { max: 1 });
     const again = await checker`
       select count(*)::text n from ledger_entries where entry_type = 'adjustment'`;
-    expect(again[0].n).toBe("2");
+    expect(again[0].n).toBe("3");
     await checker.end();
   });
 

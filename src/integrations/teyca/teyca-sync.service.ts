@@ -1,5 +1,5 @@
 import { ConflictException, Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { normalizePhone } from "../../common/phone.js";
 import { DB, type Db } from "../../database/database.module.js";
 import { accounts, members, tenants } from "../../database/schema.js";
@@ -15,6 +15,7 @@ export interface TeycaSyncReport {
   membersCreated: number;
   openingGiven: number;
   adjusted: number;
+  reconciled: number;
   unchanged: number;
   skippedPhone: number;
   errors: number;
@@ -37,9 +38,14 @@ function boolEnv(name: string): boolean | undefined {
  * Teyca → Loya mirror sync (ADR 0013): until the cutover Teyca remains the
  * system of record for ProHook, so the syncer walks the full pass list via
  * the API, registers unknown clients as members and keeps Loya balances in
- * step with Teyca balances through idempotent ledger adjustments. At the
- * cutover the sync is switched off (TEYCA_SYNC_ENABLED=false) and Loya
- * becomes the system of record; nothing was ever written back to Teyca.
+ * step through idempotent ledger adjustments. At the cutover the sync is
+ * switched off (TEYCA_SYNC_ENABLED=false) and Loya becomes the system of
+ * record; nothing was ever written back to Teyca.
+ *
+ * Один телефон может держать НЕСКОЛЬКО карт Тейки — баланс участника равен
+ * СУММЕ балансов его карт. Зеркало — externalRefs.teycaBalances
+ * ({teycaUserId: bonus}); конец прохода сверяет Σ зеркала с балансом счёта
+ * и подтягивает расхождения (страховка от повторов коррекций).
  */
 @Injectable()
 export class TeycaSyncService implements OnModuleInit, OnModuleDestroy {
@@ -78,7 +84,7 @@ export class TeycaSyncService implements OnModuleInit, OnModuleDestroy {
     try {
       const report = await this.syncAll();
       this.logger.log(
-        `Синхронизация Тейки: карт ${report.passes}, новых участников ${report.membersCreated}, коррекций ${report.adjusted}, ошибок ${report.errors}`,
+        `Синхронизация Тейки: карт ${report.passes}, новых участников ${report.membersCreated}, коррекций ${report.adjusted}, сверено ${report.reconciled}, ошибок ${report.errors}`,
       );
     } catch (error) {
       this.logger.warn(
@@ -104,6 +110,7 @@ export class TeycaSyncService implements OnModuleInit, OnModuleDestroy {
       membersCreated: 0,
       openingGiven: 0,
       adjusted: 0,
+      reconciled: 0,
       unchanged: 0,
       skippedPhone: 0,
       errors: 0,
@@ -117,7 +124,9 @@ export class TeycaSyncService implements OnModuleInit, OnModuleDestroy {
         const page = await this.teyca.passesPage(PAGE_SIZE, offset);
         size = page.size;
         for (const pass of page.passes) {
-          if (opts?.maxPasses !== undefined && report.passes >= opts.maxPasses) return this.finish(report, startedAt);
+          if (opts?.maxPasses !== undefined && report.passes >= opts.maxPasses) {
+            return this.finish(report, startedAt);
+          }
           report.passes += 1;
           try {
             await this.syncPass(tenant, pass, report);
@@ -134,6 +143,7 @@ export class TeycaSyncService implements OnModuleInit, OnModuleDestroy {
         if (page.passes.length === 0) break;
         await new Promise((resolve) => setTimeout(resolve, PAGE_DELAY_MS));
       }
+      await this.reconcileBalances(tenant, report);
       return this.finish(report, startedAt);
     } finally {
       this.running = false;
@@ -170,67 +180,98 @@ export class TeycaSyncService implements OnModuleInit, OnModuleDestroy {
     }
 
     const refs = (existing.externalRefs ?? {}) as Record<string, unknown>;
-    const mirror = typeof refs.teycaBalance === "number" ? refs.teycaBalance : undefined;
-    if (mirror === undefined) {
-      // Участник существовал до синхронизации. Нулевой баланс — ставим
-      // зеркало и начисляем баллы Тейки как начальные; ненулевой — только
-      // фиксируем зеркало (начислять поверх чужих баллов нельзя).
-      const [account] = await this.db
-        .select({ id: accounts.id, balancePoints: accounts.balancePoints })
-        .from(accounts)
-        .where(eq(accounts.memberId, existing.id))
-        .limit(1);
-      if (!account) {
-        report.errors += 1;
-        return;
-      }
-      if (account.balancePoints === 0 && pass.bonus > 0) {
-        await this.ledger.syncAdjustment({
-          tenantId: tenant.id,
-          accountId: account.id,
-          points: pass.bonus,
-          reason: "Синхронизация Тейки: начальный баланс",
-          idempotencyKey: `teyca-import:${pass.userId}`,
-        });
-        report.openingGiven += 1;
-      } else if (pass.bonus !== account.balancePoints) {
-        this.logger.warn(
-          `teyca sync ${pass.userId}: существующий участник с ненулевым балансом (${account.balancePoints}), зеркало Тейки ${pass.bonus} — без начисления`,
-        );
-      }
-      await this.saveMirror(existing.id, refs, pass);
-      report.unchanged += 1;
-      return;
-    }
+    const balances =
+      typeof refs.teycaBalances === "object" && refs.teycaBalances !== null
+        ? (refs.teycaBalances as Record<string, number>)
+        : this.legacyMirror(refs);
+    const prevBonus = balances[pass.userId];
 
-    const delta = pass.bonus - mirror;
-    if (delta !== 0) {
-      const [account] = await this.db
-        .select({ id: accounts.id })
-        .from(accounts)
-        .where(eq(accounts.memberId, existing.id))
-        .limit(1);
-      if (!account) {
-        report.errors += 1;
-        return;
-      }
+    if (prevBonus === undefined) {
+      // Новая карта у существующего участника: прибавляем её баланс.
+      await this.ledger.syncAdjustment({
+        tenantId: tenant.id,
+        accountId: await this.mustAccount(existing.id),
+        points: pass.bonus,
+        reason: `Синхронизация Тейки: добавлена карта ${pass.userId} (+${pass.bonus})`,
+        idempotencyKey: `teyca-new:${pass.userId}`,
+      });
+      report.adjusted += 1;
+    } else if (prevBonus !== pass.bonus) {
+      const delta = pass.bonus - prevBonus;
       const result = await this.ledger.syncAdjustment({
         tenantId: tenant.id,
-        accountId: account.id,
+        accountId: await this.mustAccount(existing.id),
         points: delta,
-        reason: `Синхронизация Тейки: ${delta > 0 ? "начисление" : "списание"} в Тейке (${mirror} → ${pass.bonus})`,
-        idempotencyKey: `teyca:${pass.userId}:${mirror}-${pass.bonus}`,
+        reason: `Синхронизация Тейки: ${delta > 0 ? "начисление" : "списание"} по карте ${pass.userId} (${prevBonus} → ${pass.bonus})`,
+        idempotencyKey: `teyca:${pass.userId}:${prevBonus}-${pass.bonus}`,
       });
       if (result.replayed) {
         this.logger.warn(
-          `teyca sync ${pass.userId}: коррекция ${delta} уже была (replay) — зеркало обновлено на ${pass.bonus}`,
+          `teyca sync ${pass.userId}: коррекция ${delta} уже была (replay) — сворка в конце прохода поправит`,
         );
       }
       report.adjusted += 1;
     } else {
       report.unchanged += 1;
     }
-    await this.saveMirror(existing.id, refs, pass);
+
+    balances[pass.userId] = pass.bonus;
+    await this.saveMirror(existing.id, refs, balances);
+  }
+
+  /** Миграция старого одиночного зеркала в карту балансов (одна карта). */
+  private legacyMirror(refs: Record<string, unknown>): Record<string, number> {
+    if (typeof refs.teycaBalance !== "number" || typeof refs.teycaUserId !== "string") return {};
+    return { [refs.teycaUserId]: refs.teycaBalance };
+  }
+
+  private async mustAccount(memberId: string): Promise<string> {
+    const [account] = await this.db
+      .select({ id: accounts.id })
+      .from(accounts)
+      .where(eq(accounts.memberId, memberId))
+      .limit(1);
+    if (!account) throw new ConflictException("У участника нет счёта");
+    return account.id;
+  }
+
+  /**
+   * Сверка в конце прохода: Σ зеркала карт против баланса счёта. Ловит
+   * потерянные replay-коррекции и любые накопившиеся расхождения.
+   */
+  private async reconcileBalances(
+    tenant: { id: string; slug: string },
+    report: TeycaSyncReport,
+  ): Promise<void> {
+    const mismatches = await this.db
+      .select({
+        memberId: members.id,
+        balancePoints: accounts.balancePoints,
+        target: sql<number>`coalesce((select sum(v::numeric) from jsonb_each_text(${members.externalRefs} -> 'teycaBalances') as t(k, v)), 0)`,
+      })
+      .from(members)
+      .innerJoin(accounts, eq(accounts.memberId, members.id))
+      .where(and(eq(members.tenantId, tenant.id), sql`${members.externalRefs} ? 'teycaBalances'`));
+    for (const row of mismatches) {
+      const target = Math.round(Number(row.target));
+      if (target === row.balancePoints) continue;
+      const delta = target - row.balancePoints;
+      try {
+        await this.ledger.syncAdjustment({
+          tenantId: tenant.id,
+          accountId: row.memberId,
+          points: delta,
+          reason: `Синхронизация Тейки: сверка зеркала (${row.balancePoints} → ${target})`,
+          idempotencyKey: `teyca-sum:${row.memberId}:${row.balancePoints}-${target}`,
+        });
+        report.reconciled += 1;
+      } catch (error) {
+        report.errors += 1;
+        this.logger.warn(
+          `teyca reconcile ${row.memberId}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
   }
 
   /** Новый участник: карта, счёт, начальный баланс — одной транзакцией. */
@@ -240,7 +281,7 @@ export class TeycaSyncService implements OnModuleInit, OnModuleDestroy {
     pass: TeycaPass,
     report: TeycaSyncReport,
   ): Promise<void> {
-    await this.db.transaction(async (tx) => {
+    const created = await this.db.transaction(async (tx) => {
       const cardNumber = await nextCardNumber(tx, tenant.id);
       const [member] = await tx
         .insert(members)
@@ -255,15 +296,12 @@ export class TeycaSyncService implements OnModuleInit, OnModuleDestroy {
           source: "import_teyca",
           externalRefs: {
             teycaUserId: pass.userId,
-            teycaBalance: pass.bonus,
+            teycaBalances: { [pass.userId]: pass.bonus },
           },
         })
         .onConflictDoNothing()
         .returning();
-      if (!member) {
-        // Параллельная регистрация — не наша забота больше.
-        return;
-      }
+      if (!member) return false; // дубликат телефона в параллели
       await tx.insert(accounts).values({ memberId: member.id, tenantId: tenant.id });
       if (pass.bonus > 0) {
         const [account] = await tx
@@ -282,26 +320,25 @@ export class TeycaSyncService implements OnModuleInit, OnModuleDestroy {
           report.openingGiven += 1;
         }
       }
+      return true;
     }).catch((error: unknown) => {
-      if (isUniqueViolation(error)) return; // дубликат телефона в параллели
+      if (isUniqueViolation(error)) return false;
       throw error;
     });
-    report.membersCreated += 1;
+    if (created) report.membersCreated += 1;
+    else report.unchanged += 1;
   }
 
   private async saveMirror(
     memberId: string,
     refs: Record<string, unknown>,
-    pass: TeycaPass,
+    balances: Record<string, number>,
   ): Promise<void> {
-    const nextRefs = {
-      ...refs,
-      teycaUserId: pass.userId,
-      teycaBalance: pass.bonus,
-    };
+    const { teycaBalance: _legacy, ...rest } = refs;
+    void _legacy;
     await this.db
       .update(members)
-      .set({ externalRefs: nextRefs })
+      .set({ externalRefs: { ...rest, teycaBalances: balances } })
       .where(eq(members.id, memberId));
   }
 
