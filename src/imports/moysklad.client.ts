@@ -172,10 +172,13 @@ export class MoySkladClient {
     const token = moyskladToken(slug);
     const limit = 100;
     for (let offset = 0; ; offset += limit) {
+      // Без фильтра: server-side filter=bonusProgram отклоняется («неизвестное
+      // поле фильтрации»), bonusPoints — стандартное поле контрагента, его
+      // фильтром не взять. Идём по всем; импортёр сам пропустит нулевые
+      // балансы (opening entry только для balance > 0).
       const url =
         `https://api.moysklad.ru/api/remap/1.2/entity/counterparty` +
-        `?limit=${limit}&offset=${offset}` +
-        `&filter=bonusProgram!=""`;
+        `?limit=${limit}&offset=${offset}`;
       const response = await this.fetchWithRetry(url, { Authorization: `Bearer ${token}` });
       if (!response.ok) {
         throw new ServiceUnavailableException(`МойСклад API вернул HTTP ${response.status}`);
