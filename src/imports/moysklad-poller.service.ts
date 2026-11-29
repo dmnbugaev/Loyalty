@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
+import { ConflictException, Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
 import { eq } from "drizzle-orm";
 import { DB, type Db } from "../database/database.module.js";
 import { tenants } from "../database/schema.js";
@@ -80,22 +80,32 @@ export class MoyskladPollerService implements OnModuleInit, OnModuleDestroy {
     if (this.timer) clearInterval(this.timer);
   }
 
-  /** One pass over all active networks. Reused by the manual admin trigger. */
+  /**
+   * One pass over all active networks. Reused by the manual admin trigger;
+   * guarded by the same mutex as the scheduled pass — overlapping walks would
+   * just burn the shared MoySklad request budget (HTTP 429).
+   */
   async pollOnce(): Promise<PollReport> {
-    const active = await this.db
-      .select({ id: tenants.id, slug: tenants.slug })
-      .from(tenants)
-      .where(eq(tenants.status, "active"));
-    const report: PollReport = { ranAt: new Date().toISOString(), tenants: [] };
-    for (const tenant of active) {
-      report.tenants.push(await this.pollTenant(tenant));
+    if (this.running) {
+      throw new ConflictException("Опрос МойСклад уже выполняется — попробуйте позже");
     }
-    return report;
+    this.running = true;
+    try {
+      const active = await this.db
+        .select({ id: tenants.id, slug: tenants.slug })
+        .from(tenants)
+        .where(eq(tenants.status, "active"));
+      const report: PollReport = { ranAt: new Date().toISOString(), tenants: [] };
+      for (const tenant of active) {
+        report.tenants.push(await this.pollTenant(tenant));
+      }
+      return report;
+    } finally {
+      this.running = false;
+    }
   }
 
   private async runPolling(): Promise<void> {
-    if (this.running) return;
-    this.running = true;
     try {
       const report = await this.pollOnce();
       const summary = report.tenants
@@ -106,8 +116,6 @@ export class MoyskladPollerService implements OnModuleInit, OnModuleDestroy {
       this.logger.warn(
         `Опрос упал: ${error instanceof Error ? error.message : String(error)}`,
       );
-    } finally {
-      this.running = false;
     }
   }
 

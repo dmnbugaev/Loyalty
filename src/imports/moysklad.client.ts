@@ -134,17 +134,23 @@ export class MoySkladClient {
   /**
    * One request with network retries — the egress to MoySklad is flaky on
    * long pagination runs, and a dropped socket must not kill a whole sync
-   * (ProHook's 7k+ products take minutes to walk).
+   * (ProHook's 7k+ products take minutes to walk). HTTP 429 (the account
+   * request budget is shared with other integrations: Teyca, opencart,
+   * websites) is retried with the server's delay or a polite backoff.
    */
   private async fetchWithRetry(
     url: string,
     headers: Record<string, string>,
   ): Promise<{ ok: boolean; status: number; text: () => Promise<string> }> {
     const delaysMs = [1_000, 4_000, 16_000];
+    const rateLimitDelaysMs = [15_000, 30_000, 60_000];
     let lastError: unknown;
-    for (let attempt = 0; attempt <= delaysMs.length; attempt++) {
+    let networkAttempt = 0;
+    let rateAttempt = 0;
+    for (;;) {
+      let response: { ok: boolean; status: number; text: () => Promise<string> };
       try {
-        return await this.fetchImpl(url, {
+        response = await this.fetchImpl(url, {
           headers: {
             // МойСклад отклоняет запросы, у которых Accept-Encoding не
             // gzip/deflate (undici на Node 24 добавляет br/zstd) — пин gzip.
@@ -154,10 +160,16 @@ export class MoySkladClient {
         });
       } catch (error) {
         lastError = error;
-        if (attempt < delaysMs.length) {
-          await new Promise((resolve) => setTimeout(resolve, delaysMs[attempt]));
-        }
+        if (networkAttempt >= delaysMs.length) break;
+        await new Promise((resolve) => setTimeout(resolve, delaysMs[networkAttempt]));
+        networkAttempt += 1;
+        continue;
       }
+      if (response.status !== 429) return response;
+      if (rateAttempt >= rateLimitDelaysMs.length) return response;
+      const fallbackDelay = rateLimitDelaysMs[rateAttempt];
+      rateAttempt += 1;
+      await new Promise((resolve) => setTimeout(resolve, fallbackDelay));
     }
     throw new ServiceUnavailableException(
       `МойСклад API недоступен: ${lastError instanceof Error ? lastError.message : "network error"}`,
