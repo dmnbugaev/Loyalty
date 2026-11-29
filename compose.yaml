@@ -9,7 +9,8 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
       POSTGRES_DB: ${POSTGRES_DB:-loyalty}
     ports:
-      - '${POSTGRES_PORT:-5432}:5432'
+      # Только localhost: на vapeserver Postgres не должен смотреть наружу.
+      - '127.0.0.1:${POSTGRES_PORT:-5432}:5432'
     volumes:
       - db-data:/var/lib/postgresql/data
     healthcheck:

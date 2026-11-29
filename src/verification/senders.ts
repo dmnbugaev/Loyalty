@@ -1,4 +1,5 @@
 import { Injectable, Logger } from "@nestjs/common";
+import { telegramPost } from "./telegram-transport.js";
 
 export type Channel = "telegram" | "max";
 
@@ -46,18 +47,17 @@ export class TelegramVerificationSender implements VerificationSender {
     if (!token) {
       throw new Error(`Telegram bot token is not configured for ${input.tenantSlug}`);
     }
-    const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    const response = await telegramPost(
+      `/bot${token}/sendMessage`,
+      JSON.stringify({
         chat_id: input.providerUserId,
         text: otpMessage(input),
       }),
-      signal: AbortSignal.timeout(8000),
-    });
+    );
     if (!response.ok) {
-      const body = await response.text().catch(() => "");
-      throw new Error(`Telegram sendMessage failed: HTTP ${response.status} ${body.slice(0, 200)}`);
+      throw new Error(
+        `Telegram sendMessage failed: HTTP ${response.status} ${response.body.slice(0, 200)}`,
+      );
     }
     this.logger.debug(`otp sent via telegram to user ${input.providerUserId}`);
   }
