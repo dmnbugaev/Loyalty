@@ -258,10 +258,12 @@ export class MoySkladClient {
   }
 
   /**
-   * Pages entities updated since the given moment (MoySklad standard filter
-   * updatedFrom, format "YYYY-MM-DD HH:mm:ss"). The poller uses this instead
-   * of webhooks — one mechanism for catching up on counterparties, sales and
-   * products without any push channel.
+   * Pages entities updated since the given moment, format "YYYY-MM-DD HH:mm:ss"
+   * (naive account time). The poller uses this instead of webhooks — one
+   * mechanism for catching up on counterparties, sales and products without
+   * any push channel. NOTE: the `updatedFrom` list parameter is silently
+   * IGNORED by MoySklad (verified 29.11.2026: retaildemand size stayed
+   * 241 999); the working filter is `filter=updated>=`.
    */
   async *updatedSince<T extends { id: string; updated?: string }>(
     slug: string,
@@ -274,7 +276,7 @@ export class MoySkladClient {
       const url =
         `https://api.moysklad.ru/api/remap/1.2/entity/${entity}` +
         `?limit=${limit}&offset=${offset}` +
-        `&updatedFrom=${encodeURIComponent(sinceMs)}`;
+        `&filter=${encodeURIComponent(`updated>=${sinceMs}`)}`;
       const response = await this.fetchWithRetry(url, { Authorization: `Bearer ${token}` });
       if (!response.ok) {
         throw new ServiceUnavailableException(`МойСклад API вернул HTTP ${response.status}`);
