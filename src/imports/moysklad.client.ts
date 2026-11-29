@@ -141,7 +141,14 @@ export class MoySkladClient {
     let lastError: unknown;
     for (let attempt = 0; attempt <= delaysMs.length; attempt++) {
       try {
-        return await this.fetchImpl(url, { headers });
+        return await this.fetchImpl(url, {
+          headers: {
+            // МойСклад отклоняет запросы, у которых Accept-Encoding не
+            // gzip/deflate (undici на Node 24 добавляет br/zstd) — пин gzip.
+            "Accept-Encoding": "gzip",
+            ...headers,
+          },
+        });
       } catch (error) {
         lastError = error;
         if (attempt < delaysMs.length) {
