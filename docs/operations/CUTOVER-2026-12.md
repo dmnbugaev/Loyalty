@@ -171,16 +171,53 @@ ADR 0012 (poller). Эндпоинты — `docs/API.md`.
 4. Вебхуки Тейки в МойСклад до конца окна отката НЕ удалять.
 5. Обратный переход — снова фаза 3 (шаги 1–5).
 
-## Отдельный трек — сайт Прохук.рф (внешний репозиторий, до 12.12!)
+## Трек «сайты и мини-аппы» — код готов (03.12), осталось задеплоить
 
-Сайт читает балансы из Тейки (`ProHook_WebSite/server/services/teyca.ts`).
-15.12 ЛК сайта умрёт. Задача для разработчика сайта (вне этого проекта):
+Оба сайта и оба бота переведены на API «Лои» локально (не задеплоено):
 
-- перевести чтение баланса/истории на эндпоинты «Лои»:
-  `GET /v1/integrations/website/balance` и `/history` c заголовком
-  `Authorization: Bearer <WEBSITE_API_TOKEN_PROHOOK>` (описание в API.md);
-- токен выдать/записать в `.env` сайта; проверить на проде до 12.12;
-- сообщить владельцу о готовности до 12.12 — это условие чистого 15.12.
+- **ProHook_WebSite** (`f8ed448`): `server/services/loyalty.ts` заменил
+  `teyca.ts` — баланс ЛК из `GET /v1/integrations/website/balance`
+  (`LOYALTY_API_URL`, дефолт `https://loyalty.прохук.рф`; токен
+  `LOYALTY_API_TOKEN` = `WEBSITE_API_TOKEN_PROHOOK`). 404 → «карта не
+  привязана», контракт фронта не изменился.
+- **Bunker_WebSite** (`02c3fbd`): `loyalty.ts` заменил `moysklad-bonus.ts` +
+  `moysklad-counterparty.ts` — баланс и термины программы (блок «Программа»)
+  из того же эндпоинта (`tenantSlug=bunker`, дефолт
+  `https://loyalty.бункер-табак.рф`; токен = `WEBSITE_API_TOKEN_BUNKER`).
+- **Мини-аппы** (`103a07a` / `335483d`): блок «Карта Лоя» ботов уже был
+  готов; исправлен и задокументирован `LOYALTY_API_URL` — на vapeserver
+  «Лоя» слушает `127.0.0.1:3100` (порт 3000 — сайт ПроХука, прежнее
+  значение было ошибкой).
+- **Loya** (`4984265`): `website/balance` отдаёт `member` (имя) и `program`
+  (термины из `tenants.settings.programTerms`, сеет `seed-loyalty.mjs`).
+
+Почему не субдомены api.*: они уже обслуживают мини-аппы
+(`api.прохук.рф` → 3007, `api.бункер-табак.рф` → 3008, там же вебхук
+бота ПроХука) — забирать их нельзя. Сайты и мини-аппы — серверные клиенты,
+CORS не нужен; используются публичный `loyalty.*` и локальный `127.0.0.1:3100`.
+
+**Деплой трека (в фазу 1 после деплоя «Лои»):**
+
+1. vapeserver, `/var/www/Loyalty/.env` — уже содержит
+   `WEBSITE_API_TOKEN_*`; выполнить `node scripts/seed-loyalty.mjs`
+   (засеёт `programTerms` обеим сетям) — до/после рестарта не важно.
+2. `/var/www/ProHookSite/.env`: удалить `TEYCA_API_KEY`/`TEYCA_API_TOKEN`/
+   `TEYCA_IDENTIFIER`, добавить
+   `LOYALTY_API_URL=http://127.0.0.1:3100` (серверы на одном хосте —
+   локальный вызов надёжнее публичного домена) и
+   `LOYALTY_API_TOKEN=<WEBSITE_API_TOKEN_PROHOOK>`; файл
+   `.data/account/teyca-token.json` удалить. Рестарт `prohook.service`.
+3. `/var/www/BunkerSite/.env`: добавить `LOYALTY_API_URL=http://127.0.0.1:3100`
+   и `LOYALTY_API_TOKEN=<WEBSITE_API_TOKEN_BUNKER>`; `MOYSKLAD_BONUS_PROGRAM_*`
+   больше не нужны (каталог остаётся на `NUXT_MOYSKLAD_TOKEN`). Рестарт
+   `bunker.service` (деплой сайта — `sudo -n /usr/local/bin/bunker-deploy`).
+4. Мини-аппы: `/var/www/ProHookMiniApp/server/.env` и
+   `/var/www/BunkerMiniApp/server/.env` —
+   `LOYALTY_API_URL=http://127.0.0.1:3100` (токены уже заданы);
+   рестарты `prohook-mini.service` / `bunker-mini.service`.
+5. Проверки: ЛК сайта ПроХука показывает баланс и уровень; ЛК Бункера —
+   баланс и три правила программы; в ботах работает «💳 Карта Лоя»
+   (статус привязки, привязка с pairing-кодом до approve на кассе).
 
 ## Чек-лист дня X (короткая выжимка)
 
@@ -190,7 +227,8 @@ ADR 0012 (poller). Эндпоинты — `docs/API.md`.
 - [ ] активное правило начисления у prohook проверено тестовой продажей
 - [ ] OTP-код с прода доставляется (Telegram)
 - [ ] кассиры обучены, инструкция выдана
-- [ ] сайт переведён на API «Лои» (или есть план Б на 15.12)
+- [ ] сайт и мини-аппы задеплоены с env «Лои» (трек выше: seed programTerms,
+      LOYALTY_API_URL/TOKEN в четырёх .env на vapeserver, рестарты)
 - [ ] финальный `POST /v1/teyca/sync` → `errors: 0`
 - [ ] `GET /v1/cutover/readiness` → `ready: true`
 - [ ] `TEYCA_SYNC_ENABLED=false` + restart + проверки
