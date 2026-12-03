@@ -1,0 +1,13 @@
+# /etc/systemd/system/loyalty-backup.service — vapeserver
+[Unit]
+Description=Loyalty PostgreSQL backup (pg_dump + rotation)
+After=docker.service
+
+[Service]
+Type=oneshot
+User=admin
+ExecStart=/usr/local/bin/backup-loyalty.sh
+# Offsite copy (optional): create a drop-in instead of editing this file:
+#   /etc/systemd/system/loyalty-backup.service.d/remote.conf
+#   [Service]
+#   Environment=BACKUP_REMOTE=myserver:/srv/backups/loyalty

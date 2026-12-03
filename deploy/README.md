@@ -108,4 +108,57 @@ curl -fsS https://loyalty.xn--j1ahceql.xn--p1ai/health
   (env `LOYALTY_API_URL` в проектах сайтов) — блокер: в Loyalty нужны
   термины программы (курсы ₽↔баллы) и импортированные балансы, иначе
   у всех клиентов нули.
-- Бэкапы БД (pg_dump по cron), монитор-пробки в MonitorBot, баннинг SSH.
+- Монитор-пробки в MonitorBot, баннинг SSH.
+
+## 8. Бэкапы и восстановление
+
+Ежедневный pg_dump через контейнер compose (формат `-Fc`), ротация
+14 дневных + 8 воскресных копий, опциональная офсайт-копия на myserver.
+
+**Установка (один раз):**
+
+```bash
+sudo install -m 755 deploy/backup-loyalty.sh /usr/local/bin/backup-loyalty.sh
+sudo install -m 644 deploy/loyalty-backup.service deploy/loyalty-backup.timer /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now loyalty-backup.timer
+# первый прогон вручную и проверка:
+sudo systemctl start loyalty-backup.service && journalctl -u loyalty-backup -n 20
+ls -lh /var/backups/loyalty/
+```
+
+**Офсайт-копия (настоятельно рекомендуется):** на vapeserver
+`ssh-keygen -t ed25519 -f ~/.ssh/id_backup -N ""`, публичный ключ — в
+`~/.ssh/authorized_keys` на myserver, затем drop-in:
+
+```bash
+sudo systemctl edit loyalty-backup.service
+# [Service]
+# Environment=BACKUP_REMOTE=<user>@130.49.149.189:/srv/backups/loyalty
+# (на myserver: sudo mkdir -p /srv/backups/loyalty && chown <user>)
+sudo systemctl daemon-reload
+```
+
+rsync без --delete: удалённая копия — надёжное сверх-множество, чистить
+её на myserver по мере надобности.
+
+**Проверка дампа:** `docker compose -f /var/www/Loyalty/compose.yaml exec -T db pg_restore --list < <файл> | head`.
+
+**Восстановление (полное):**
+
+```bash
+ssh vapeserver
+sudo systemctl stop loyalty
+cd /var/www/Loyalty
+# поднять ПУСТУЮ базу (текущую не удалять до успешного restore):
+docker compose exec -T db psql -U postgres -c "drop database loyalty_restore" || true
+docker compose exec -T db psql -U postgres -c "create database loyalty_restore"
+docker compose exec -T db pg_restore -U postgres -d loyalty_restore --no-owner < /var/backups/loyalty/<файл>.dump
+# проверка, затем переключение:
+docker compose exec -T db psql -U postgres -c "alter database loyalty rename to loyalty_broken"
+docker compose exec -T db psql -U postgres -c "alter database loyalty_restore rename to loyalty"
+sudo systemctl start loyalty && curl -fsS localhost:3100/health
+```
+
+**Ограничение:** это снапшоты на момент копирования (ночью), не PITR.
+Теряется до суток данных; для до-минутного восстановления нужен
+wal-archiving — заведём позже, если потребуется.

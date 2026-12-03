@@ -1,0 +1,12 @@
+# /etc/systemd/system/loyalty-backup.timer — vapeserver
+[Unit]
+Description=Nightly Loyalty PostgreSQL backup
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=15min
+# Catch up after downtime instead of skipping the backup.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
