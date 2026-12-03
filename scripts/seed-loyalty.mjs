@@ -60,11 +60,14 @@ try {
 
     // Program terms for the website cabinets; merged so admin edits to other
     // settings keys survive. An explicitly set programTerms is not overwritten.
+    // Non-object settings (a corrupted array from older writes) is reset
+    // first, otherwise || would append the terms as an array element.
     if (!tenant.settings?.programTerms) {
       await sql`
-        update tenants set settings = coalesce(settings, '{}'::jsonb) || ${JSON.stringify({
-          programTerms: PROGRAM_TERMS,
-        })}::jsonb, updated_at = now()
+        update tenants set settings =
+          case when jsonb_typeof(settings) = 'object' then settings else '{}'::jsonb end
+          || ${JSON.stringify({ programTerms: PROGRAM_TERMS })}::jsonb,
+          updated_at = now()
         where id = ${tenant.id}`;
       console.log("  seeded settings.programTerms");
     }

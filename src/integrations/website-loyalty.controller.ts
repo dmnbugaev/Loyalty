@@ -8,7 +8,7 @@ import {
   Query,
   UseGuards,
 } from "@nestjs/common";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { Public } from "../auth/decorators/public.decorator.js";
 import { DB, type Db } from "../database/database.module.js";
 import { accounts, ledgerEntries, members } from "../database/schema.js";
@@ -106,13 +106,16 @@ export class WebsiteLoyaltyController {
   private async findMember(tenantSlug: string, phoneInput: string) {
     const tenant = await tenantBySlug(this.db, tenantSlug);
     const phone = normalizePhone(phoneInput);
+    // Filter by the network explicitly: one phone can be a member of both
+    // ProHook and Bunker (ADR 0004), the bare phone lookup would randomly
+    // resolve the other network's member and 404.
     const [row] = await this.db
       .select({ member: members, account: accounts })
       .from(members)
       .innerJoin(accounts, eq(accounts.memberId, members.id))
-      .where(eq(members.phone, phone))
+      .where(and(eq(members.phone, phone), eq(members.tenantId, tenant.id)))
       .limit(1);
-    if (!row || row.member.tenantId !== tenant.id) {
+    if (!row) {
       throw new NotFoundException("Member not found");
     }
     return row;

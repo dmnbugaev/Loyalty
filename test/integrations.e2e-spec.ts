@@ -271,6 +271,26 @@ describe("Client integrations (e2e)", () => {
       .expect(401); // no bunker token configured; even with one, member lives in prohook
   });
 
+  it("website: same phone in both networks resolves within the requested one", async () => {
+    // ADR 0004: one phone may be a member of both ProHook and Bunker; the
+    // lookup must not grab the other network's row (a real prod 404 case).
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    const [bunker] = await client`
+      insert into members (tenant_id, phone, source)
+      select id, '79001112233', 'manual' from tenants where slug = 'bunker'
+      returning id`;
+    await client`
+      insert into accounts (member_id, tenant_id) values (${bunker.id}, (select id from tenants where slug = 'bunker'))`;
+    await client.end();
+
+    const balance = await request(app.getHttpServer())
+      .get("/v1/integrations/website/balance")
+      .set("X-Service-Token", SERVICE_TOKEN)
+      .query({ tenantSlug: "prohook", phone: "79001112233" })
+      .expect(200);
+    expect(balance.body.member).toMatchObject({ firstName: "Мария" });
+  });
+
   async function bindTelegram(): Promise<void> {
     const client = postgres(process.env.DATABASE_URL!, { max: 1 });
     await client`
