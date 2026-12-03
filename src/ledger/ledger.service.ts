@@ -1619,6 +1619,7 @@ export class LedgerService {
     await tx.insert(outboxEvents).values({
       eventType: `points.${values.entryType}`,
       payload: {
+        tenantId: values.tenantId,
         accountId: values.accountId,
         entryId: entry.id,
         points: values.points,

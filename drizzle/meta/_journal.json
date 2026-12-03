@@ -71,6 +71,13 @@
       "when": 1796330042671,
       "tag": "0009_wild_wild_child",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796330889225,
+      "tag": "0010_damp_the_hunter",
+      "breakpoints": true
     }
   ]
 }

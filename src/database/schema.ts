@@ -917,6 +917,37 @@ export const outboxEvents = pgTable(
   ],
 );
 
+/**
+ * Immutable archive of points.* domain events (ADR 0015): the outbox worker
+ * copies each ledger event here before the outbox row is cleaned up, so the
+ * history survives for future analytics and notifications.
+ */
+export const domainEvents = pgTable(
+  "domain_events",
+  {
+    id: id(),
+    tenantId: uuid()
+      .notNull()
+      .references(() => tenants.id, { onDelete: "restrict" }),
+    eventType: text().notNull(),
+    payload: jsonb().notNull(),
+    ledgerEntryId: uuid().references(() => ledgerEntries.id, {
+      onDelete: "restrict",
+    }),
+    occurredAt: timestamp({ withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    index("domain_events_tenant_occurred_idx").on(t.tenantId, t.occurredAt),
+    index("domain_events_type_idx").on(t.eventType),
+    check(
+      "domain_events_type",
+      sql`${t.eventType} like 'points.%'`,
+    ),
+  ],
+);
+
 export const systemSettings = pgTable("system_settings", {
   key: text().primaryKey(),
   value: jsonb().notNull(),

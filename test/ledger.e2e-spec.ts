@@ -158,6 +158,32 @@ describe("Ledger engine (e2e)", () => {
     expect(entries[0].n).toBe(1);
   });
 
+  it("archives every ledger entry as a points.* domain event (ADR 0015)", async () => {
+    const accrual = await request(app.getHttpServer())
+      .post("/v1/ops/accruals")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId, amountMinor: 100_000, externalRef: "ЧЕК-EVT" })
+      .expect(201);
+
+    // Outbox delivery is async (kick after the HTTP response).
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    let rows: { event_type: string; tenant_id: string; ledger_entry_id: string }[] = [];
+    for (let i = 0; i < 50 && rows.length === 0; i += 1) {
+      rows = (await client`
+        select event_type, tenant_id, ledger_entry_id
+        from domain_events`) as typeof rows;
+      if (rows.length === 0) await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    await client.end();
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      event_type: "points.accrual",
+      tenant_id: tenantId,
+      ledger_entry_id: accrual.body.entry.id,
+    });
+  });
+
   it("rejects a reused receipt for a different member", async () => {
     await request(app.getHttpServer())
       .post("/v1/ops/accruals")
