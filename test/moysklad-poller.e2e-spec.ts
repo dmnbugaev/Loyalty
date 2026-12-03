@@ -191,4 +191,22 @@ describe("MoySklad poller (e2e)", () => {
       expect.arrayContaining([expect.objectContaining({ slug: "bunker" })]),
     );
   });
+
+  it("MOYSKLAD_POLL_TENANTS skips other networks (rollback switch, ADR 0013)", async () => {
+    // ProHook без токена МойСклад валит обычный проход целиком; с фильтром
+    // «только bunker» он даже не опрашивается — ровно поведение отката,
+    // когда начисления ПроХука возвращает Тейка.
+    await app.get(TenantsService).create({ slug: "prohook", name: "ProHook" });
+    process.env.MOYSKLAD_POLL_TENANTS = "bunker";
+    try {
+      const report = await app.get(MoyskladPollerService).pollOnce();
+      expect(report.tenants.map((t) => t.slug)).toEqual(["bunker"]);
+      expect(report.tenants[0].sales.processed).toBe(1);
+    } finally {
+      delete process.env.MOYSKLAD_POLL_TENANTS;
+    }
+
+    // Без фильтра проход по ProHook без токена падает — фильтр реально отсекал.
+    await expect(app.get(MoyskladPollerService).pollOnce()).rejects.toThrow();
+  });
 });

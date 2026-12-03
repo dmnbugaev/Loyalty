@@ -27,6 +27,23 @@ const DEFAULT_INTERVAL_MS = 5 * 60 * 1000;
 /** Первый проход после старта: догоняем то, что случилось, пока сервис лежал. */
 const RESTART_CATCHUP_MS = 30 * 60 * 1000;
 
+/**
+ * Сети, которые опрашивает poller: MOYSKLAD_POLL_TENANTS со списком slug'ов
+ * через запятую (например, "bunker" — при откате ПроХука на Тейку, чтобы
+ * продажи не начислялись дважды: Тейкой через её вебхуки и poller'ом).
+ * Не задано — опрашиваются все активные сети, как раньше.
+ */
+export function pollTenantsFilter(): Set<string> | null {
+  const raw = process.env.MOYSKLAD_POLL_TENANTS?.trim();
+  if (!raw) return null;
+  return new Set(
+    raw
+      .split(",")
+      .map((slug) => slug.trim().toLowerCase())
+      .filter(Boolean),
+  );
+}
+
 function boolEnv(name: string): boolean | undefined {
   const value = process.env[name]?.trim().toLowerCase();
   if (value === undefined || value === "") return undefined;
@@ -68,12 +85,16 @@ export class MoyskladPollerService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     const intervalMs = Number(process.env.MOYSKLAD_POLL_INTERVAL_MS) || DEFAULT_INTERVAL_MS;
+    const allow = pollTenantsFilter();
     // Первый проход — с перекрытием на время простоя; идемпотентность
     // делает повторы безопасными.
     this.timer = setInterval(() => void this.runPolling(), intervalMs);
     this.timer.unref?.();
-    this.logger.log(`Опрос МойСклад каждые ${Math.round(intervalMs / 1000)} с`);
-    setTimeout(() => void this.runPolling(), 15_000).unref?.();
+    this.logger.log(
+      `Опрос МойСклад каждые ${Math.round(intervalMs / 1000)} с` +
+        (allow ? ` (сети: ${[...allow].join(", ") || "нет"})` : ""),
+    );
+    setTimeout(() => void this.runPolling(), 15_000).unref();
   }
 
   onModuleDestroy(): void {
@@ -91,10 +112,13 @@ export class MoyskladPollerService implements OnModuleInit, OnModuleDestroy {
     }
     this.running = true;
     try {
-      const active = await this.db
-        .select({ id: tenants.id, slug: tenants.slug })
-        .from(tenants)
-        .where(eq(tenants.status, "active"));
+      const allow = pollTenantsFilter();
+      const active = (
+        await this.db
+          .select({ id: tenants.id, slug: tenants.slug })
+          .from(tenants)
+          .where(eq(tenants.status, "active"))
+      ).filter((tenant) => !allow || allow.has(tenant.slug));
       const report: PollReport = { ranAt: new Date().toISOString(), tenants: [] };
       for (const tenant of active) {
         report.tenants.push(await this.pollTenant(tenant));
