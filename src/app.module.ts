@@ -7,6 +7,7 @@ import { ScheduleModule } from "@nestjs/schedule";
 import { AnalyticsModule } from "./analytics/analytics.module.js";
 import { RfmModule } from "./rfm/rfm.module.js";
 import { AuditModule } from "./audit/audit.module.js";
+import { CutoverModule } from "./cutover/cutover.module.js";
 import { AuthModule } from "./auth/auth.module.js";
 import {
   appConfig,
@@ -80,6 +81,7 @@ const maybeServeAdmin = existsSync(join(adminDist, "index.html"))
     ImportsModule,
     MoyskladWebhookModule,
     TeycaModule,
+    CutoverModule,
     HealthModule,
   ],
 })

@@ -436,6 +436,28 @@ POST /v1/teyca/sync   { "maxPasses"?: 200 }   // ручной прогон (мо
 
 Супер-админ/tenant_admin. День переключения: последний полный прогон →
 `TEYCA_SYNC_ENABLED=false` → Лоя — система-источник (план в ADR 0013).
+Отчёт каждого прохода сохраняется в `system_settings`
+(`teyca:lastSyncReport`) — его читает readiness ниже.
+
+### Готовность к переключению (cutover readiness, ADR 0013)
+
+```
+GET /v1/cutover/readiness?tenantId=<uuid>   // своя сеть; super_admin без tenantId — все активные
+→ 200 { "generatedAt", "tenants": [ {
+        "tenantId", "slug", "ready", "blockers": [ ... ],
+        "members":    { "total", "withMsCounterparty", "withoutMsCounterparty", "withoutSamples": [] },
+        "stores":     { "moyskladTotal", "skippedArchived", "mapped", "unmapped": [ { "id", "name" } ] },
+        "mirror":     { "configured", "enabled", "lastSyncReport": { ... } | null,
+                        "drift": { "checked", "mismatchCount", "mirrorSum", "balanceSum" } },
+        "ledger":     { "accountsChecked", "mismatchCount", "lotsMismatchCount" } } ] }
+```
+
+Агрегирует пред-flight проверки дня X (читает БД и МойСклад, ничего не
+меняет): участники без `msCounterpartyId` (их продажи poller пропустит),
+склады МойСклад без маппинга в `stores`, свежесть и дрейф зеркала Тейки
+(пока `TEYCA_SYNC_ENABLED` включён), reconciliation ledger. `ready=true` —
+все блокеры закрыты; после cutover дрейф от замороженного зеркала не
+считается блокером. Runbook перехода — `docs/operations/CUTOVER-2026-12.md`.
 
 ### Управление подписками вебхуков (админ)
 

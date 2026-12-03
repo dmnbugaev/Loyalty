@@ -2,7 +2,7 @@ import { ConflictException, Inject, Injectable, Logger, OnModuleDestroy, OnModul
 import { and, eq, sql } from "drizzle-orm";
 import { normalizePhone } from "../../common/phone.js";
 import { DB, type Db } from "../../database/database.module.js";
-import { accounts, members, tenants } from "../../database/schema.js";
+import { accounts, members, systemSettings, tenants } from "../../database/schema.js";
 import { nextCardNumber } from "../../members/card-number.js";
 import { LedgerService } from "../../ledger/ledger.service.js";
 import { isUniqueViolation } from "../../common/pg-errors.js";
@@ -22,6 +22,9 @@ export interface TeycaSyncReport {
   errors: number;
   errorSamples: string[];
 }
+
+/** system_settings key holding the last sync report for cutover readiness. */
+export const TEYCA_LAST_SYNC_KEY = "teyca:lastSyncReport";
 
 const DEFAULT_INTERVAL_MS = 12 * 60 * 60 * 1000;
 const FIRST_RUN_DELAY_MS = 3 * 60 * 1000;
@@ -65,6 +68,11 @@ export class TeycaSyncService implements OnModuleInit, OnModuleDestroy {
     return flag ?? process.env.NODE_ENV === "production";
   }
 
+  /** API-ключ Тейки задан (сеть вообще переносится через зеркало). */
+  get configured(): boolean {
+    return this.teyca.configured;
+  }
+
   onModuleInit(): void {
     if (!this.enabled || !this.teyca.configured) {
       this.logger.log("Синхронизация Тейки выключена (TEYCA_SYNC_ENABLED / ключ не задан)");
@@ -94,8 +102,18 @@ export class TeycaSyncService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  /** Полный проход по всем картам Тейки. Ручной запуск — тот же мьютекс. */
+  /**
+   * Полный проход по всем картам Тейки. Ручной запуск — тот же мьютекс.
+   * Отчёт каждого прохода сохраняется в system_settings — его читает
+   * cutover-readiness, чтобы видеть свежесть зеркала без логов.
+   */
   async syncAll(opts?: { maxPasses?: number }): Promise<TeycaSyncReport> {
+    const report = await this.doSyncAll(opts);
+    await this.saveLastReport(report);
+    return report;
+  }
+
+  private async doSyncAll(opts?: { maxPasses?: number }): Promise<TeycaSyncReport> {
     if (this.running) {
       throw new ConflictException("Синхронизация Тейки уже выполняется — попробуйте позже");
     }
@@ -154,6 +172,27 @@ export class TeycaSyncService implements OnModuleInit, OnModuleDestroy {
   private finish(report: TeycaSyncReport, startedAt: number): TeycaSyncReport {
     report.durationMs = Date.now() - startedAt;
     return report;
+  }
+
+  /** Готовность к cutover опирается на последний отчёт — пишем его всегда. */
+  private async saveLastReport(report: TeycaSyncReport): Promise<void> {
+    try {
+      await this.db
+        .insert(systemSettings)
+        .values({
+          key: TEYCA_LAST_SYNC_KEY,
+          value: report,
+          description: "Последний отчёт синхронизации Тейки (ADR 0013)",
+        })
+        .onConflictDoUpdate({
+          target: systemSettings.key,
+          set: { value: report, updatedAt: new Date() },
+        });
+    } catch (error) {
+      this.logger.warn(
+        `teyca sync: отчёт не сохранён: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   private async syncPass(
