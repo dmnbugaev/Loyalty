@@ -1,0 +1,316 @@
+import { Inject, Injectable, Logger } from "@nestjs/common";
+import { and, eq, sql } from "drizzle-orm";
+import type { Db } from "../database/database.module.js";
+import { DB } from "../database/database.module.js";
+import { members, outboxEvents, tenants } from "../database/schema.js";
+import { OutboxService } from "../outbox/outbox.service.js";
+import {
+  counterpartyPhoneDigits,
+  hasMoyskladToken,
+  MoySkladClient,
+  type MsCounterparty,
+} from "./moysklad.client.js";
+
+/** Transaction handle type of the Drizzle database (what db.transaction passes). */
+type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+
+/** Members without msCounterpartyId are linked to existing counterparties in chunks of this size. */
+const BACKFILL_LINK_CHUNK = 500;
+/** Counterparty creations per backfill run — resumable, so runs stay bounded. */
+export const BACKFILL_CREATE_LIMIT_DEFAULT = 2000;
+/** Stop creating after this many consecutive API failures (MoySklad outage). */
+const BACKFILL_MAX_CONSECUTIVE_ERRORS = 10;
+
+/** Outbox event type: a freshly registered member must appear in MoySklad (ADR 0014). */
+export const MEMBER_MOYSKLAD_SYNC_EVENT = "member.sync_moysklad";
+
+/** A type alias (not interface) so outbox's Record payload casts to it. */
+export type MemberMoyskladSyncPayload = {
+  memberId: string;
+  tenantId: string;
+};
+
+/**
+ * Enqueues the MoySklad counterparty push inside the member-creation
+ * transaction (ADR 0014): the event commits together with the member, the
+ * outbox worker delivers it with retries. Delivery picks the member and
+ * tenant up from the DB, so the payload carries ids only.
+ */
+export async function enqueueCounterpartySync(
+  tx: Tx,
+  memberId: string,
+  tenantId: string,
+): Promise<void> {
+  // Drizzle query builders are lazy — the await is what runs the insert.
+  await tx.insert(outboxEvents).values({
+    eventType: MEMBER_MOYSKLAD_SYNC_EVENT,
+    payload: { memberId, tenantId } satisfies MemberMoyskladSyncPayload,
+  });
+}
+
+/** "Фамилия Имя" for MoySklad's required name field; the phone when unnamed. */
+function counterpartyName(member: {
+  lastName: string | null;
+  firstName: string | null;
+  phone: string;
+}): string {
+  const name = [member.lastName, member.firstName]
+    .filter((part): part is string => Boolean(part?.trim()))
+    .join(" ")
+    .trim();
+  return name || member.phone;
+}
+
+/**
+ * Loya → MoySklad direction (ADR 0014): every member registered in Loya
+ * becomes a counterparty in the network's MoySklad account, so the cashier
+ * can sell to them there and the sale document later resolves back to the
+ * member (the accrual bridge keys on msCounterpartyId). Balances are never
+ * written back — Loya stays the single source of truth for points (ADR 0008).
+ *
+ * Delivery is the transactional outbox: search by phone first (a counterparty
+ * may already exist, e.g. staff-created), link it, otherwise create one with
+ * the account's bonus-program flag. Idempotent under retries: everything is
+ * re-checked before writing, and the final link only lands when the member
+ * has no msCounterpartyId yet.
+ */
+@Injectable()
+export class MoyskladCounterpartySyncService {
+  private readonly logger = new Logger(MoyskladCounterpartySyncService.name);
+
+  constructor(
+    @Inject(DB) private readonly db: Db,
+    private readonly moysklad: MoySkladClient,
+    private readonly outbox: OutboxService,
+  ) {}
+
+  onModuleInit(): void {
+    this.outbox.registerHandler(MEMBER_MOYSKLAD_SYNC_EVENT, (payload) =>
+      this.syncMember(payload as MemberMoyskladSyncPayload),
+    );
+  }
+
+  /** Outbox delivery: register one member as a MoySklad counterparty. */
+  async syncMember(payload: MemberMoyskladSyncPayload): Promise<void> {
+    const [row] = await this.db
+      .select({ member: members, slug: tenants.slug })
+      .from(members)
+      .innerJoin(tenants, eq(tenants.id, members.tenantId))
+      .where(and(eq(members.id, payload.memberId), eq(members.tenantId, payload.tenantId)))
+      .limit(1);
+    if (!row) return; // member or tenant disappeared — nothing to push
+    const { member, slug } = row;
+
+    const refs = (member.externalRefs ?? {}) as Record<string, unknown>;
+    if (refs.msCounterpartyId) return;
+    // MoySklad intake already created this member with the link in hand.
+    if (member.source === "import_moysklad") return;
+    // No token — a persistent account condition, not a transient failure:
+    // close the event (the backfill links the base once a token appears).
+    if (!hasMoyskladToken(slug)) {
+      this.logger.warn(`member ${member.id}: no MoySklad token for ${slug}, push skipped`);
+      return;
+    }
+
+    const counterparty = await this.ensureCounterparty(slug, member.phone, {
+      lastName: member.lastName,
+      firstName: member.firstName,
+    });
+    await this.linkMember(member.id, counterparty.id);
+    this.logger.log(
+      `member ${member.id} (${member.phone}) → MoySklad counterparty ${counterparty.id}`,
+    );
+  }
+
+  /**
+   * Finds the counterparty by phone or creates one, carrying the account's
+   * bonus-program flag (the same marker the intake poller filters on).
+   */
+  private async ensureCounterparty(
+    slug: string,
+    phone: string,
+    name: { lastName: string | null; firstName: string | null },
+  ): Promise<MsCounterparty> {
+    const existing = await this.moysklad.searchCounterpartyByPhone(slug, phone);
+    const bonusProgramHref = await this.moysklad.bonusProgramHref(slug);
+    if (existing) {
+      // Staff-created rows usually lack the marker; keep it consistent.
+      if (bonusProgramHref && !existing.bonusProgram) {
+        await this.moysklad.patchCounterparty(slug, existing.id, {
+          bonusProgram: {
+            meta: { href: bonusProgramHref, type: "bonusprogram", mediaType: "application/json" },
+          },
+        });
+      }
+      return existing;
+    }
+    return this.moysklad.createCounterparty(slug, {
+      name: counterpartyName({ ...name, phone }),
+      phone,
+      bonusProgramHref,
+    });
+  }
+
+  /** Writes the link into externalRefs, keeping the other keys (teyca*). */
+  private async linkMember(memberId: string, msCounterpartyId: string): Promise<void> {
+    const updated = await this.db
+      .update(members)
+      .set({
+        // ::text — без явного каста Postgres не выводит тип параметра внутри
+        // jsonb_build_object ("could not determine data type of parameter").
+        externalRefs: sql`${members.externalRefs} || jsonb_build_object('msCounterpartyId', ${msCounterpartyId}::text)`,
+        updatedAt: new Date(),
+      })
+      // Guard against a concurrent writer: link only when still absent.
+      .where(
+        and(
+          eq(members.id, memberId),
+          sql`${members.externalRefs}->>'msCounterpartyId' is null`,
+        ),
+      )
+      .returning({ id: members.id });
+    if (updated.length === 0) {
+      this.logger.debug(`member ${memberId}: msCounterpartyId already linked by another writer`);
+    }
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Backfill: link the existing base (ADR 0014, ADR 0013 step 3)      */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * Links members that have no msCounterpartyId yet — the prerequisite for
+   * poller accruals on an existing base (first of all ProHook's ~72k members
+   * before the Teyca cutover). Phase 1 matches the account's existing
+   * counterparties by normalized phone digits; phase 2 registers the rest,
+   * bounded per run so a big base is walked in several admin-triggered runs.
+   * Safe to re-run at any time: linking only fills absent refs.
+   */
+  async backfillLink(
+    tenant: { id: string; slug: string },
+    options: { dryRun?: boolean; limit?: number } = {},
+  ): Promise<BackfillLinkReport> {
+    const dryRun = options.dryRun ?? true;
+    const createLimit = options.limit ?? BACKFILL_CREATE_LIMIT_DEFAULT;
+
+    const pending = await this.db
+      .select({
+        id: members.id,
+        phone: members.phone,
+        lastName: members.lastName,
+        firstName: members.firstName,
+      })
+      .from(members)
+      .where(
+        and(
+          eq(members.tenantId, tenant.id),
+          sql`${members.externalRefs}->>'msCounterpartyId' is null`,
+        ),
+      );
+
+    const report: BackfillLinkReport = {
+      slug: tenant.slug,
+      dryRun,
+      membersWithoutLink: pending.length,
+      linked: 0,
+      created: 0,
+      createLimitReached: false,
+      remainingWithoutLink: pending.length,
+      errors: 0,
+      errorSamples: [],
+    };
+    if (pending.length === 0) return report;
+
+    // Phase 1 — match the account's existing counterparties (normalized
+    // digits on both sides; staff-entered formatted numbers match here even
+    // when the exact-phone search filter could not find them).
+    const byPhone = new Map<string, string>();
+    const unmatched = new Set(pending.map((row) => row.phone));
+    for await (const row of this.moysklad.counterparties(tenant.slug)) {
+      const digits = counterpartyPhoneDigits(row);
+      if (digits && unmatched.has(digits)) {
+        byPhone.set(digits, row.msCounterpartyId);
+        unmatched.delete(digits);
+        if (unmatched.size === 0) break;
+      }
+    }
+    const matched = pending.filter((row) => byPhone.has(row.phone));
+    report.linked = matched.length;
+    if (!dryRun) {
+      for (let start = 0; start < matched.length; start += BACKFILL_LINK_CHUNK) {
+        const chunk = matched.slice(start, start + BACKFILL_LINK_CHUNK);
+        await this.db.transaction(async (tx) => {
+          for (const row of chunk) {
+            await tx
+              .update(members)
+              .set({
+                // ::text — Postgres не выводит тип параметра внутри jsonb_build_object.
+                externalRefs: sql`${members.externalRefs} || jsonb_build_object('msCounterpartyId', ${byPhone.get(row.phone)}::text)`,
+                updatedAt: new Date(),
+              })
+              .where(
+                and(
+                  eq(members.id, row.id),
+                  sql`${members.externalRefs}->>'msCounterpartyId' is null`,
+                ),
+              );
+          }
+        });
+      }
+    }
+
+    // Phase 2 — register the rest as new counterparties (bounded per run).
+    const toCreate = pending.filter((row) => !byPhone.has(row.phone));
+    report.createLimitReached = toCreate.length > createLimit;
+    const planned = Math.min(toCreate.length, createLimit);
+    if (dryRun) {
+      report.created = planned;
+      report.remainingWithoutLink = pending.length - matched.length - planned;
+      return report;
+    }
+    const bonusProgramHref = await this.moysklad.bonusProgramHref(tenant.slug);
+    let consecutiveErrors = 0;
+    for (const row of toCreate.slice(0, planned)) {
+      try {
+        const created = await this.moysklad.createCounterparty(tenant.slug, {
+          name: counterpartyName(row),
+          phone: row.phone,
+          bonusProgramHref,
+        });
+        await this.linkMember(row.id, created.id);
+        report.created += 1;
+        consecutiveErrors = 0;
+      } catch (error) {
+        report.errors += 1;
+        consecutiveErrors += 1;
+        const message = error instanceof Error ? error.message : "unknown";
+        if (report.errorSamples.length < 20) report.errorSamples.push(`${row.phone}: ${message}`);
+        this.logger.warn(`backfill ${tenant.slug} ${row.phone}: ${message}`);
+        if (consecutiveErrors >= BACKFILL_MAX_CONSECUTIVE_ERRORS) {
+          this.logger.error(
+            `backfill ${tenant.slug}: ${consecutiveErrors} consecutive MoySklad failures, stopping the run`,
+          );
+          break;
+        }
+      }
+    }
+    report.remainingWithoutLink = pending.length - report.linked - report.created;
+    return report;
+  }
+}
+
+export interface BackfillLinkReport {
+  slug: string;
+  dryRun: boolean;
+  /** Members the run found without msCounterpartyId. */
+  membersWithoutLink: number;
+  /** Linked to counterparties that already existed in MoySklad. */
+  linked: number;
+  /** Created (or, on dryRun, planned) counterparties. */
+  created: number;
+  createLimitReached: boolean;
+  /** What is left after this run — re-run to continue. */
+  remainingWithoutLink: number;
+  errors: number;
+  errorSamples: string[];
+}

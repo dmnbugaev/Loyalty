@@ -19,6 +19,7 @@ import {
   purchases,
 } from "../database/schema.js";
 import { normalizePhone } from "../common/phone.js";
+import { enqueueCounterpartySync } from "../imports/moysklad-counterparty-sync.service.js";
 import { LedgerService } from "../ledger/ledger.service.js";
 import { periodOf } from "../ledger/period.js";
 import { computeCashbackPercent, type TieredCashbackParams } from "../ledger/rules-engine.js";
@@ -134,6 +135,9 @@ export class MembersService {
             .insert(accounts)
             .values({ memberId: member.id, tenantId })
             .returning();
+          // ADR 0014: the member becomes a MoySklad counterparty — the push
+          // event commits atomically with the creation itself.
+          await enqueueCounterpartySync(tx, member.id, tenantId);
           return { member, account: toAccountDto(account), identities: [] };
         });
       } catch (error) {

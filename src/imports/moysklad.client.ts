@@ -51,6 +51,36 @@ export interface MsSaleDocument {
   store?: { meta?: { href?: string } } | null;
 }
 
+export interface MsStore {
+  id: string;
+  name?: string;
+  archived?: boolean;
+  address?: string | null;
+}
+
+/** What Loya sends when it registers a member as a MoySklad counterparty (ADR 0014). */
+export interface MsCounterpartyCreateInput {
+  name: string;
+  /** Canonical digits, 7XXXXXXXXXX. */
+  phone: string;
+  /** meta.href of the account's bonus program, when the account has one. */
+  bonusProgramHref?: string | null;
+}
+
+/**
+ * Canonical phone digits of a counterparty row (8→7, 10-digit → 7-prefixed),
+ * "" when absent — the same normalization Loya applies to member phones.
+ */
+export function counterpartyPhoneDigits(
+  row: Pick<MsCounterparty, "phone" | "actualMobilePhone">,
+): string {
+  const raw = (row.actualMobilePhone ?? row.phone ?? "").trim();
+  const digits = raw.replace(/\D/g, "");
+  if (digits.length === 11 && digits.startsWith("8")) return `7${digits.slice(1)}`;
+  if (digits.length === 10) return `7${digits}`;
+  return digits;
+}
+
 /** Maps a MoySklad product row to the catalog snapshot shape. */
 export function toCatalogProduct(row: MsProduct): {
   externalId: string;
@@ -83,6 +113,12 @@ function moyskladToken(slug: string): string {
     throw new ServiceUnavailableException(`МойСклад token is not configured for ${slug}`);
   }
   return token.trim();
+}
+
+/** True when the network has an API token — the push direction is possible. */
+export function hasMoyskladToken(slug: string): boolean {
+  const name = `MOYSKLAD_TOKEN_${slug.toUpperCase().replace(/-/g, "_")}`;
+  return Boolean(process.env[name]?.trim());
 }
 
 /**
@@ -327,6 +363,141 @@ export class MoySkladClient {
   }
 
   /* ---------------------------------------------------------------- */
+  /* Counterparty push (Loya → MoySklad, ADR 0014)                     */
+  /* ---------------------------------------------------------------- */
+
+  /** Cached meta.href of the account's bonus program (slug → href | null). */
+  private readonly bonusProgramCache = new Map<string, string | null>();
+
+  /**
+   * The account's bonus program meta.href (first non-archived), cached per
+   * slug. Counterparties Loya creates carry this flag — the same membership
+   * marker the intake poller filters on (syncCounterpartyRow). Accounts
+   * without a bonus program return null; the msCounterpartyId link alone is
+   * enough for sale accruals.
+   */
+  async bonusProgramHref(slug: string): Promise<string | null> {
+    const cached = this.bonusProgramCache.get(slug);
+    if (cached !== undefined) return cached;
+    const token = moyskladToken(slug);
+    const response = await this.fetchWithRetry(
+      `https://api.moysklad.ru/api/remap/1.2/entity/bonusprogram?limit=100`,
+      { Authorization: `Bearer ${token}` },
+    );
+    if (!response.ok) {
+      throw new ServiceUnavailableException(`МойСклад API вернул HTTP ${response.status}`);
+    }
+    const body = JSON.parse(await response.text()) as {
+      rows?: { id: string; archived?: boolean; meta?: { href?: string } }[];
+    };
+    const href =
+      (body.rows ?? []).find((row) => row.archived !== true && row.meta?.href)?.meta?.href ?? null;
+    this.bonusProgramCache.set(slug, href);
+    return href;
+  }
+
+  /**
+   * Finds a counterparty by canonical phone digits. MoySklad keeps phones as
+   * typed, so exact-equality filters are tried in the formats the accounts
+   * actually store; a row is accepted only when its normalized digits equal
+   * the query. Staff-entered formatted numbers that no exact filter matches
+   * are picked up by the backfill walk instead.
+   */
+  async searchCounterpartyByPhone(slug: string, phone: string): Promise<MsCounterparty | null> {
+    const token = moyskladToken(slug);
+    const variants = [
+      `filter=${encodeURIComponent(`phone=${phone}`)}`,
+      `filter=${encodeURIComponent(`phone=+${phone}`)}`,
+      `filter=${encodeURIComponent(`actualMobilePhone=+${phone}`)}`,
+    ];
+    for (const variant of variants) {
+      const url =
+        `https://api.moysklad.ru/api/remap/1.2/entity/counterparty` +
+        `?limit=10&${variant}`;
+      const response = await this.fetchWithRetry(url, { Authorization: `Bearer ${token}` });
+      // A rejected filter field is an account quirk, not a failure — try the next form.
+      if (response.status === 400) continue;
+      if (!response.ok) {
+        throw new ServiceUnavailableException(`МойСклад API вернул HTTP ${response.status}`);
+      }
+      const body = JSON.parse(await response.text()) as { rows?: MsCounterparty[] };
+      const hit = (body.rows ?? []).find((row) => counterpartyPhoneDigits(row) === phone);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  /** Creates a counterparty (ADR 0014). Returns the created row. */
+  async createCounterparty(
+    slug: string,
+    input: MsCounterpartyCreateInput,
+  ): Promise<MsCounterparty> {
+    const token = moyskladToken(slug);
+    const body: Record<string, unknown> = { name: input.name, phone: input.phone };
+    if (input.bonusProgramHref) {
+      body.bonusProgram = {
+        meta: {
+          href: input.bonusProgramHref,
+          type: "bonusprogram",
+          mediaType: "application/json",
+        },
+      };
+    }
+    const response = await this.fetchWithRetryPost(
+      `https://api.moysklad.ru/api/remap/1.2/entity/counterparty`,
+      token,
+      body,
+    );
+    if (!response.ok) {
+      throw new ServiceUnavailableException(
+        `МойСклад отклонил создание контрагента: HTTP ${response.status}`,
+      );
+    }
+    return JSON.parse(await response.text()) as MsCounterparty;
+  }
+
+  /** Updates counterparty fields (e.g. bonusProgram on an existing row). */
+  async patchCounterparty(
+    slug: string,
+    id: string,
+    data: Record<string, unknown>,
+  ): Promise<MsCounterparty> {
+    const token = moyskladToken(slug);
+    const response = await this.fetchWithRetryBody(
+      `https://api.moysklad.ru/api/remap/1.2/entity/counterparty/${id}`,
+      token,
+      "PUT",
+      data,
+    );
+    if (!response.ok) {
+      throw new ServiceUnavailableException(
+        `МойСклад отклонил обновление контрагента: HTTP ${response.status}`,
+      );
+    }
+    return JSON.parse(await response.text()) as MsCounterparty;
+  }
+
+  /** Walks the account's stores (склады — retail points of the network). */
+  async *stores(slug: string): AsyncGenerator<MsStore> {
+    const token = moyskladToken(slug);
+    const limit = 100;
+    for (let offset = 0; ; offset += limit) {
+      const url =
+        `https://api.moysklad.ru/api/remap/1.2/entity/store` +
+        `?limit=${limit}&offset=${offset}`;
+      const response = await this.fetchWithRetry(url, { Authorization: `Bearer ${token}` });
+      if (!response.ok) {
+        throw new ServiceUnavailableException(`МойСклад API вернул HTTP ${response.status}`);
+      }
+      const body = JSON.parse(await response.text()) as { rows?: MsStore[] };
+      const rows = body.rows ?? [];
+      if (rows.length === 0) break;
+      for (const row of rows) yield row;
+      if (rows.length < limit) break;
+    }
+  }
+
+  /* ---------------------------------------------------------------- */
   /* Webhook registration (admin action, ADR 0008)                     */
   /* ---------------------------------------------------------------- */
 
@@ -417,7 +588,7 @@ export class MoySkladClient {
   private async fetchWithRetryBody(
     url: string,
     token: string,
-    method: "POST" | "DELETE",
+    method: "POST" | "PUT" | "DELETE",
     body: unknown,
   ): Promise<{ ok: boolean; status: number; text: () => Promise<string> }> {
     const delaysMs = [1_000, 4_000];

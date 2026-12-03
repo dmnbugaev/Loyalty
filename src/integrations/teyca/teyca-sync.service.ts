@@ -6,6 +6,7 @@ import { accounts, members, tenants } from "../../database/schema.js";
 import { nextCardNumber } from "../../members/card-number.js";
 import { LedgerService } from "../../ledger/ledger.service.js";
 import { isUniqueViolation } from "../../common/pg-errors.js";
+import { enqueueCounterpartySync } from "../../imports/moysklad-counterparty-sync.service.js";
 import { TeycaClient, type TeycaPass } from "./teyca.client.js";
 
 export interface TeycaSyncReport {
@@ -308,6 +309,9 @@ export class TeycaSyncService implements OnModuleInit, OnModuleDestroy {
         .returning();
       if (!member) return false; // дубликат телефона в параллели
       await tx.insert(accounts).values({ memberId: member.id, tenantId: tenant.id });
+      // ADR 0014: новый участник зеркала сразу становится контрагентом
+      // МойСклада — prerequisite начислений poller'ом после cutover.
+      await enqueueCounterpartySync(tx, member.id, tenant.id);
       if (pass.bonus > 0) {
         const [account] = await tx
           .select({ id: accounts.id })

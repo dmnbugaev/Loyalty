@@ -177,11 +177,29 @@ export class ImportService {
       const msId = row.externalRefs?.msCounterpartyId as string | undefined;
 
       const existing = await tx
-        .select({ id: members.id })
+        .select({ id: members.id, externalRefs: members.externalRefs })
         .from(members)
         .where(and(eq(members.tenantId, tenantId), eq(members.phone, phone)))
         .limit(1);
-      if (existing.length > 0) return { outcome: "skipped", memberId: existing[0].id };
+      if (existing.length > 0) {
+        const found = existing[0];
+        // ADR 0014 safety net: a member that predates its MoySklad
+        // counterparty gets the link here, so its future sale documents
+        // resolve to the member and accrue (never overwriting an existing
+        // link).
+        const refs = (found.externalRefs ?? {}) as Record<string, unknown>;
+        if (msId && !refs.msCounterpartyId) {
+          await tx
+            .update(members)
+            .set({
+              // ::text — Postgres не выводит тип параметра внутри jsonb_build_object.
+              externalRefs: sql`${members.externalRefs} || jsonb_build_object('msCounterpartyId', ${msId}::text)`,
+              updatedAt: new Date(),
+            })
+            .where(eq(members.id, found.id));
+        }
+        return { outcome: "skipped", memberId: found.id };
+      }
 
       const [byRef] = msId
         ? await tx
