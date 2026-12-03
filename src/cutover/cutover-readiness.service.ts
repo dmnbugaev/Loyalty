@@ -1,7 +1,7 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { and, eq, sql } from "drizzle-orm";
 import { DB, type Db } from "../database/database.module.js";
-import { accounts, members, systemSettings, tenants as tenantsTable } from "../database/schema.js";
+import { accounts, members, systemChecks, systemSettings, tenants as tenantsTable } from "../database/schema.js";
 import { LedgerService } from "../ledger/ledger.service.js";
 import { hasMoyskladToken, MoySkladClient } from "../imports/moysklad.client.js";
 import {
@@ -49,6 +49,13 @@ export interface LedgerReadiness {
   lotsMismatchCount: number;
 }
 
+export interface NightlyCheckReadiness {
+  ok: boolean;
+  ranAt: string;
+  mismatchCount: number;
+  lotsMismatchCount: number;
+}
+
 export interface TenantReadiness {
   tenantId: string;
   slug: string;
@@ -56,6 +63,8 @@ export interface TenantReadiness {
   stores: StoresReadiness;
   mirror: MirrorReadiness;
   ledger: LedgerReadiness;
+  /** Последняя ночная сверка ledger (04:00). Информационно, не блокер. */
+  lastNightlyCheck: NightlyCheckReadiness | null;
   /** true, когда blockers пуст. */
   ready: boolean;
   /** Человекочитаемые причины неготовности к переключению. */
@@ -131,6 +140,7 @@ export class CutoverReadinessService {
     const storesReady = await this.checkStores(tenant, blockers);
     const mirrorReady = await this.checkMirror(tenant, blockers);
     const ledgerReady = await this.checkLedger(tenant, blockers);
+    const lastNightlyCheck = await this.lastNightlyCheck(tenant.id);
 
     return {
       tenantId: tenant.id,
@@ -139,8 +149,34 @@ export class CutoverReadinessService {
       stores: storesReady,
       mirror: mirrorReady,
       ledger: ledgerReady,
+      lastNightlyCheck,
       ready: blockers.length === 0,
       blockers,
+    };
+  }
+
+  /** Latest stored result of the nightly ledger reconciliation, if any. */
+  private async lastNightlyCheck(
+    tenantId: string,
+  ): Promise<NightlyCheckReadiness | null> {
+    const [row] = await this.db
+      .select({ ok: systemChecks.ok, details: systemChecks.details, ranAt: systemChecks.ranAt })
+      .from(systemChecks)
+      .where(
+        and(
+          eq(systemChecks.tenantId, tenantId),
+          eq(systemChecks.kind, "ledger_reconciliation"),
+        ),
+      )
+      .orderBy(sql`${systemChecks.ranAt} desc`)
+      .limit(1);
+    if (!row) return null;
+    const details = row.details as { mismatchCount?: number; lotsMismatchCount?: number };
+    return {
+      ok: row.ok,
+      ranAt: row.ranAt.toISOString(),
+      mismatchCount: details.mismatchCount ?? 0,
+      lotsMismatchCount: details.lotsMismatchCount ?? 0,
     };
   }
 

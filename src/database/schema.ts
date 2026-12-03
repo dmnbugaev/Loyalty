@@ -948,6 +948,24 @@ export const domainEvents = pgTable(
   ],
 );
 
+/**
+ * Results of scheduled self-checks (nightly ledger reconciliation etc.):
+ * the latest row per tenant/kind is surfaced in the cutover readiness
+ * report so drift is noticed without grepping logs.
+ */
+export const systemChecks = pgTable(
+  "system_checks",
+  {
+    id: id(),
+    kind: text().notNull(),
+    tenantId: uuid().references(() => tenants.id, { onDelete: "cascade" }),
+    ok: boolean().notNull(),
+    details: jsonb().notNull(),
+    ranAt: timestamp({ withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [index("system_checks_kind_ran_idx").on(t.kind, t.ranAt)],
+);
+
 export const systemSettings = pgTable("system_settings", {
   key: text().primaryKey(),
   value: jsonb().notNull(),

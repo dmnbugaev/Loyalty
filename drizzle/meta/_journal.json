@@ -78,6 +78,13 @@
       "when": 1796330889225,
       "tag": "0010_damp_the_hunter",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796331443337,
+      "tag": "0011_dapper_hydra",
+      "breakpoints": true
     }
   ]
 }
