@@ -12,15 +12,16 @@ const props = defineProps<{
   size?: number;
 }>();
 
+/* Orange / ink / gray palette to match the ProHook theme */
 const PALETTE = [
   "var(--accent)",
-  "#7c9cff",
-  "#4fd1a5",
-  "#f0b13d",
-  "#e58fb1",
-  "#9a8cff",
-  "#6fc7e8",
-  "#c9c9d4",
+  "#1a1a1a",
+  "#c2410c",
+  "#ffc266",
+  "#595959",
+  "#8c8c8c",
+  "#ffd9b3",
+  "#b3b3b3",
 ];
 
 const RADIUS = 15.9155; // circumference ≈ 100 for easy stroke math
@@ -68,10 +69,10 @@ const arcs = computed(() => {
       >
         <title>{{ arc.label }}: {{ arc.value }} ({{ arc.percent }}%)</title>
       </circle>
-      <text x="21" y="20" text-anchor="middle" style="font-size: 6.5px; font-weight: 700;" fill="var(--text)">
+      <text x="21" y="20" text-anchor="middle" style="font-size: 6.5px; font-weight: 700;" fill="var(--ink)">
         {{ total.toLocaleString("ru-RU") }}
       </text>
-      <text x="21" y="26" text-anchor="middle" style="font-size: 3.2px;" fill="var(--text-muted)">
+      <text x="21" y="26" text-anchor="middle" style="font-size: 3.2px;" fill="var(--ink-soft)">
         всего
       </text>
     </svg>
