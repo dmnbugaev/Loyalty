@@ -64,6 +64,13 @@
       "when": 1795619990716,
       "tag": "0008_right_speed",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796330042671,
+      "tag": "0009_wild_wild_child",
+      "breakpoints": true
     }
   ]
 }

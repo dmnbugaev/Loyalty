@@ -252,16 +252,63 @@ export class VerificationService implements OnModuleInit {
     if (!sender) {
       throw new ServiceUnavailableException(`No sender for channel ${challenge.channel}`);
     }
-    await sender.send({
-      tenantSlug: row.tenantSlug,
-      tenantName: row.tenantName,
-      channel: challenge.channel as "telegram" | "max",
-      providerUserId: row.providerUserId,
-      code,
-      pointsRequested: row.request.pointsRequested,
-      ttlSeconds: ttlLeft,
-    });
+    try {
+      await sender.send({
+        tenantSlug: row.tenantSlug,
+        tenantName: row.tenantName,
+        channel: challenge.channel as "telegram" | "max",
+        providerUserId: row.providerUserId,
+        code,
+        pointsRequested: row.request.pointsRequested,
+        ttlSeconds: ttlLeft,
+      });
+    } catch (error) {
+      // Surface the failure on the challenge (visible to the cashier via
+      // GET /ops/redemptions/:id) and rethrow so the outbox retries.
+      const message = error instanceof Error ? error.message : "unknown";
+      await this.db
+        .update(verificationChallenges)
+        .set({ deliveryError: message.slice(0, 300) })
+        .where(eq(verificationChallenges.id, challenge.id));
+      throw error;
+    }
+    await this.db
+      .update(verificationChallenges)
+      .set({ deliveredAt: new Date(), deliveryError: null })
+      .where(eq(verificationChallenges.id, challenge.id));
     this.logger.debug(`otp delivered: challenge ${challenge.id}`);
+  }
+
+  /**
+   * Delivery state of the latest code of a redemption request, for the
+   * cashier UI. "failed" means the last delivery attempt errored — the
+   * outbox may still be retrying; check lastError for the reason.
+   */
+  async statusForRequest(
+    redemptionRequestId: string,
+  ): Promise<{
+    channel: string;
+    status: "pending" | "sent" | "failed";
+    sentAt: Date | null;
+    lastError: string | null;
+  } | null> {
+    const [row] = await this.db
+      .select({
+        channel: verificationChallenges.channel,
+        deliveredAt: verificationChallenges.deliveredAt,
+        deliveryError: verificationChallenges.deliveryError,
+      })
+      .from(verificationChallenges)
+      .where(eq(verificationChallenges.redemptionRequestId, redemptionRequestId))
+      .orderBy(desc(verificationChallenges.createdAt))
+      .limit(1);
+    if (!row) return null;
+    return {
+      channel: row.channel,
+      status: row.deliveredAt ? "sent" : row.deliveryError ? "failed" : "pending",
+      sentAt: row.deliveredAt,
+      lastError: row.deliveryError,
+    };
   }
 
   /* ---------------------------------------------------------------- */

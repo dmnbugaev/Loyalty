@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Get,
   HttpCode,
+  HttpException,
   HttpStatus,
   NotFoundException,
   Param,
@@ -27,12 +28,18 @@ import { minPriceCapPoints } from "./rules-engine.js";
 import { IsString, Length } from "class-validator";
 import { VerificationService } from "../verification/verification.service.js";
 import { Ip } from "@nestjs/common";
+import { RateLimitService } from "../auth/rate-limit.service.js";
 
 export class ConfirmRedemptionDto {
   @IsString()
   @Length(4, 12)
   code!: string;
 }
+
+/** Per-IP throttle for code confirmation attempts (brute-force guard on top of per-challenge limits). */
+const CONFIRM_RATE_LIMIT = 30;
+/** Per-IP throttle for manual resends. */
+const RESEND_RATE_LIMIT = 10;
 
 @Controller("ops")
 export class OpsController {
@@ -44,6 +51,7 @@ export class OpsController {
     private readonly verification: VerificationService,
     private readonly catalog: MoyskladCatalogService,
     private readonly tierProgress: TierProgressService,
+    private readonly rate: RateLimitService,
   ) {}
 
   /** Maximum points the basket may absorb without breaking minimum prices. */
@@ -154,6 +162,9 @@ export class OpsController {
     @CurrentEmployee() actor: AuthenticatedEmployee,
     @Ip() ip: string,
   ) {
+    if (!this.rate.hit(`otpconfirm:${ip}`, CONFIRM_RATE_LIMIT, 60 * 1000)) {
+      throw new HttpException("Too many requests", HttpStatus.TOO_MANY_REQUESTS);
+    }
     const request = await this.ledger.findRequest(id);
     assertTenantAccess(actor, request.tenantId);
     return this.verification.confirm(id, dto.code, { ip });
@@ -163,7 +174,11 @@ export class OpsController {
   async resendRedemption(
     @Param("id", ParseUUIDPipe) id: string,
     @CurrentEmployee() actor: AuthenticatedEmployee,
+    @Ip() ip: string,
   ) {
+    if (!this.rate.hit(`otpresend:${ip}`, RESEND_RATE_LIMIT, 60 * 1000)) {
+      throw new HttpException("Too many requests", HttpStatus.TOO_MANY_REQUESTS);
+    }
     const request = await this.ledger.findRequest(id);
     assertTenantAccess(actor, request.tenantId);
     const result = await this.verification.resend(id);
@@ -178,7 +193,8 @@ export class OpsController {
   ) {
     const request = await this.ledger.findRequest(id);
     assertTenantAccess(actor, request.tenantId);
-    return request;
+    const otp = await this.verification.statusForRequest(id);
+    return { ...request, otp };
   }
 
   @Post("redemptions/:id/cancel")

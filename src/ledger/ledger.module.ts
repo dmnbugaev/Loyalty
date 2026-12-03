@@ -1,4 +1,5 @@
 import { Module, forwardRef } from "@nestjs/common";
+import { AuthModule } from "../auth/auth.module.js";
 import { EmployeesModule } from "../employees/employees.module.js";
 import { MembersModule } from "../members/members.module.js";
 import { MoyskladCatalogModule } from "../imports/moysklad-catalog.module.js";
@@ -14,6 +15,7 @@ import { TierProgressService } from "./tier-progress.service.js";
 @Module({
   imports: [
     forwardRef(() => MembersModule),
+    AuthModule,
     EmployeesModule,
     MoyskladCatalogModule,
     forwardRef(() => VerificationModule),

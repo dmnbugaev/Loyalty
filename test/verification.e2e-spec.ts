@@ -22,8 +22,13 @@ const TG_USER_ID = 424242;
 class CapturingSender implements VerificationSender {
   readonly channel = "telegram" as const;
   static sent: SendCodeInput[] = [];
+  /** When true, send() throws — simulates a broken messenger channel. */
+  static failMode = false;
 
   async send(input: SendCodeInput): Promise<void> {
+    if (CapturingSender.failMode) {
+      throw new Error("Telegram API is unreachable (test failure mode)");
+    }
     CapturingSender.sent.push(input);
   }
 }
@@ -44,6 +49,25 @@ async function waitForCode(minCount = 1): Promise<string> {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   throw new Error("code was not delivered in time");
+}
+
+/** Polls GET /ops/redemptions/:id until the OTP delivery status matches. */
+async function waitForOtpStatus(
+  app: INestApplication<App>,
+  token: string,
+  requestId: string,
+  expected: "pending" | "sent" | "failed",
+  timeoutMs = 25_000,
+): Promise<{ channel: string; status: string; sentAt: string | null; lastError: string | null }> {
+  for (let i = 0; i < timeoutMs / 100; i += 1) {
+    const response = await request(app.getHttpServer())
+      .get(`/v1/ops/redemptions/${requestId}`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+    if (response.body.otp?.status === expected) return response.body.otp;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`otp delivery status did not become "${expected}" in time`);
 }
 
 describe("OTP verification and identity binding (e2e)", () => {
@@ -82,6 +106,7 @@ describe("OTP verification and identity binding (e2e)", () => {
     await truncateAll();
     app.get(RateLimitService).reset();
     CapturingSender.sent = [];
+    CapturingSender.failMode = false;
 
     tenantId = (await tenants.create({ slug: "prohook", name: "ProHook" })).id;
     await employees.create({
@@ -227,6 +252,11 @@ describe("OTP verification and identity binding (e2e)", () => {
     expect(message.pointsRequested).toBe(30);
     expect(message.tenantName).toBe("ProHook");
 
+    // Delivery state is visible to the cashier UI.
+    const status = await waitForOtpStatus(app, cashierToken, requestId, "sent");
+    expect(status).toMatchObject({ channel: "telegram", status: "sent", lastError: null });
+    expect(status.sentAt).toBeTruthy();
+
     // Wrong code: 409 + attempts counted, message mentions remaining tries.
     const wrong = await request(app.getHttpServer())
       .post(`/v1/ops/redemptions/${requestId}/confirm`)
@@ -324,6 +354,63 @@ describe("OTP verification and identity binding (e2e)", () => {
       .set("Authorization", `Bearer ${cashierToken}`)
       .send({ code: secondCode })
       .expect(200);
+  });
+
+  it("failed OTP delivery is visible and a retry delivers the code", async () => {
+    await bindViaApi();
+    await accrue(100_000);
+
+    CapturingSender.failMode = true;
+    const started = await request(app.getHttpServer())
+      .post("/v1/ops/redemptions")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId, purchaseAmountMinor: 100_000, pointsRequested: 10 })
+      .expect(201);
+    const requestId = started.body.id as string;
+
+    // First delivery attempt fails immediately → the cashier sees otp.status "failed".
+    const failed = await waitForOtpStatus(app, cashierToken, requestId, "failed", 10_000);
+    expect(failed.lastError).toContain("unreachable");
+    expect(failed.sentAt).toBeNull();
+
+    // Channel recovers → the outbox retry delivers and the status flips to "sent".
+    CapturingSender.failMode = false;
+    await waitForOtpStatus(app, cashierToken, requestId, "sent", 40_000);
+    const code = await waitForCode();
+    await request(app.getHttpServer())
+      .post(`/v1/ops/redemptions/${requestId}/confirm`)
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ code })
+      .expect(200);
+  });
+
+  it("confirm endpoint is rate-limited per IP beyond per-challenge limits", async () => {
+    await bindViaApi();
+    await accrue(100_000);
+    const started = await request(app.getHttpServer())
+      .post("/v1/ops/redemptions")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId, purchaseAmountMinor: 100_000, pointsRequested: 10 })
+      .expect(201);
+    const requestId = started.body.id as string;
+    const code = await waitForCode();
+
+    await request(app.getHttpServer())
+      .post(`/v1/ops/redemptions/${requestId}/confirm`)
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ code })
+      .expect(200);
+
+    // Junk confirms are 409 (already confirmed) until the per-IP throttle kicks in at 31st hit.
+    const statuses: number[] = [];
+    for (let i = 0; i < 35 && !statuses.includes(429); i += 1) {
+      const response = await request(app.getHttpServer())
+        .post(`/v1/ops/redemptions/${requestId}/confirm`)
+        .set("Authorization", `Bearer ${cashierToken}`)
+        .send({ code: "000000" });
+      statuses.push(response.status);
+    }
+    expect(statuses).toContain(429);
   });
 
   it("expired code cannot confirm", async () => {

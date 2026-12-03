@@ -398,6 +398,10 @@ export const verificationChallenges = pgTable(
     maxAttempts: integer().notNull().default(5),
     expiresAt: timestamp({ withTimezone: true, mode: "date" }).notNull(),
     consumedAt: timestamp({ withTimezone: true, mode: "date" }),
+    /** Set by the outbox worker on successful messenger delivery. */
+    deliveredAt: timestamp({ withTimezone: true, mode: "date" }),
+    /** Last delivery error; cleared when a retry succeeds. */
+    deliveryError: text(),
     createdAt: createdAt(),
   },
   (t) => [
