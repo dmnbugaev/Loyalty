@@ -18,6 +18,24 @@ import { ServiceTokenGuard } from "./service-token.guard.js";
 import { tenantBySlug } from "./telegram-tenant.js";
 
 /**
+ * Client-facing program terms shown in the website cabinets (Bunker's
+ * «Программа» block): the marketing copy of the accrual/spend rules. Lives in
+ * tenants.settings.programTerms (editable by admins, set by the seed from the
+ * active rule); absent → the websites hide the terms block.
+ */
+export interface ProgramTerms {
+  name: string;
+  /** X ₽ of purchase = 1 point (1 point = 1 ₽ of discount). */
+  earnRateRoublesToPoint: number;
+  /** X points = 1 ₽ of discount (1 by design: a point is worth a rouble). */
+  spendRatePointsToRouble: number;
+  /** Max share of a purchase payable with points, percent. */
+  maxPaidRatePercents: number;
+  /** Whether points are earned on the points-paid part (they are not). */
+  earnWhileRedeeming: boolean;
+}
+
+/**
  * Website personal-cabinet integration. The website backend calls these for
  * ITS authenticated user only; the phone must never be the sole public
  * credential — the service token is the server-side secret.
@@ -40,12 +58,22 @@ export class WebsiteLoyaltyController {
       member.member.id,
       member.account.id,
     );
+    const settings = (tenant.settings ?? {}) as {
+      programTerms?: ProgramTerms;
+    };
     return {
       balancePoints: member.account.balancePoints,
       status: member.account.status,
       memberStatus: member.member.status,
+      member: {
+        phone: member.member.phone,
+        firstName: member.member.firstName,
+        lastName: member.member.lastName,
+        middleName: member.member.middleName,
+      },
       // Client-facing progress: percents only, never amounts (ADR 0006).
       progress: TierProgressService.forClient(progress),
+      program: settings.programTerms ?? null,
       updatedAt: member.account.updatedAt,
     };
   }

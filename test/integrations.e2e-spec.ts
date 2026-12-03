@@ -3,7 +3,10 @@ import { Test } from "@nestjs/testing";
 import request from "supertest";
 import { App } from "supertest/types.js";
 import postgres from "postgres";
+import { eq } from "drizzle-orm";
 import { AppModule } from "../src/app.module.js";
+import { DB, type Db } from "../src/database/database.module.js";
+import { tenants as tenantsTable } from "../src/database/schema.js";
 import { RateLimitService } from "../src/auth/rate-limit.service.js";
 import { EmployeesService } from "../src/employees/employees.service.js";
 import { TenantsService } from "../src/tenants/tenants.service.js";
@@ -37,6 +40,7 @@ describe("Client integrations (e2e)", () => {
   let app: INestApplication<App>;
   let employees: EmployeesService;
   let tenants: TenantsService;
+  let db: Db;
   let adminToken: string;
   let cashierToken: string;
   let memberId: string;
@@ -47,6 +51,7 @@ describe("Client integrations (e2e)", () => {
     app = await bootApp(moduleRef);
     employees = app.get(EmployeesService);
     tenants = app.get(TenantsService);
+    db = app.get(DB);
   });
 
   afterAll(async () => {
@@ -196,12 +201,41 @@ describe("Client integrations (e2e)", () => {
       .send({ memberId, storeId, amountMinor: 100_000 })
       .expect(201);
 
+    // Program terms from tenants.settings — shown by the website cabinets.
+    await db
+      .update(tenantsTable)
+      .set({
+        settings: {
+          programTerms: {
+            name: "Лоя",
+            earnRateRoublesToPoint: 33.3,
+            spendRatePointsToRouble: 1,
+            maxPaidRatePercents: 100,
+            earnWhileRedeeming: false,
+          },
+          rfm: { mode: "auto" },
+        },
+      })
+      .where(eq(tenantsTable.slug, "prohook"));
+
     const balance = await request(app.getHttpServer())
       .get("/v1/integrations/website/balance")
       .set("X-Service-Token", SERVICE_TOKEN)
       .query({ tenantSlug: "prohook", phone: "+7 900 111-22-33" })
       .expect(200);
     expect(balance.body).toMatchObject({ balancePoints: 50, status: "active" });
+    expect(balance.body.member).toMatchObject({
+      phone: "79001112233",
+      firstName: "Мария",
+      lastName: "Иванова",
+    });
+    expect(balance.body.program).toMatchObject({
+      name: "Лоя",
+      earnRateRoublesToPoint: 33.3,
+      spendRatePointsToRouble: 1,
+      maxPaidRatePercents: 100,
+      earnWhileRedeeming: false,
+    });
 
     const history = await request(app.getHttpServer())
       .get("/v1/integrations/website/history")

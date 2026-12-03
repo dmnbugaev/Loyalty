@@ -74,13 +74,23 @@ POST /v1/integrations/miniapp/identity-requests
 ```
 GET /v1/integrations/website/balance?tenantSlug=prohook&phone=79001112233
   X-Service-Token: <WEBSITE_API_TOKEN_PROHOOK>
-→ 200 { "balancePoints", "status", "memberStatus", "progress": {…как в miniapp/loyalty…}, "updatedAt" }
+→ 200 { "balancePoints", "status", "memberStatus",
+        "member": { "phone", "firstName", "lastName", "middleName" },
+        "progress": { …как в miniapp/loyalty… },
+        "program": { "name", "earnRateRoublesToPoint", "spendRatePointsToRouble",
+                     "maxPaidRatePercents", "earnWhileRedeeming" } | null,
+        "updatedAt" }
 → 404 участник не найден
 
 GET /v1/integrations/website/history?tenantSlug=prohook&phone=…&limit=20
   X-Service-Token: …
 → 200 { "items": [ { "id", "entryType", "points", "balanceAfter", "createdAt", "reason" } ] }
 ```
+
+`program` — термины программы из `tenants.settings.programTerms`
+(маркетинговая формулировка курсов для кабинетов сайтов; сеется
+`scripts/seed-loyalty.mjs`, правится админом). Не заданы → `null`, сайты
+прячут блок правил. `progress.tier.name` — уровень («Друг»/«Свой»/«Босс»).
 
 Токены: `WEBSITE_API_TOKEN_PROHOOK`, `WEBSITE_API_TOKEN_BUNKER` в env Loyalty
 и в env бэкенда сайта; ротация — перевыпуск env с обеих сторон.

@@ -6,6 +6,11 @@
  * Flat accrual_percent rules of the same network are archived so the
  * personal cashback is the single active accrual rule. Idempotent.
  *
+ * Also seeds tenants.settings.programTerms — the marketing copy of the
+ * program shown by the website cabinets (earn/spend rates, payment cap).
+ * Derived from the rule: a point is worth a rouble, base cashback 3%
+ * → 33.3 ₽ of purchase earn 1 point; admins can override via the API.
+ *
  * Usage: DATABASE_URL=... node scripts/seed-loyalty.mjs
  */
 import postgres from "postgres";
@@ -30,6 +35,14 @@ const LOYA_RULE = {
   },
 };
 
+const PROGRAM_TERMS = {
+  name: "Лоя",
+  earnRateRoublesToPoint: 33.3, // 3% cashback, 1 point = 1 ₽
+  spendRatePointsToRouble: 1,
+  maxPaidRatePercents: 100, // no redemption_cap rule → up to the whole purchase
+  earnWhileRedeeming: false, // points-paid part never earns (member_period_stats)
+};
+
 const url = process.env.DATABASE_URL;
 if (!url) {
   console.error("DATABASE_URL is not set");
@@ -42,8 +55,19 @@ try {
     const [tenant] = await sql`
       insert into tenants (slug, name) values (${network.slug}, ${network.name})
       on conflict (slug) do update set name = ${network.name}
-      returning id, slug`;
+      returning id, slug, settings`;
     console.log(`tenant ${tenant.slug}: ${tenant.id}`);
+
+    // Program terms for the website cabinets; merged so admin edits to other
+    // settings keys survive. An explicitly set programTerms is not overwritten.
+    if (!tenant.settings?.programTerms) {
+      await sql`
+        update tenants set settings = coalesce(settings, '{}'::jsonb) || ${JSON.stringify({
+          programTerms: PROGRAM_TERMS,
+        })}::jsonb, updated_at = now()
+        where id = ${tenant.id}`;
+      console.log("  seeded settings.programTerms");
+    }
 
     // Archive competing flat accrual rules so tiered is the only active one.
     const archived = await sql`
