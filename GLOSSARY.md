@@ -148,6 +148,10 @@ _Avoid_: floor price, base price
 Состав продажи (товар, количество, цена штуки), передаваемый с Redemption Request для проверки Minimum Price.
 _Avoid_: cart, order lines
 
+**Counterparty Push** (пуш контрагента):
+Регистрация участника Лоя контрагентом в аккаунте МойСклад его сети: search-by-phone → link или create, связь `msCounterpartyId` в externalRefs — ключ, по которому Sale Document резолвится в участника для Accrual (ADR 0014). Балансы не пишутся (ADR 0008).
+_Avoid_: member export, two-way sync
+
 ### Карты и аналитика (этап I)
 
 **Member Card** (карта покупателя):
