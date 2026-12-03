@@ -58,18 +58,21 @@ try {
       returning id, slug, settings`;
     console.log(`tenant ${tenant.slug}: ${tenant.id}`);
 
-    // Program terms for the website cabinets; merged so admin edits to other
-    // settings keys survive. An explicitly set programTerms is not overwritten.
-    // Non-object settings (a corrupted array from older writes) is reset
-    // first, otherwise || would append the terms as an array element.
-    if (!tenant.settings?.programTerms) {
-      await sql`
-        update tenants set settings =
-          case when jsonb_typeof(settings) = 'object' then settings else '{}'::jsonb end
-          || ${JSON.stringify({ programTerms: PROGRAM_TERMS })}::jsonb,
-          updated_at = now()
-        where id = ${tenant.id}`;
-      console.log("  seeded settings.programTerms");
+    // Program terms for the website cabinets; merged in JS, written via
+    // sql.json() (a plain stringified parameter gets double-encoded into a
+    // jsonb string scalar by postgres.js). Normalizes corrupted non-object
+    // settings (an array from older writes); never overwrites an explicitly
+    // set programTerms.
+    const current =
+      tenant.settings && typeof tenant.settings === "object" && !Array.isArray(tenant.settings)
+        ? tenant.settings
+        : {};
+    if (!current.programTerms) {
+      const merged = { ...current, programTerms: PROGRAM_TERMS };
+      const result = await sql`
+        update tenants set settings = ${sql.json(merged)}, updated_at = now()
+        where id = ${tenant.id} returning settings -> 'programTerms' ->> 'name' as name`;
+      console.log(`  seeded settings.programTerms (verified: ${result[0]?.name ?? "MISSING!"})`);
     }
 
     // Archive competing flat accrual rules so tiered is the only active one.
