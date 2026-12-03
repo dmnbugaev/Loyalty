@@ -17,7 +17,11 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
+      # Full history: the push into the server's bare repo needs the shared
+      # ancestry with its current main tip (shallow clone would be rejected).
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up SSH
         run: |
