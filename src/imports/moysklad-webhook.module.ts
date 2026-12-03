@@ -1,17 +1,34 @@
 import { Module } from "@nestjs/common";
 import { AuthModule } from "../auth/auth.module.js";
 import { LedgerModule } from "../ledger/ledger.module.js";
+import { TenantsModule } from "../tenants/tenants.module.js";
 import { ImportsModule } from "./imports.module.js";
 import { MoyskladCatalogModule } from "./moysklad-catalog.module.js";
+import { MoyskladCounterpartySyncService } from "./moysklad-counterparty-sync.service.js";
 import { MoyskladPollerService } from "./moysklad-poller.service.js";
-import { MoyskladPollAdminController } from "./moysklad-webhook-admin.controller.js";
+import { MoyskladStoreSyncService } from "./moysklad-store-sync.service.js";
+import {
+  MoyskladCounterpartyAdminController,
+  MoyskladPollAdminController,
+  MoyskladStoreSyncAdminController,
+} from "./moysklad-webhook-admin.controller.js";
 import { MoyskladWebhookController } from "./moysklad-webhook.controller.js";
 import { MoyskladWebhookService } from "./moysklad-webhook.service.js";
 
 @Module({
-  imports: [AuthModule, LedgerModule, MoyskladCatalogModule, ImportsModule],
-  controllers: [MoyskladWebhookController, MoyskladPollAdminController],
-  providers: [MoyskladWebhookService, MoyskladPollerService],
-  exports: [MoyskladWebhookService, MoyskladPollerService],
+  imports: [AuthModule, LedgerModule, TenantsModule, MoyskladCatalogModule, ImportsModule],
+  controllers: [
+    MoyskladWebhookController,
+    MoyskladPollAdminController,
+    MoyskladCounterpartyAdminController,
+    MoyskladStoreSyncAdminController,
+  ],
+  providers: [
+    MoyskladCounterpartySyncService,
+    MoyskladStoreSyncService,
+    MoyskladWebhookService,
+    MoyskladPollerService,
+  ],
+  exports: [MoyskladCounterpartySyncService, MoyskladWebhookService, MoyskladPollerService],
 })
 export class MoyskladWebhookModule {}

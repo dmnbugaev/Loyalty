@@ -9,14 +9,16 @@ import {
   Post,
   Query,
 } from "@nestjs/common";
-import { IsOptional, IsString, IsUUID, Length } from "class-validator";
+import { IsBoolean, IsInt, IsOptional, IsString, IsUUID, Length, Max, Min } from "class-validator";
 import { AuditService } from "../audit/audit.service.js";
 import { CurrentEmployee, type AuthenticatedEmployee } from "../auth/decorators/current-employee.decorator.js";
 import { Roles } from "../auth/decorators/roles.decorator.js";
 import { resolveCreationTenant } from "../common/tenant-scope.js";
 import { TenantsService } from "../tenants/tenants.service.js";
+import { MoyskladCounterpartySyncService } from "./moysklad-counterparty-sync.service.js";
 import { MoySkladClient } from "./moysklad.client.js";
 import { MoyskladPollerService } from "./moysklad-poller.service.js";
+import { MoyskladStoreSyncService } from "./moysklad-store-sync.service.js";
 
 export class RegisterWebhooksDto {
   @IsOptional()
@@ -134,6 +136,120 @@ export class MoyskladPollAdminController {
           counterparties: t.counterparties,
           sales: t.sales,
         })),
+      },
+    });
+    return report;
+  }
+}
+
+export class LinkCounterpartiesDto {
+  @IsOptional()
+  @IsUUID()
+  tenantId?: string;
+
+  /** Default true: the report only shows what would happen. */
+  @IsOptional()
+  @IsBoolean()
+  dryRun?: boolean;
+
+  /** Counterparty creations per run; re-run to continue a big base. */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(100_000)
+  limit?: number;
+}
+
+/**
+ * Backfill (ADR 0014): links members without msCounterpartyId to MoySklad
+ * counterparties — by phone with the ones that exist, creating the rest.
+ * The prerequisite for poller accruals over an existing base (ProHook's
+ * Teyca cutover, ADR 0013 step 3).
+ */
+@Controller("moysklad/counterparties")
+@Roles("super_admin", "tenant_admin")
+export class MoyskladCounterpartyAdminController {
+  constructor(
+    private readonly sync: MoyskladCounterpartySyncService,
+    private readonly tenants: TenantsService,
+    private readonly audit: AuditService,
+  ) {}
+
+  @Post("link")
+  async link(
+    @Body() dto: LinkCounterpartiesDto,
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+  ) {
+    const tenantId = resolveCreationTenant(actor, dto.tenantId);
+    const tenant = await this.tenants.findById(tenantId);
+    const report = await this.sync.backfillLink(tenant, {
+      dryRun: dto.dryRun,
+      limit: dto.limit,
+    });
+    this.audit.record({
+      tenantId,
+      actor,
+      action: "moysklad.counterparty_link",
+      entityType: "tenant",
+      entityId: tenantId,
+      details: {
+        dryRun: report.dryRun,
+        membersWithoutLink: report.membersWithoutLink,
+        linked: report.linked,
+        created: report.created,
+        createLimitReached: report.createLimitReached,
+        errors: report.errors,
+      },
+    });
+    return report;
+  }
+}
+
+export class SyncStoresDto {
+  @IsOptional()
+  @IsUUID()
+  tenantId?: string;
+
+  /** Default true: the report only shows what would happen. */
+  @IsOptional()
+  @IsBoolean()
+  dryRun?: boolean;
+}
+
+/**
+ * Store mapping (ADR 0014): mirrors the account's MoySklad warehouses into
+ * Loya stores by external_id, so sale documents from any warehouse resolve
+ * to a store and accrue instead of being skipped ("store not mapped").
+ */
+@Controller("moysklad/stores")
+@Roles("super_admin", "tenant_admin")
+export class MoyskladStoreSyncAdminController {
+  constructor(
+    private readonly sync: MoyskladStoreSyncService,
+    private readonly tenants: TenantsService,
+    private readonly audit: AuditService,
+  ) {}
+
+  @Post("sync")
+  async run(
+    @Body() dto: SyncStoresDto,
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+  ) {
+    const tenantId = resolveCreationTenant(actor, dto.tenantId);
+    const tenant = await this.tenants.findById(tenantId);
+    const report = await this.sync.syncStores(tenant, { dryRun: dto.dryRun });
+    this.audit.record({
+      tenantId,
+      actor,
+      action: "moysklad.store_sync",
+      entityType: "tenant",
+      entityId: tenantId,
+      details: {
+        dryRun: report.dryRun,
+        total: report.total,
+        matched: report.matched,
+        created: report.created,
+        skippedArchived: report.skippedArchived,
       },
     });
     return report;
