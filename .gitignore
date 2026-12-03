@@ -17,3 +17,6 @@ coverage/
 
 # OS / editor
 .DS_Store
+
+# local agent plan files
+.zcode/plans/

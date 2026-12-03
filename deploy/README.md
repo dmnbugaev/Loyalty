@@ -37,9 +37,9 @@ cd /var/www/Loyalty && docker compose up -d db
 ## 2. Каталог приложения и bare-репозиторий
 
 ```bash
-sudo mkdir -p /var/repo/loyalty.git && sudo chown admin /var/repo/loyalty.git
-git init --bare /var/repo/loyalty.git
-install -m 755 deploy/post-receive /var/repo/loyalty.git/hooks/post-receive
+sudo mkdir -p /home/admin/repos/loyalty.git && sudo chown admin /home/admin/repos/loyalty.git
+git init --bare /home/admin/repos/loyalty.git
+install -m 755 deploy/post-receive /home/admin/repos/loyalty.git/hooks/post-receive
 ```
 
 `post-receive` делает checkout в `/var/www/Loyalty`, npm ci, build,
@@ -60,12 +60,13 @@ TELEGRAM_BOT_TOKEN_PROHOOK/BUNKER (токены действующих бото�
 WEBSITE_API_TOKEN_PROHOOK/BUNKER (совпадают с теми, что будут в `.env`
 сайтов и MiniApp-серверов), MOYSKLAD_TOKEN_*, MOYSKLAD_WEBHOOK_SECRET_*,
 MOYSKLAD_WEBHOOK_URL_BASE_BUNKER=https://loyalty.бункер-табак.рф,
-MOYSKLAD_WEBHOOK_URL_BASE_PROHOOK=https://loyalty.прохук.рф, APP_PORT=3000.
+MOYSKLAD_WEBHOOK_URL_BASE_PROHOOK=https://loyalty.прохук.рф, APP_PORT=3100
+(nginx проксирует на 127.0.0.1:3100).
 
 ## 4. Первый деплой и сиды
 
 ```bash
-git remote add vapeserver vapeserver:/var/repo/loyalty.git  # локально
+git remote add vapeserver vapeserver:repos/loyalty.git  # локально
 git push vapeserver main                                    # хук поднимет всё
 ```
 

@@ -35,7 +35,7 @@ while read -r oldrev newrev refname; do
   sudo systemctl restart loyalty.service
   sleep 3
   systemctl is-active loyalty.service
-  curl -fsS "http://127.0.0.1:${PORT:-3000}/health" >/dev/null \
+  curl -fsS "http://127.0.0.1:${PORT:-3100}/health" >/dev/null \
     && echo "post-receive: health OK" \
     || { echo "post-receive: HEALTH FAILED — журнал: journalctl -u loyalty -n 50"; exit 1; }
 done

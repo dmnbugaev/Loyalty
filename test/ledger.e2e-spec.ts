@@ -165,10 +165,11 @@ describe("Ledger engine (e2e)", () => {
       .send({ memberId, storeId, amountMinor: 100_000, externalRef: "ЧЕК-EVT" })
       .expect(201);
 
-    // Outbox delivery is async (kick after the HTTP response).
+    // Outbox delivery is async (kick after the HTTP response); under a full
+    // parallel suite run the worker's 3s tick can lag, so poll generously.
     const client = postgres(process.env.DATABASE_URL!, { max: 1 });
     let rows: { event_type: string; tenant_id: string; ledger_entry_id: string }[] = [];
-    for (let i = 0; i < 50 && rows.length === 0; i += 1) {
+    for (let i = 0; i < 200 && rows.length === 0; i += 1) {
       rows = (await client`
         select event_type, tenant_id, ledger_entry_id
         from domain_events`) as typeof rows;

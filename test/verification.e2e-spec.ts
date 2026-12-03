@@ -42,7 +42,9 @@ async function login(app: INestApplication<App>, loginName: string): Promise<str
 }
 
 async function waitForCode(minCount = 1): Promise<string> {
-  for (let i = 0; i < 60; i += 1) {
+  // Generous budget: the outbox worker ticks every 3s and can lag under a
+  // full parallel suite run; exits immediately when delivery is quick.
+  for (let i = 0; i < 200; i += 1) {
     if (CapturingSender.sent.length >= minCount) {
       return CapturingSender.sent.at(-1)!.code;
     }

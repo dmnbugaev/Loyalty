@@ -2,6 +2,8 @@ import {
   Controller,
   DefaultValuePipe,
   Get,
+  HttpException,
+  HttpStatus,
   Inject,
   NotFoundException,
   ParseIntPipe,
@@ -10,6 +12,7 @@ import {
 } from "@nestjs/common";
 import { and, desc, eq } from "drizzle-orm";
 import { Public } from "../auth/decorators/public.decorator.js";
+import { RateLimitService } from "../auth/rate-limit.service.js";
 import { DB, type Db } from "../database/database.module.js";
 import { accounts, ledgerEntries, members } from "../database/schema.js";
 import { normalizePhone } from "../common/phone.js";
@@ -44,13 +47,18 @@ export interface ProgramTerms {
 @Public() // authenticated by the per-network service token instead of JWT
 @UseGuards(ServiceTokenGuard)
 export class WebsiteLoyaltyController {
+  /** Per-network throttle: the token alone must not allow unbounded DB load. */
+  private static readonly RATE_LIMIT_PER_MINUTE = 600;
+
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly tierProgress: TierProgressService,
+    private readonly rate: RateLimitService,
   ) {}
 
   @Get("balance")
   async balance(@Query("tenantSlug") tenantSlug: string, @Query("phone") phone: string) {
+    this.throttle(tenantSlug);
     const tenant = await tenantBySlug(this.db, tenantSlug);
     const member = await this.findMember(tenantSlug, phone);
     const progress = await this.tierProgress.forAccount(
@@ -84,6 +92,7 @@ export class WebsiteLoyaltyController {
     @Query("phone") phone: string,
     @Query("limit", new DefaultValuePipe(20), ParseIntPipe) limit = 20,
   ) {
+    this.throttle(tenantSlug);
     const member = await this.findMember(tenantSlug, phone);
     const rows = await this.db
       .select()
@@ -101,6 +110,18 @@ export class WebsiteLoyaltyController {
         reason: entry.reason,
       })),
     };
+  }
+
+  private throttle(tenantSlug: string): void {
+    if (
+      !this.rate.hit(
+        `website:${tenantSlug}`,
+        WebsiteLoyaltyController.RATE_LIMIT_PER_MINUTE,
+        60 * 1000,
+      )
+    ) {
+      throw new HttpException("Too many requests", HttpStatus.TOO_MANY_REQUESTS);
+    }
   }
 
   private async findMember(tenantSlug: string, phoneInput: string) {
