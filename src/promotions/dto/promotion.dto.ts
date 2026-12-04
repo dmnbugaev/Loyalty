@@ -4,6 +4,7 @@ import {
   IsArray,
   IsIn,
   IsInt,
+  IsISO8601,
   IsObject,
   IsOptional,
   IsString,
@@ -45,12 +46,13 @@ export class CreatePromotionDto {
   @Length(0, 2000)
   description?: string;
 
+  /** ISO 8601 (the admin UI and seed scripts send .toISOString() / date-only). */
   @IsOptional()
-  @IsString()
+  @IsISO8601({}, { message: "startsAt: некорректная дата — ожидается строка в формате ISO 8601" })
   startsAt?: string;
 
   @IsOptional()
-  @IsString()
+  @IsISO8601({}, { message: "endsAt: некорректная дата — ожидается строка в формате ISO 8601" })
   endsAt?: string;
 
   @IsOptional()
@@ -110,12 +112,13 @@ export class UpdatePromotionDto {
   @Length(0, 2000)
   description?: string;
 
+  /** ISO 8601; null clears the bound. */
   @IsOptional()
-  @IsString()
+  @IsISO8601({}, { message: "startsAt: некорректная дата — ожидается строка в формате ISO 8601" })
   startsAt?: string | null;
 
   @IsOptional()
-  @IsString()
+  @IsISO8601({}, { message: "endsAt: некорректная дата — ожидается строка в формате ISO 8601" })
   endsAt?: string | null;
 
   @IsOptional()

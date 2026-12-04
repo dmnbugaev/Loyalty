@@ -121,7 +121,9 @@ export class PromotionsService implements OnModuleInit {
     tenantId: string,
     createdBy: string,
   ): Promise<PromotionDetail> {
-    this.validatePeriod(dto.startsAt, dto.endsAt);
+    const startsAt = this.parseDateBound(dto.startsAt, "startsAt");
+    const endsAt = this.parseDateBound(dto.endsAt, "endsAt");
+    this.validatePeriod(startsAt, endsAt);
     this.validateCombination(dto.combinationMode ?? "none", dto.combinesWith);
     this.validateRules(dto.rules);
     const promotion = await this.db.transaction(async (tx) => {
@@ -131,8 +133,8 @@ export class PromotionsService implements OnModuleInit {
           tenantId,
           title: dto.title,
           description: dto.description ?? null,
-          startsAt: dto.startsAt ? new Date(dto.startsAt) : null,
-          endsAt: dto.endsAt ? new Date(dto.endsAt) : null,
+          startsAt,
+          endsAt,
           timezone: dto.timezone ?? "Europe/Moscow",
           priority: dto.priority ?? 100,
           combinationMode: dto.combinationMode ?? "none",
@@ -216,10 +218,17 @@ export class PromotionsService implements OnModuleInit {
     if (current.status === "archived") {
       throw new ConflictException("Archived promotions cannot be edited");
     }
-    this.validatePeriod(
-      dto.startsAt !== undefined ? (dto.startsAt ?? undefined) : undefined,
-      dto.endsAt !== undefined ? (dto.endsAt ?? undefined) : undefined,
-    );
+    // LYR-014: the period is validated against the merged result (stored
+    // values + patch), so a one-sided update cannot invert the range.
+    const startsAt =
+      dto.startsAt !== undefined
+        ? this.parseDateBound(dto.startsAt, "startsAt")
+        : (current.startsAt as Date | null);
+    const endsAt =
+      dto.endsAt !== undefined
+        ? this.parseDateBound(dto.endsAt, "endsAt")
+        : (current.endsAt as Date | null);
+    this.validatePeriod(startsAt, endsAt);
     // Effective combination settings: a bare mode switch to "selected" keeps
     // the current partner list; switching away clears it (ADR 0011).
     const mode = (dto.combinationMode ?? current.combinationMode) as CombinationMode;
@@ -237,12 +246,8 @@ export class PromotionsService implements OnModuleInit {
         .set({
           ...(dto.title !== undefined ? { title: dto.title } : {}),
           ...(dto.description !== undefined ? { description: dto.description } : {}),
-          ...(dto.startsAt !== undefined
-            ? { startsAt: dto.startsAt ? new Date(dto.startsAt) : null }
-            : {}),
-          ...(dto.endsAt !== undefined
-            ? { endsAt: dto.endsAt ? new Date(dto.endsAt) : null }
-            : {}),
+          ...(dto.startsAt !== undefined ? { startsAt } : {}),
+          ...(dto.endsAt !== undefined ? { endsAt } : {}),
           ...(dto.priority !== undefined ? { priority: dto.priority } : {}),
           ...(dto.combinationMode !== undefined ? { combinationMode: dto.combinationMode } : {}),
           ...(dto.limits !== undefined ? { limits: dto.limits } : {}),
@@ -377,8 +382,26 @@ export class PromotionsService implements OnModuleInit {
     }
   }
 
-  private validatePeriod(startsAt?: string, endsAt?: string): void {
-    if (startsAt && endsAt && new Date(endsAt) <= new Date(startsAt)) {
+  /**
+   * BE-07: every period bound is parsed once here — an unparseable date is a
+   * client error (400), never a silent NaN reaching the database.
+   */
+  private parseDateBound(
+    value: string | null | undefined,
+    field: "startsAt" | "endsAt",
+  ): Date | null {
+    if (value === null || value === undefined) return null;
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) {
+      throw new BadRequestException(
+        `${field}: некорректная дата — ожидается строка в формате ISO 8601`,
+      );
+    }
+    return date;
+  }
+
+  private validatePeriod(startsAt: Date | null, endsAt: Date | null): void {
+    if (startsAt && endsAt && endsAt.getTime() <= startsAt.getTime()) {
       throw new ConflictException("endsAt must be after startsAt");
     }
   }
