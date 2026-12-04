@@ -65,6 +65,27 @@ export interface AccrualResult {
   entry: LedgerEntryDto | null;
 }
 
+/** Read-only accrual estimate for the cashier preview (no ledger writes). */
+export interface AccrualPreview {
+  /** "promotion" when active promotions override the base rule, else "rule". */
+  source: "promotion" | "rule";
+  points: number;
+  ruleType: "promotion.accrual_percent" | "tiered_cashback" | "accrual_percent";
+  /** True when stacked promotions were capped at 100% of the purchase (ADR 0011). */
+  capped: boolean;
+  promotions: {
+    promotionId: string;
+    title: string;
+    percent: number;
+    points: number;
+  }[];
+  /** Effective whole-receipt percent (tiered incl. the current purchase,
+   * plain accrual percent); null when promotions override the base rule. */
+  percent: number | null;
+  /** The tiered percent — same value as `percent`, null otherwise. */
+  cashbackPercent: number | null;
+}
+
 export interface RedemptionInput {
   tenantId: string;
   accountId: string;
@@ -358,6 +379,86 @@ export class LedgerService {
       }
 
       return { replay: false, points, entry: toEntryDto(entry) };
+    });
+  }
+
+  /**
+   * What `accrue` would pay for this sale, computed without writing anything
+   * (cashier preview). Mirrors the accrue math exactly: active promotions
+   * override the base rule and stack per ADR 0011; the tiered percent
+   * includes the current purchase (the bump is simulated, not persisted).
+   */
+  async previewAccrual(input: {
+    tenantId: string;
+    memberId: string;
+    storeId: string;
+    amountMinor: number;
+  }): Promise<AccrualPreview> {
+    return this.db.transaction(async (tx) => {
+      await this.mustStore(tx, input.storeId, input.tenantId);
+      const rule = await this.activeAccrualRule(tx, input.tenantId);
+      if (!rule) {
+        throw new UnprocessableEntityException(
+          "No active accrual rule configured for this network",
+        );
+      }
+      const stacked = await this.applicableAccrualPromotions(tx, input.tenantId, input.storeId);
+      if (stacked.length > 0) {
+        const rows = stacked.map((promotion) => ({
+          promotion,
+          points: computeAccrualPoints(
+            input.amountMinor,
+            promotion.ruleParameters as AccrualParams,
+          ),
+        }));
+        const amountCap = Math.floor(input.amountMinor / 100);
+        const rawSum = rows.reduce((sum, row) => sum + row.points, 0);
+        return {
+          source: "promotion" as const,
+          points: Math.min(rawSum, amountCap),
+          ruleType: "promotion.accrual_percent",
+          capped: rawSum > amountCap,
+          promotions: rows.map(({ promotion, points }) => ({
+            promotionId: promotion.id,
+            title: promotion.title,
+            percent: (promotion.ruleParameters as AccrualParams).percent ?? 0,
+            points,
+          })),
+          percent: null,
+          cashbackPercent: null,
+        };
+      }
+      if (rule.ruleType === "tiered_cashback") {
+        const ruleParams = rule.parameters as TieredCashbackParams;
+        const spendMinor = (await this.peekPeriodSpend(tx, input.memberId)) + input.amountMinor;
+        const percent = computeCashbackPercent(spendMinor, ruleParams);
+        const points = computeAccrualPoints(input.amountMinor, {
+          ruleType: "accrual_percent",
+          percent,
+          rounding: ruleParams.rounding,
+          maxPointsPerPurchase: ruleParams.maxPointsPerPurchase,
+        });
+        return {
+          source: "rule" as const,
+          points,
+          ruleType: "tiered_cashback",
+          capped: false,
+          promotions: [],
+          percent,
+          cashbackPercent: percent,
+        };
+      }
+      const params = rule.parameters as AccrualParams;
+      const points = computeAccrualPoints(input.amountMinor, params);
+      return {
+        source: "rule" as const,
+        points,
+        ruleType: "accrual_percent",
+        capped: false,
+        promotions: [],
+        percent: params.percent,
+        cashbackPercent: null,
+      };
     });
   }
 
@@ -1385,6 +1486,21 @@ export class LedgerService {
       .orderBy(loyaltyRules.priority)
       .limit(1);
     return row ?? null;
+  }
+
+  /**
+   * Money-paid spend of the running month without any writes — the preview's
+   * stand-in for `bumpPeriodSpend` (the tiered percent includes the current
+   * purchase, ADR 0006).
+   */
+  private async peekPeriodSpend(tx: Db, memberId: string): Promise<number> {
+    const period = periodOf(new Date());
+    const [row] = await tx
+      .select({ spendMinor: memberPeriodStats.spendMinor })
+      .from(memberPeriodStats)
+      .where(and(eq(memberPeriodStats.memberId, memberId), eq(memberPeriodStats.period, period)))
+      .limit(1);
+    return row ? Number(row.spendMinor) : 0;
   }
 
   /**

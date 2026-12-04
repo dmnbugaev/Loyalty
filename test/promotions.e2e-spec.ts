@@ -691,3 +691,224 @@ describe("Analytics (e2e)", () => {
     expect(bunkerOverview.body).toMatchObject({ membersTotal: 0, accrualCount: 0 });
   });
 });
+
+describe("Accrual preview for the cashier workstation (e2e)", () => {
+  let app: INestApplication<App>;
+  let tenants: TenantsService;
+  let employees: EmployeesService;
+  let adminToken: string;
+  let cashierToken: string;
+  let memberId: string;
+  let storeA: string;
+  let storeB: string;
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = await bootApp(moduleRef);
+    tenants = app.get(TenantsService);
+    employees = app.get(EmployeesService);
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  beforeEach(async () => {
+    await truncateAll();
+    app.get(RateLimitService).reset();
+    const tenantId = (await tenants.create({ slug: "prohook", name: "ProHook" })).id;
+    await employees.create({
+      login: "ph-admin",
+      password: PASSWORD,
+      fullName: "Admin",
+      role: "tenant_admin",
+      tenantId,
+    });
+    await employees.create({
+      login: "ph-cashier",
+      password: PASSWORD,
+      fullName: "Cashier",
+      role: "cashier",
+      tenantId,
+    });
+    adminToken = await login(app, "ph-admin");
+    cashierToken = await login(app, "ph-cashier");
+
+    const rule = await request(app.getHttpServer())
+      .post("/v1/loyalty-rules")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ name: "5%", ruleType: "accrual_percent", parameters: { percent: 5 } })
+      .expect(201);
+    await request(app.getHttpServer())
+      .patch(`/v1/loyalty-rules/${rule.body.id}/status`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "active" })
+      .expect(200);
+
+    const stores = await Promise.all(
+      [
+        { name: "Садовая", address: "ул. Садовая, 4", city: "Саратов" },
+        { name: "Вторая", address: "ул. Вторая, 2", city: "Саратов" },
+      ].map((body) =>
+        request(app.getHttpServer())
+          .post("/v1/stores")
+          .set("Authorization", `Bearer ${adminToken}`)
+          .send(body)
+          .expect(201),
+      ),
+    );
+    storeA = stores[0].body.id as string;
+    storeB = stores[1].body.id as string;
+
+    const member = await request(app.getHttpServer())
+      .post("/v1/members")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ phone: "79001112233" })
+      .expect(201);
+    memberId = member.body.member.id as string;
+  });
+
+  function preview(storeId: string, amountMinor = 100_000) {
+    return request(app.getHttpServer())
+      .post("/v1/ops/accruals/preview")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId, amountMinor });
+  }
+
+  async function createActive(
+    title: string,
+    percent: number,
+    extra: Record<string, unknown> = {},
+  ): Promise<string> {
+    const created = await request(app.getHttpServer())
+      .post("/v1/promotions")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        title,
+        rules: [{ ruleType: "accrual_percent", parameters: { percent } }],
+        ...extra,
+      })
+      .expect(201);
+    await request(app.getHttpServer())
+      .patch(`/v1/promotions/${created.body.id}/status`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "active" })
+      .expect(200);
+    return created.body.id as string;
+  }
+
+  it("preview mirrors the promotion override the accrual will pay", async () => {
+    await createActive("Среда 10%", 10, { storeIds: [storeA], combinationMode: "none", priority: 1 });
+
+    const atPromo = await preview(storeA).expect(200);
+    expect(atPromo.body).toMatchObject({
+      source: "promotion",
+      ruleType: "promotion.accrual_percent",
+      points: 100,
+      capped: false,
+      cashbackPercent: null,
+    });
+    expect(atPromo.body.promotions).toEqual([
+      { promotionId: expect.any(String), title: "Среда 10%", percent: 10, points: 100 },
+    ]);
+
+    // Store outside the promotion: base rule with its percent.
+    const atBase = await preview(storeB).expect(200);
+    expect(atBase.body).toMatchObject({
+      source: "rule",
+      ruleType: "accrual_percent",
+      points: 50,
+      percent: 5,
+      promotions: [],
+    });
+
+    // The committed accrual pays exactly what the preview showed.
+    const accrual = await request(app.getHttpServer())
+      .post("/v1/ops/accruals")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId: storeA, amountMinor: 100_000, externalRef: "PV-1" })
+      .expect(201);
+    expect(accrual.body.points).toBe(atPromo.body.points);
+  });
+
+  it("stacked promotions sum up and preview reports the 100% cap", async () => {
+    await createActive("Большая 70%", 70, { combinationMode: "all", priority: 1 });
+    await createActive("Ещё 60%", 60, { combinationMode: "all", priority: 2 });
+
+    const response = await preview(storeA, 100_000).expect(200);
+    // 700 + 600 = 1300 raw points capped at 1000 (100% of 1000₽).
+    expect(response.body.points).toBe(1000);
+    expect(response.body.capped).toBe(true);
+    expect(response.body.promotions).toHaveLength(2);
+  });
+
+  it("no promotions: preview returns the tiered percent including the current purchase", async () => {
+    const five = await request(app.getHttpServer())
+      .get("/v1/loyalty-rules?status=active")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .expect(200);
+    await request(app.getHttpServer())
+      .patch(`/v1/loyalty-rules/${five.body[0].id}/status`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "archived" })
+      .expect(200);
+    const tiered = await request(app.getHttpServer())
+      .post("/v1/loyalty-rules")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        name: "Loya tiered",
+        ruleType: "tiered_cashback",
+        priority: 1,
+        parameters: {
+          basePercent: 3,
+          stepMinor: 300_000,
+          stepPercent: 1,
+          tiers: [
+            { key: "friend", name: "Друг", thresholdMinor: 0 },
+            { key: "insider", name: "Свой", thresholdMinor: 1_000_000 },
+            { key: "boss", name: "Босс", thresholdMinor: 2_000_000 },
+          ],
+        },
+      })
+      .expect(201);
+    await request(app.getHttpServer())
+      .patch(`/v1/loyalty-rules/${tiered.body.id}/status`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "active" })
+      .expect(200);
+
+    // Fresh member, 2000₽: spend incl. the purchase is 2000₽ → base 3% → 60.
+    const first = await preview(storeA, 200_000).expect(200);
+    expect(first.body).toMatchObject({
+      source: "rule",
+      ruleType: "tiered_cashback",
+      points: 60,
+      percent: 3,
+      cashbackPercent: 3,
+    });
+
+    // Commit it, then preview 3000₽ more: spend incl. purchase 5000₽ → 4%.
+    await request(app.getHttpServer())
+      .post("/v1/ops/accruals")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId: storeA, amountMinor: 200_000, externalRef: "PV-2" })
+      .expect(201);
+    const second = await preview(storeA, 300_000).expect(200);
+    expect(second.body).toMatchObject({
+      source: "rule",
+      ruleType: "tiered_cashback",
+      points: 120,
+      percent: 4,
+      cashbackPercent: 4,
+    });
+  });
+
+  it("preview requires auth and validates the store", async () => {
+    await request(app.getHttpServer())
+      .post("/v1/ops/accruals/preview")
+      .send({ memberId, storeId: storeA, amountMinor: 100_000 })
+      .expect(401);
+    await preview("00000000-0000-7000-8000-000000000000").expect(404);
+    await preview(storeA, 0).expect(400);
+  });
+});

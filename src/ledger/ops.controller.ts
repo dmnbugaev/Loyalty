@@ -23,7 +23,7 @@ import { MoyskladCatalogService } from "../imports/moysklad-catalog.service.js";
 import { MembersService, type MemberCard } from "../members/members.service.js";
 import { LedgerService } from "./ledger.service.js";
 import { TierProgressService } from "./tier-progress.service.js";
-import { AdjustDto, AccrualDto, BasketLineDto, CancelRedemptionDto, RedemptionDto, RefundDto, RefundPurchaseDto } from "./dto/ops.dto.js";
+import { AdjustDto, AccrualDto, AccrualPreviewDto, BasketLineDto, CancelRedemptionDto, RedemptionDto, RefundDto, RefundPurchaseDto } from "./dto/ops.dto.js";
 import { minPriceCapPoints } from "./rules-engine.js";
 import { IsString, Length } from "class-validator";
 import { VerificationService } from "../verification/verification.service.js";
@@ -81,8 +81,7 @@ export class OpsController {
   async accrue(
     @Body() dto: AccrualDto,
     @CurrentEmployee() actor: AuthenticatedEmployee,
-  ) {
-    const card = await this.resolveMember(actor, dto.memberId, dto.phone, dto.cardNumber);
+  ) {    const card = await this.resolveMember(actor, dto.memberId, dto.phone, dto.cardNumber);
     assertTenantAccess(actor, card.member.tenantId);
     await this.assertStoreAccess(actor, dto.storeId);
 
@@ -111,6 +110,30 @@ export class OpsController {
       });
     }
     return result;
+  }
+
+  /**
+   * «Рассчитать» in the РМК: the accrual estimate BEFORE the sale commits.
+   * Server math is the single source of truth — active promotions override
+   * the base rule exactly as they will at commit time, so the cashier never
+   * sees one number and gets another.
+   */
+  @Post("accruals/preview")
+  @Roles("super_admin", "tenant_admin", "manager", "cashier")
+  @HttpCode(HttpStatus.OK)
+  async previewAccrual(
+    @Body() dto: AccrualPreviewDto,
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+  ) {
+    const card = await this.resolveMember(actor, dto.memberId, dto.phone, dto.cardNumber);
+    assertTenantAccess(actor, card.member.tenantId);
+    await this.assertStoreAccess(actor, dto.storeId);
+    return this.ledger.previewAccrual({
+      tenantId: card.member.tenantId,
+      memberId: card.member.id,
+      storeId: dto.storeId,
+      amountMinor: dto.amountMinor,
+    });
   }
 
   @Post("redemptions")

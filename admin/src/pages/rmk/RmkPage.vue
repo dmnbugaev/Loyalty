@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import AppIcon from "../../components/AppIcon.vue";
 import { api } from "../../api.js";
@@ -277,19 +277,42 @@ const saleAmountMinor = computed(() =>
   saleMode.value === "items" ? basketTotalMinor.value : Math.round(Number(amountRub.value || 0) * 100),
 );
 
-/** Cashback estimate for the «Рассчитать» summary (server math is authoritative). */
-const estimatePoints = computed(() => {
-  const percent = clientProgress.value?.cashback?.percent ?? 0;
-  return Math.floor((saleAmountMinor.value * percent) / 100 / 100);
+/** Server-side accrual preview: promotions and the tiered percent as they
+ * will actually apply at commit (the old client-side estimate ignored
+ * promotions and showed the pre-purchase tier percent). */
+interface AccrualPreview {
+  source: "promotion" | "rule";
+  points: number;
+  ruleType: string;
+  capped: boolean;
+  promotions: { promotionId: string; title: string; percent: number; points: number }[];
+  percent: number | null;
+}
+
+const preview = ref<AccrualPreview | null>(null);
+
+watch(calculated, (on) => {
+  if (!on) preview.value = null;
 });
 
-function calculate(): void {
+async function calculate(): Promise<void> {
   saleError.value = "";
   if (saleAmountMinor.value <= 0) {
     saleError.value = saleMode.value === "items" ? "Добавьте товары в корзину" : "Введите сумму чека";
     return;
   }
-  calculated.value = true;
+  if (!storeId.value || !client.value) return;
+  try {
+    preview.value = await api.post<AccrualPreview>("/v1/ops/accruals/preview", {
+      memberId: client.value.member.id,
+      storeId: storeId.value,
+      amountMinor: saleAmountMinor.value,
+    });
+    calculated.value = true;
+  } catch (e) {
+    calculated.value = false;
+    saleError.value = e instanceof Error ? e.message : "Ошибка расчёта";
+  }
 }
 
 /** Purchases must exist for refunds — amount sales get a generated ref. */
@@ -897,10 +920,20 @@ onBeforeUnmount(() => {
               <b class="num">{{ fmtRub(saleAmountMinor) }}</b>
             </div>
 
-            <div v-if="calculated" class="rmk-calc">
-              <div class="stat-line">
-                <span class="label"><AppIcon name="trendingUp" :size="15" /> Кешбэк {{ clientProgress?.cashback?.percent ?? 0 }}%</span>
-                <span class="value num" style="color: var(--ok);">+{{ estimatePoints.toLocaleString("ru-RU") }} б.</span>
+            <div v-if="calculated && preview" class="rmk-calc">
+              <div v-for="promo in preview.promotions" :key="promo.promotionId" class="stat-line">
+                <span class="label"><AppIcon name="tag" :size="15" /> Акция «{{ promo.title }}» · {{ promo.percent }}%</span>
+                <span class="value num" style="color: var(--ok);">+{{ promo.points.toLocaleString("ru-RU") }} б.</span>
+              </div>
+              <div v-if="preview.source === 'rule'" class="stat-line">
+                <span class="label"><AppIcon name="trendingUp" :size="15" /> Кешбэк {{ preview.percent ?? 0 }}%</span>
+                <span class="value num" style="color: var(--ok);">+{{ preview.points.toLocaleString("ru-RU") }} б.</span>
+              </div>
+              <div v-else class="stat-line">
+                <span class="label"><AppIcon name="trendingUp" :size="15" /> Итого начислим</span>
+                <span class="value num" style="color: var(--ok);">
+                  +{{ preview.points.toLocaleString("ru-RU") }} б.<template v-if="preview.capped"> (не больше суммы чека)</template>
+                </span>
               </div>
             </div>
 

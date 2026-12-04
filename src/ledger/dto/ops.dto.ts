@@ -72,6 +72,33 @@ export class AccrualDto {
   idempotencyKey?: string;
 }
 
+/** Accrual estimate before committing the sale (cashier «Рассчитать»). */
+export class AccrualPreviewDto {
+  @IsOptional()
+  @IsUUID()
+  memberId?: string;
+
+  @IsOptional()
+  @IsString()
+  @Length(6, 20)
+  phone?: string;
+
+  /** Member card number typed/scanned at the workstation (ADR 0010). */
+  @IsOptional()
+  @IsInt()
+  @Min(1000000)
+  @Max(9999999)
+  cardNumber?: number;
+
+  @IsUUID()
+  storeId!: string;
+
+  /** Purchase amount in kopecks. */
+  @IsInt()
+  @Min(1)
+  amountMinor!: number;
+}
+
 /** One basket line for the minimum-price check (ADR 0008). */
 export class BasketLineDto {
   /** moysklad_products.id from the catalog picker. */
