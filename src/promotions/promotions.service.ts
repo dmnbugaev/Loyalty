@@ -408,9 +408,16 @@ export class PromotionsService implements OnModuleInit {
   ): Date | null {
     if (value === null || value === undefined) return null;
     const date = new Date(value);
-    if (Number.isNaN(date.getTime())) {
+    // BIZ-11: borders are absolute instants — a naive local time depends on
+    // the server timezone and is as much a client error as an unparseable date.
+    const ISO_DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+    const HAS_OFFSET = /(Z|[+-]\d{2}:?\d{2})$/i;
+    if (
+      Number.isNaN(date.getTime()) ||
+      (!ISO_DATE_ONLY.test(value) && !HAS_OFFSET.test(value.trim()))
+    ) {
       throw new BadRequestException(
-        `${field}: некорректная дата — ожидается строка в формате ISO 8601`,
+        `${field}: некорректная дата — ожидается ISO 8601 с указанием смещения (например 2026-12-31T23:59:59Z) или дата в формате YYYY-MM-DD`,
       );
     }
     return date;

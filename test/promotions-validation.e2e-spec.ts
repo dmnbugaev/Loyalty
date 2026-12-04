@@ -110,6 +110,25 @@ describe("Promotion period validation (BE-07, LYR-014) (e2e)", () => {
       .expect(201);
   });
 
+  it("a naive date-time without an offset answers 400 (BIZ-11)", async () => {
+    // Promotion borders are absolute instants; a naive local time would be
+    // interpreted by the server's timezone. Every real client (the admin UI,
+    // seed scripts) sends .toISOString() — an explicit offset.
+    for (const value of ["2026-12-31T23:59:59", "2026-12-31 23:59:59"]) {
+      await request(app.getHttpServer())
+        .post("/v1/promotions")
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({ ...promotionBody("Наивное время"), startsAt: value })
+        .expect(400);
+    }
+    // Explicit offsets are accepted: Z and numeric.
+    await request(app.getHttpServer())
+      .post("/v1/promotions")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ ...promotionBody("Мск"), startsAt: "2026-12-31T10:00:00+03:00" })
+      .expect(201);
+  });
+
   it("update validates the merged period when only one bound changes (LYR-014)", async () => {
     const startsAt = new Date(Date.now() + 10 * 24 * 3600 * 1000).toISOString();
     const created = await request(app.getHttpServer())

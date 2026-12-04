@@ -4,7 +4,6 @@ import {
   IsArray,
   IsIn,
   IsInt,
-  IsISO8601,
   IsObject,
   IsOptional,
   IsString,
@@ -12,6 +11,7 @@ import {
   Length,
   Max,
   Min,
+  registerDecorator,
 } from "class-validator";
 import { Type } from "class-transformer";
 import { ValidateNested } from "class-validator";
@@ -26,6 +26,37 @@ export const PROMOTION_STATUSES = [
   "archived",
 ] as const;
 export type PromotionStatus = (typeof PROMOTION_STATUSES)[number];
+
+/**
+ * BIZ-11: promotion borders are absolute instants, so a period bound is
+ * either a calendar date (an unambiguous instant at midnight) or an ISO 8601
+ * date-time WITH an explicit offset (Z or ±hh:mm) — the format every real
+ * client sends (.toISOString() from the admin UI and the seed scripts). A
+ * naive local time would depend on the server's timezone and is rejected.
+ */
+const ISO_DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+const HAS_OFFSET = /(Z|[+-]\d{2}:?\d{2})$/i;
+
+function isAbsoluteInstant(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  if (ISO_DATE_ONLY.test(value)) return true;
+  return HAS_OFFSET.test(value.trim()) && !Number.isNaN(new Date(value).getTime());
+}
+
+const IsPeriodInstant = (field: "startsAt" | "endsAt"): PropertyDecorator =>
+  function (target: object, propertyKey: string | symbol): void {
+    registerDecorator({
+      name: "isPeriodInstant",
+      target: target.constructor,
+      propertyName: String(propertyKey),
+      constraints: [],
+      validator: {
+        validate: isAbsoluteInstant,
+        defaultMessage: () =>
+          `${field}: некорректная дата — ожидается ISO 8601 с указанием смещения (например 2026-12-31T23:59:59Z) или дата в формате YYYY-MM-DD`,
+      },
+    });
+  };
 
 export class PromotionRuleDto {
   @IsString()
@@ -48,11 +79,11 @@ export class CreatePromotionDto {
 
   /** ISO 8601 (the admin UI and seed scripts send .toISOString() / date-only). */
   @IsOptional()
-  @IsISO8601({}, { message: "startsAt: некорректная дата — ожидается строка в формате ISO 8601" })
+  @IsPeriodInstant("startsAt")
   startsAt?: string;
 
   @IsOptional()
-  @IsISO8601({}, { message: "endsAt: некорректная дата — ожидается строка в формате ISO 8601" })
+  @IsPeriodInstant("endsAt")
   endsAt?: string;
 
   @IsOptional()
@@ -114,11 +145,11 @@ export class UpdatePromotionDto {
 
   /** ISO 8601; null clears the bound. */
   @IsOptional()
-  @IsISO8601({}, { message: "startsAt: некорректная дата — ожидается строка в формате ISO 8601" })
+  @IsPeriodInstant("startsAt")
   startsAt?: string | null;
 
   @IsOptional()
-  @IsISO8601({}, { message: "endsAt: некорректная дата — ожидается строка в формате ISO 8601" })
+  @IsPeriodInstant("endsAt")
   endsAt?: string | null;
 
   @IsOptional()
