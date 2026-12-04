@@ -1,0 +1,123 @@
+import { INestApplication } from "@nestjs/common";
+import { Test } from "@nestjs/testing";
+import request from "supertest";
+import { App } from "supertest/types.js";
+import postgres from "postgres";
+import { AppModule } from "../src/app.module.js";
+import { RateLimitService } from "../src/auth/rate-limit.service.js";
+import { EmployeesService } from "../src/employees/employees.service.js";
+import { PromotionsService } from "../src/promotions/promotions.service.js";
+import { TenantsService } from "../src/tenants/tenants.service.js";
+import { bootApp, truncateAll } from "./helpers.js";
+
+const PASSWORD = "SuperSecret1!";
+
+async function login(app: INestApplication<App>, loginName: string): Promise<string> {
+  const response = await request(app.getHttpServer())
+    .post("/v1/auth/login")
+    .send({ login: loginName, password: PASSWORD });
+  if (response.status !== 200) throw new Error(`login ${loginName}: ${response.status}`);
+  return response.body.accessToken as string;
+}
+
+describe("Slot limit concurrency (BE-13) (e2e)", () => {
+  let app: INestApplication<App>;
+  let employees: EmployeesService;
+  let tenants: TenantsService;
+  let promotions: PromotionsService;
+  let adminToken: string;
+  let client: postgres.Sql;
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = await bootApp(moduleRef);
+    employees = app.get(EmployeesService);
+    tenants = app.get(TenantsService);
+    promotions = app.get(PromotionsService);
+    client = postgres(process.env.DATABASE_URL!, { max: 1 });
+  });
+
+  afterAll(async () => {
+    await client.end();
+    await app.close();
+  });
+
+  beforeEach(async () => {
+    await truncateAll();
+    app.get(RateLimitService).reset();
+    const tenantId = (await tenants.create({ slug: "prohook", name: "ProHook" })).id;
+    await employees.create({
+      login: "ph-admin",
+      password: PASSWORD,
+      fullName: "Admin",
+      role: "tenant_admin",
+      tenantId,
+    });
+    adminToken = await login(app, "ph-admin");
+    await client`update system_settings set value = '{"maxActive": 1}'::jsonb where key = 'promotions.max_active'`;
+  });
+
+  afterAll(async () => {
+    const restore = postgres(process.env.DATABASE_URL!, { max: 1 });
+    await restore`update system_settings set value = '{"maxActive": 20}'::jsonb where key = 'promotions.max_active'`;
+    await restore.end();
+  });
+
+  function activate(id: string) {
+    return request(app.getHttpServer())
+      .patch(`/v1/promotions/${id}/status`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "active" });
+  }
+
+  it("two parallel activations at max-1: exactly one succeeds (BE-13)", async () => {
+    const first = await createPromotion("Первая");
+    const second = await createPromotion("Вторая");
+
+    const [r1, r2] = await Promise.all([activate(first), activate(second)]);
+    const statuses = [r1.status, r2.status].sort();
+    expect(statuses).toEqual([200, 409]);
+
+    const slots = await request(app.getHttpServer())
+      .get("/v1/promotions/slots")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .expect(200);
+    expect(slots.body.used).toBe(1);
+  });
+
+  it("the same race through the lifecycle sweep keeps the limit (BE-13)", async () => {
+    const past = new Date(Date.now() - 60_000).toISOString();
+    const first = await createPromotion("Запланированная 1", past);
+    const second = await createPromotion("Запланированная 2", past);
+    for (const id of [first, second]) {
+      await request(app.getHttpServer())
+        .patch(`/v1/promotions/${id}/status`)
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({ status: "scheduled" })
+        .expect(200);
+    }
+
+    const sweep = await promotions.runLifecycleSweep();
+    expect(sweep.activated).toBe(1);
+    expect(sweep.blocked).toBe(1);
+
+    const slots = await request(app.getHttpServer())
+      .get("/v1/promotions/slots")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .expect(200);
+    expect(slots.body.used).toBe(1);
+  });
+
+  async function createPromotion(title: string, startsAt?: string): Promise<string> {
+    const created = await request(app.getHttpServer())
+      .post("/v1/promotions")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        title,
+        ...(startsAt ? { startsAt } : {}),
+        rules: [{ ruleType: "accrual_percent", parameters: { percent: 10 } }],
+      })
+      .expect(201);
+    return created.body.id as string;
+  }
+});

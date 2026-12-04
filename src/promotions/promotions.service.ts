@@ -71,13 +71,41 @@ export class PromotionsService implements OnModuleInit {
   }
 
   async maxActiveSlots(): Promise<number> {
-    const [row] = await this.db
+    return this.readMaxActiveSlots(this.db);
+  }
+
+  private async readMaxActiveSlots(tx: Db): Promise<number> {
+    const [row] = await tx
       .select()
       .from(systemSettings)
       .where(eq(systemSettings.key, SLOT_SETTINGS_KEY))
       .limit(1);
     const value = (row?.value as { maxActive?: number } | null)?.maxActive;
     return typeof value === "number" && value > 0 ? value : SLOT_DEFAULT;
+  }
+
+  /**
+   * BE-13: the slot check and the activation commit together under one
+   * transaction-scoped advisory lock keyed by the settings key, so two
+   * parallel activations (manual or cron) cannot both pass the check.
+   */
+  private async activateWithinSlotLimit(
+    tx: Db,
+    promotionId: string,
+    updatedAt: Date,
+  ): Promise<boolean> {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${SLOT_SETTINGS_KEY}))`);
+    const max = await this.readMaxActiveSlots(tx);
+    const [row] = await tx
+      .select({ count: sql<number>`count(*)::int` })
+      .from(promotions)
+      .where(eq(promotions.status, "active"));
+    if ((row?.count ?? 0) >= max) return false;
+    await tx
+      .update(promotions)
+      .set({ status: "active", updatedAt })
+      .where(eq(promotions.id, promotionId));
+    return true;
   }
 
   /** Platform-wide active count and per-network breakdown (spec §5/§10). */
@@ -285,7 +313,15 @@ export class PromotionsService implements OnModuleInit {
       throw new ConflictException("Scheduled promotions need a start date");
     }
     if (status === "active") {
-      await this.assertSlotAvailable(id);
+      const activated = await this.db.transaction(async (tx) =>
+        this.activateWithinSlotLimit(tx, id, new Date()),
+      );
+      if (!activated) {
+        throw new ConflictException(
+          "Лимит одновременно активных акций исчерпан (освободите слот)",
+        );
+      }
+      return this.findById(id);
     }
     await this.db
       .update(promotions)
@@ -332,15 +368,13 @@ export class PromotionsService implements OnModuleInit {
         ),
       );
     for (const promotion of toActivate) {
-      const hasSlot = await this.slotAvailableFor(promotion.id);
+      const hasSlot = await this.db.transaction(async (tx) =>
+        this.activateWithinSlotLimit(tx, promotion.id, now),
+      );
       if (!hasSlot) {
         blocked += 1;
         continue;
       }
-      await this.db
-        .update(promotions)
-        .set({ status: "active", updatedAt: now })
-        .where(eq(promotions.id, promotion.id));
       activated += 1;
     }
 
@@ -362,25 +396,6 @@ export class PromotionsService implements OnModuleInit {
       );
     }
     return { activated, finished, blocked };
-  }
-
-  private async slotAvailableFor(_promotionId: string): Promise<boolean> {
-    void _promotionId;
-    const max = await this.maxActiveSlots();
-    const [row] = await this.db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(promotions)
-      .where(eq(promotions.status, "active"));
-    return (row?.count ?? 0) < max;
-  }
-
-  private async assertSlotAvailable(promotionId: string): Promise<void> {
-    void promotionId;
-    if (!(await this.slotAvailableFor(""))) {
-      throw new ConflictException(
-        "Лимит одновременно активных акций исчерпан (освободите слот)",
-      );
-    }
   }
 
   /**
