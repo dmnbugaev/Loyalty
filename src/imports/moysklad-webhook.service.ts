@@ -6,6 +6,7 @@ import { accounts, members, stores, tenants } from "../database/schema.js";
 import { LedgerService } from "../ledger/ledger.service.js";
 import { ImportService } from "./import.service.js";
 import { MoyskladCatalogService } from "./moysklad-catalog.service.js";
+import { MoyskladDiscountService } from "./moysklad-discount.service.js";
 import { MoySkladClient, toCatalogProduct, type MsCounterparty, type MsSaleDocument } from "./moysklad.client.js";
 
 interface WebhookEvent {
@@ -39,6 +40,7 @@ export class MoyskladWebhookService {
     private readonly imports: ImportService,
     private readonly catalog: MoyskladCatalogService,
     private readonly ledger: LedgerService,
+    private readonly discount: MoyskladDiscountService,
   ) {}
 
   /** Resolves the network by the URL secret (constant-time per candidate). */
@@ -234,13 +236,28 @@ export class MoyskladWebhookService {
       .limit(1);
     if (!account) return "skipped (no account)";
 
+    // Automatic receipt discount (ADR 0016) runs BEFORE the accrual, so
+    // points are earned on the price the customer actually pays. A failed
+    // patch never blocks the accrual — it just over-pays points on the
+    // undiscounted sum this pass.
+    let effectiveSum = sum;
+    try {
+      const patch = await this.discount.applyForSaleDoc(tenant, entity, id, store.id);
+      if (patch.patchedCount > 0 && patch.updatedSumMinor && patch.updatedSumMinor > 0) {
+        effectiveSum = patch.updatedSumMinor;
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "unknown";
+      this.logger.warn(`discount patch ${tenant.slug} ${entity}/${id} failed: ${message}`);
+    }
+
     const result = await this.ledger.accrue({
       tenantId: tenant.id,
       accountId: account.id,
       memberId: member.id,
       storeId: store.id,
       employeeId: null,
-      amountMinor: sum,
+      amountMinor: effectiveSum,
       externalRef: `ms:${entity}:${id}`,
       purchasedAt: doc.moment ? new Date(doc.moment) : undefined,
       idempotencyKey: `moysklad:${entity}:${id}`,

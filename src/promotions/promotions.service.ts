@@ -27,7 +27,11 @@ import type {
 
 export type PromotionRow = typeof promotions.$inferSelect;
 /** A list row plus the size of its `selected`-mode partner list. */
-export type PromotionListItem = PromotionRow & { combinesWithCount: number };
+export type PromotionListItem = PromotionRow & {
+  combinesWithCount: number;
+  /** First rule's type — "accrual_percent" (points) or "discount_percent" (receipt discount). */
+  ruleType: string | null;
+};
 export const SLOT_SETTINGS_KEY = "promotions.max_active";
 const SLOT_DEFAULT = 20;
 
@@ -119,6 +123,7 @@ export class PromotionsService implements OnModuleInit {
   ): Promise<PromotionDetail> {
     this.validatePeriod(dto.startsAt, dto.endsAt);
     this.validateCombination(dto.combinationMode ?? "none", dto.combinesWith);
+    this.validateRules(dto.rules);
     const promotion = await this.db.transaction(async (tx) => {
       const [row] = await tx
         .insert(promotions)
@@ -188,9 +193,20 @@ export class PromotionsService implements OnModuleInit {
     for (const row of combinationRows) {
       counts.set(row.promotionId, (counts.get(row.promotionId) ?? 0) + 1);
     }
+    const ruleRows = await this.db
+      .select({ promotionId: promotionRules.promotionId, ruleType: promotionRules.ruleType })
+      .from(promotionRules)
+      .innerJoin(promotions, eq(promotions.id, promotionRules.promotionId))
+      .where(tenantId ? eq(promotions.tenantId, tenantId) : undefined)
+      .orderBy(promotionRules.id);
+    const ruleTypes = new Map<string, string>();
+    for (const row of ruleRows) {
+      if (!ruleTypes.has(row.promotionId)) ruleTypes.set(row.promotionId, row.ruleType);
+    }
     const items: PromotionListItem[] = rows.map((row) => ({
       ...row,
       combinesWithCount: counts.get(row.id) ?? 0,
+      ruleType: ruleTypes.get(row.id) ?? null,
     }));
     return status ? items.filter((r) => r.status === status) : items;
   }
@@ -214,6 +230,7 @@ export class PromotionsService implements OnModuleInit {
       partners = dto.combinationMode === "selected" ? current.combinesWith : [];
     }
     this.validateCombination(mode, partners);
+    if (dto.rules !== undefined) this.validateRules(dto.rules);
     await this.db.transaction(async (tx) => {
       await tx
         .update(promotions)
@@ -363,6 +380,27 @@ export class PromotionsService implements OnModuleInit {
   private validatePeriod(startsAt?: string, endsAt?: string): void {
     if (startsAt && endsAt && new Date(endsAt) <= new Date(startsAt)) {
       throw new ConflictException("endsAt must be after startsAt");
+    }
+  }
+
+  /**
+   * Known rule types with sane parameters. accrual_percent promotions
+   * change the points a sale earns; discount_percent promotions (ADR 0016)
+   * change the price the customer pays in MoySklad.
+   */
+  private validateRules(rules: { ruleType: string; parameters: Record<string, unknown> }[]): void {
+    for (const rule of rules) {
+      if (rule.ruleType === "accrual_percent") continue;
+      if (rule.ruleType === "discount_percent") {
+        const percent = Math.trunc(Number(rule.parameters?.percent));
+        if (!Number.isFinite(percent) || percent < 1 || percent > 100) {
+          throw new BadRequestException(
+            "discount_percent rule needs parameters.percent between 1 and 100",
+          );
+        }
+        continue;
+      }
+      throw new BadRequestException(`Unknown promotion rule type: ${rule.ruleType}`);
     }
   }
 

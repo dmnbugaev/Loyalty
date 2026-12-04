@@ -5,6 +5,7 @@ import { TenantsModule } from "../tenants/tenants.module.js";
 import { ImportsModule } from "./imports.module.js";
 import { MoyskladCatalogModule } from "./moysklad-catalog.module.js";
 import { MoyskladCounterpartySyncService } from "./moysklad-counterparty-sync.service.js";
+import { MoyskladDiscountService } from "./moysklad-discount.service.js";
 import { MoyskladPollerService } from "./moysklad-poller.service.js";
 import { MoyskladStoreSyncService } from "./moysklad-store-sync.service.js";
 import {
@@ -26,6 +27,7 @@ import { MoyskladWebhookService } from "./moysklad-webhook.service.js";
   providers: [
     MoyskladCounterpartySyncService,
     MoyskladStoreSyncService,
+    MoyskladDiscountService,
     MoyskladWebhookService,
     MoyskladPollerService,
   ],

@@ -1,0 +1,329 @@
+import { INestApplication } from "@nestjs/common";
+import { Test } from "@nestjs/testing";
+import request from "supertest";
+import { App } from "supertest/types.js";
+import postgres from "postgres";
+import { AppModule } from "../src/app.module.js";
+import { RateLimitService } from "../src/auth/rate-limit.service.js";
+import { EmployeesService } from "../src/employees/employees.service.js";
+import { TenantsService } from "../src/tenants/tenants.service.js";
+import { MOYSKLAD_FETCH } from "../src/imports/moysklad.client.js";
+import { bootApp, truncateAll } from "./helpers.js";
+
+const PASSWORD = "SuperSecret1!";
+const WEBHOOK_SECRET = "wh-discount-secret";
+
+/** Entities the stub serves for follow-up pulls; keyed as "type/id". */
+const entityStore = new Map<string, Record<string, unknown>>();
+
+/** Every position PUT the stub accepted — the discount patch trail. */
+let positionPuts: { entity: string; docId: string; positionId: string; body: Record<string, unknown> }[] = [];
+
+function href(type: string, id: string): string {
+  return `https://api.moysklad.ru/api/remap/1.2/entity/${type}/${id}`;
+}
+
+function notify(type: string, id: string, action = "CREATE"): Record<string, unknown> {
+  return { events: [{ meta: { type, href: href(type, id) }, action }] };
+}
+
+async function login(app: INestApplication<App>, loginName: string): Promise<string> {
+  const response = await request(app.getHttpServer())
+    .post("/v1/auth/login")
+    .send({ login: loginName, password: PASSWORD });
+  if (response.status !== 200) throw new Error(`login ${loginName}: ${response.status}`);
+  return response.body.accessToken as string;
+}
+
+describe("MoySklad automatic receipt discounts (e2e, ADR 0016)", () => {
+  let app: INestApplication<App>;
+  let employees: EmployeesService;
+  let tenants: TenantsService;
+  let bunkerId: string;
+  let adminToken: string;
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(MOYSKLAD_FETCH)
+      .useValue(async (
+        url: string,
+        init?: { method?: string; headers: Record<string, string>; body?: string },
+      ) => {
+        if (init?.headers.Authorization !== "Bearer ms-token") {
+          return { ok: false, status: 401, text: async () => "unauthorized" };
+        }
+        // Position rewrite (ADR 0016): keep price, set discountedPrice,
+        // recompute the document total like MoySklad does.
+        const position = /\/entity\/(retaildemand|demand)\/([0-9a-f-]+)\/positions\/([0-9a-f-]+)\/?$/i.exec(url);
+        if (position && init?.method === "PUT") {
+          const [, entity, docId, positionId] = position;
+          const doc = entityStore.get(`${entity}/${docId}`) as {
+            sum: number;
+            positions: { rows: { id: string; quantity?: number; price: number; discountedPrice?: number }[] };
+          } | undefined;
+          if (!doc) return { ok: false, status: 404, text: async () => "not found" };
+          const row = doc.positions.rows.find((candidate) => candidate.id === positionId);
+          if (!row) return { ok: false, status: 404, text: async () => "not found" };
+          const body = JSON.parse(init.body ?? "{}") as { discountedPrice?: number };
+          row.discountedPrice = body.discountedPrice;
+          positionPuts.push({ entity, docId, positionId, body });
+          doc.sum = doc.positions.rows.reduce(
+            (sum, candidate) => sum + (candidate.discountedPrice ?? candidate.price) * (candidate.quantity ?? 1),
+            0,
+          );
+          return { ok: true, status: 200, text: async () => JSON.stringify(row) };
+        }
+        // Entity pulls may carry a query string (expand=positions).
+        const match = /\/entity\/([a-z]+)\/([0-9a-f-]+)\/?(\?.*)?$/i.exec(url);
+        if (match && entityStore.has(`${match[1]}/${match[2]}`)) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify(entityStore.get(`${match[1]}/${match[2]}`)),
+          };
+        }
+        return { ok: false, status: 404, text: async () => "not found" };
+      })
+      .compile();
+    app = await bootApp(moduleRef);
+    employees = app.get(EmployeesService);
+    tenants = app.get(TenantsService);
+  });
+
+  afterAll(async () => {
+    await app.close();
+    delete process.env.MOYSKLAD_TOKEN_BUNKER;
+    delete process.env.MOYSKLAD_WEBHOOK_SECRET_BUNKER;
+  });
+
+  beforeEach(async () => {
+    await truncateAll();
+    app.get(RateLimitService).reset();
+    entityStore.clear();
+    positionPuts = [];
+
+    process.env.MOYSKLAD_TOKEN_BUNKER = "ms-token";
+    process.env.MOYSKLAD_WEBHOOK_SECRET_BUNKER = WEBHOOK_SECRET;
+    bunkerId = (await tenants.create({ slug: "bunker", name: "Бункер" })).id;
+
+    await employees.create({
+      login: "b-admin",
+      password: PASSWORD,
+      fullName: "Admin",
+      role: "tenant_admin",
+      tenantId: bunkerId,
+    });
+    adminToken = await login(app, "b-admin");
+
+    const rule = await request(app.getHttpServer())
+      .post("/v1/loyalty-rules")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ name: "Base 5%", ruleType: "accrual_percent", parameters: { percent: 5 } })
+      .expect(201);
+    await request(app.getHttpServer())
+      .patch(`/v1/loyalty-rules/${rule.body.id}/status`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "active" })
+      .expect(200);
+  });
+
+  /** A member arrived through the counterparty webhook (msCounterpartyId set). */
+  async function registerMember(cpId: string, phone: string): Promise<void> {
+    entityStore.set(`counterparty/${cpId}`, {
+      id: cpId,
+      name: "Смирнов Алексей",
+      actualMobilePhone: phone,
+      bonusProgram: { meta: { href: "x" } },
+    });
+    await request(app.getHttpServer())
+      .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
+      .send(notify("counterparty", cpId))
+      .expect(200);
+  }
+
+  async function createMappedStore(storeUuid: string): Promise<string> {
+    const storeId = (
+      await request(app.getHttpServer())
+        .post("/v1/stores")
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({ name: "Бункер-1", address: "ул. Лоя, 1", city: "Саратов" })
+        .expect(201)
+    ).body.id as string;
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    await client`update stores set external_id = ${storeUuid} where id = ${storeId}`;
+    await client.end();
+    return storeId;
+  }
+
+  async function createDiscountPromotion(title: string, percent: number): Promise<string> {
+    const created = await request(app.getHttpServer())
+      .post("/v1/promotions")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ title, rules: [{ ruleType: "discount_percent", parameters: { percent } }] })
+      .expect(201);
+    await request(app.getHttpServer())
+      .patch(`/v1/promotions/${created.body.id}/status`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "active" })
+      .expect(200);
+    return created.body.id as string;
+  }
+
+  function putSale(
+    saleId: string,
+    cpId: string,
+    storeUuid: string,
+    positionId: string,
+    price: number,
+    discountedPrice?: number,
+  ): void {
+    entityStore.set(`retaildemand/${saleId}`, {
+      id: saleId,
+      name: "0001",
+      moment: "2026-12-04 12:00:00",
+      sum: discountedPrice ?? price,
+      agent: { meta: { href: href("counterparty", cpId) } },
+      store: { meta: { href: href("store", storeUuid) } },
+      positions: {
+        rows: [
+          {
+            id: positionId,
+            quantity: 1,
+            price,
+            ...(discountedPrice !== undefined ? { discountedPrice } : {}),
+            assortment: { meta: { href: href("product", "77777777-7777-7000-8000-777777777777") } },
+          },
+        ],
+      },
+    });
+  }
+
+  it("promotion discount lands in the MoySklad document, accrual follows the discounted sum", async () => {
+    const cpId = "11111111-1111-7000-8000-111111111111";
+    const storeUuid = "33333333-3333-7000-8000-333333333333";
+    const saleId = "44444444-4444-7000-8000-444444444444";
+    const positionId = "45454545-4545-7000-8000-454545454545";
+
+    await registerMember(cpId, "+7 927 100-20-30");
+    await createMappedStore(storeUuid);
+    await createDiscountPromotion("Скидка 10%", 10);
+    putSale(saleId, cpId, storeUuid, positionId, 100_000); // 1000 ₽, no manual discount
+
+    const sale = await request(app.getHttpServer())
+      .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
+      .send(notify("retaildemand", saleId))
+      .expect(200);
+    // Accrual on the discounted 900 ₽ at the base 5% = 45 points.
+    expect(sale.body.details[0]).toContain("accrued 45");
+
+    expect(positionPuts).toHaveLength(1);
+    expect(positionPuts[0]).toMatchObject({
+      entity: "retaildemand",
+      docId: saleId,
+      positionId,
+      body: { discountedPrice: 90_000 },
+    });
+
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    const entries = (await client`select points from ledger_entries`) as { points: number }[];
+    const applications = (await client`select count(*)::int as n from promotion_applications`) as { n: number }[];
+    await client.end();
+    expect(entries).toHaveLength(1);
+    expect(entries[0].points).toBe(45);
+    // Discount promotions change the price, not the points — they never
+    // appear in promotion_applications.
+    expect(applications[0].n).toBe(0);
+  });
+
+  it("replayed and updated notifications do not patch or accrue again", async () => {
+    const cpId = "11111111-1111-7000-8000-111111111111";
+    const storeUuid = "33333333-3333-7000-8000-333333333333";
+    const saleId = "44444444-4444-7000-8000-444444444444";
+    const positionId = "45454545-4545-7000-8000-454545454545";
+
+    await registerMember(cpId, "+7 927 100-20-30");
+    await createMappedStore(storeUuid);
+    await createDiscountPromotion("Скидка 10%", 10);
+    putSale(saleId, cpId, storeUuid, positionId, 100_000);
+
+    await request(app.getHttpServer())
+      .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
+      .send(notify("retaildemand", saleId))
+      .expect(200);
+    expect(positionPuts).toHaveLength(1);
+
+    // The same notification again: accrual replay, no second patch.
+    await request(app.getHttpServer())
+      .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
+      .send(notify("retaildemand", saleId))
+      .expect(200);
+    expect(positionPuts).toHaveLength(1);
+
+    // The cashier deepens the discount manually (80 000 < 90 000): Loya
+    // never raises the price — recompute-and-diff keeps it untouched.
+    const doc = entityStore.get(`retaildemand/${saleId}`) as {
+      sum: number;
+      positions: { rows: { discountedPrice?: number }[] };
+    };
+    doc.positions.rows[0].discountedPrice = 80_000;
+    doc.sum = 80_000;
+    const updated = await request(app.getHttpServer())
+      .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
+      .send(notify("retaildemand", saleId, "UPDATE"))
+      .expect(200);
+    expect(updated.body).toMatchObject({ processed: 0, skipped: 1, errors: 0 });
+    expect(positionPuts).toHaveLength(1);
+
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    const entries = (await client`select points from ledger_entries`) as { points: number }[];
+    await client.end();
+    expect(entries).toHaveLength(1);
+  });
+
+  it("sale for a non-member counterparty is not discounted", async () => {
+    const cpId = "99999999-9999-7000-8000-999999999999";
+    const storeUuid = "33333333-3333-7000-8000-333333333333";
+    const saleId = "44444444-4444-7000-8000-444444444445";
+    const positionId = "45454545-4545-7000-8000-454545454545";
+
+    await createMappedStore(storeUuid);
+    await createDiscountPromotion("Скидка 10%", 10);
+    putSale(saleId, cpId, storeUuid, positionId, 100_000);
+
+    const response = await request(app.getHttpServer())
+      .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
+      .send(notify("retaildemand", saleId))
+      .expect(200);
+    expect(response.body).toMatchObject({ processed: 0, skipped: 1, errors: 0 });
+    expect(positionPuts).toHaveLength(0);
+  });
+
+  it("the MoySklad minimum price floors the automatic discount", async () => {
+    const cpId = "11111111-1111-7000-8000-111111111111";
+    const storeUuid = "33333333-3333-7000-8000-333333333333";
+    const saleId = "44444444-4444-7000-8000-444444444446";
+    const positionId = "45454545-4545-7000-8000-454545454545";
+    const productUuid = "77777777-7777-7000-8000-777777777777";
+
+    await registerMember(cpId, "+7 927 100-20-30");
+    await createMappedStore(storeUuid);
+    await createDiscountPromotion("Скидка 10%", 10);
+    putSale(saleId, cpId, storeUuid, positionId, 100_000);
+
+    // The catalog knows this product cannot go below 950 ₽.
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    await client`
+      insert into moysklad_products (tenant_id, external_id, name, article, min_price_minor, data_hash)
+      values (${bunkerId}, ${productUuid}, 'Товар', 'T-1', 95_000, 'test')`;
+    await client.end();
+
+    const sale = await request(app.getHttpServer())
+      .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
+      .send(notify("retaildemand", saleId))
+      .expect(200);
+    // Accrual on the floored 950 ₽ at 5% = 47 points.
+    expect(sale.body.details[0]).toContain("accrued 47");
+    expect(positionPuts).toHaveLength(1);
+    expect(positionPuts[0].body.discountedPrice).toBe(95_000);
+  });
+});

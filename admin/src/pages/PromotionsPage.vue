@@ -15,6 +15,7 @@ interface Promotion {
   priority: number;
   combinationMode: string;
   combinesWithCount: number;
+  ruleType: string | null;
   version: number;
   createdAt: string;
 }
@@ -24,6 +25,12 @@ interface PromotionDetail extends Promotion {
   combinesWith: string[];
   rules: { ruleType: string; parameters: { percent?: number } }[];
 }
+
+/** What a promotion does: accrual_percent = extra points, discount_percent = receipt discount (ADR 0016). */
+const ruleTypeLabel: Record<string, string> = {
+  accrual_percent: "баллы",
+  discount_percent: "скидка",
+};
 
 interface SlotsReport {
   max: number;
@@ -58,6 +65,7 @@ const drawerOpen = ref(false);
 const editingId = ref<string | null>(null);
 
 const title = ref("");
+const promoKind = ref<"accrual_percent" | "discount_percent">("accrual_percent");
 const percent = ref("10");
 const startsAt = ref("");
 const endsAt = ref("");
@@ -99,6 +107,7 @@ function openCreate(): void {
   actionError.value = "";
   editingId.value = null;
   title.value = "";
+  promoKind.value = "accrual_percent";
   percent.value = "10";
   startsAt.value = "";
   endsAt.value = "";
@@ -115,7 +124,8 @@ async function openEdit(promotion: Promotion): Promise<void> {
     const detail = await api.get<PromotionDetail>(`/v1/promotions/${promotion.id}`);
     editingId.value = detail.id;
     title.value = detail.title;
-    const rule = detail.rules.find((r) => r.ruleType === "accrual_percent");
+    const rule = detail.rules.find((r) => r.ruleType === "accrual_percent" || r.ruleType === "discount_percent");
+    promoKind.value = rule?.ruleType === "discount_percent" ? "discount_percent" : "accrual_percent";
     percent.value = rule && rule.parameters.percent !== undefined ? String(rule.parameters.percent) : "";
     startsAt.value = toLocalInput(detail.startsAt);
     endsAt.value = toLocalInput(detail.endsAt);
@@ -150,7 +160,7 @@ async function submitPromotion(): Promise<void> {
       await api.patch(`/v1/promotions/${editingId.value}`, {
         title: title.value,
         ...(percent.value !== ""
-          ? { rules: [{ ruleType: "accrual_percent", parameters: { percent: Number(percent.value) } }] }
+          ? { rules: [{ ruleType: promoKind.value, parameters: { percent: Number(percent.value) } }] }
           : {}),
         ...dates,
         storeIds: selectedStores.value,
@@ -166,7 +176,7 @@ async function submitPromotion(): Promise<void> {
         priority: Number(priority.value) || 100,
         combinationMode: combinationMode.value,
         ...(combinationMode.value === "selected" ? { combinesWith: selectedPartners.value } : {}),
-        rules: [{ ruleType: "accrual_percent", parameters: { percent: Number(percent.value) } }],
+        rules: [{ ruleType: promoKind.value, parameters: { percent: Number(percent.value) } }],
       });
     }
     drawerOpen.value = false;
@@ -288,7 +298,10 @@ const filtered = computed(() =>
           <tr v-for="promotion in filtered" :key="promotion.id">
             <td>
               <b>{{ promotion.title }}</b>
-              <div class="faint" style="font-size: 11.5px;">версия {{ promotion.version }}</div>
+              <div class="faint" style="font-size: 11.5px;">
+                версия {{ promotion.version }}
+                <template v-if="promotion.ruleType"> · {{ ruleTypeLabel[promotion.ruleType] ?? promotion.ruleType }}</template>
+              </div>
             </td>
             <td><span class="chip" :class="promotion.status">{{ statusLabel[promotion.status] }}</span></td>
             <td>
@@ -344,9 +357,25 @@ const filtered = computed(() =>
           <label for="p-title">Название</label>
           <input id="p-title" v-model="title" placeholder="Например: Двойные баллы на выходных" required />
         </div>
+        <div class="field">
+          <label>Что делает акция</label>
+          <div
+            class="row-actions"
+            style="flex-direction: column; align-items: flex-start; gap: 8px; border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px 12px;"
+          >
+            <label class="check">
+              <input type="radio" value="accrual_percent" v-model="promoKind" />
+              Начисляет баллы — покупатель получает больше баллов за покупку
+            </label>
+            <label class="check">
+              <input type="radio" value="discount_percent" v-model="promoKind" />
+              Даёт скидку — в МойСкладе цена чека снизится автоматически, когда пробьют номер покупателя
+            </label>
+          </div>
+        </div>
         <div class="grid-2">
           <div class="field">
-            <label for="p-percent">Процент начисления</label>
+            <label for="p-percent">{{ promoKind === "discount_percent" ? "Скидка, %" : "Процент начисления" }}</label>
             <input id="p-percent" v-model="percent" inputmode="numeric" required class="num" />
           </div>
           <div class="field">

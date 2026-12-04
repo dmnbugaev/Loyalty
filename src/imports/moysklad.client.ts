@@ -39,6 +39,20 @@ interface MsProduct {
   archived?: boolean;
 }
 
+export interface MsSalePosition {
+  id: string;
+  quantity?: number;
+  /** Base unit price, kopecks (discounts do not touch it). */
+  price?: number;
+  /** Discount percent as MoySklad computed it. */
+  discount?: number;
+  /** Unit price after the discount, kopecks. */
+  discountedPrice?: number;
+  /** The sold good: product / variant / service / bundle meta. */
+  assortment?: { meta?: { href?: string } } | null;
+  meta?: { href?: string };
+}
+
 export interface MsSaleDocument {
   id: string;
   updated?: string;
@@ -49,6 +63,8 @@ export interface MsSaleDocument {
   sum?: number;
   agent?: { meta?: { href?: string } } | null;
   store?: { meta?: { href?: string } } | null;
+  /** Present when fetched with expand=positions. */
+  positions?: { rows?: MsSalePosition[] } | null;
 }
 
 export interface MsStore {
@@ -157,6 +173,11 @@ export const WEBHOOK_TARGETS: { entityType: string; action: string }[] = [
   { entityType: "product", action: "UPDATE" },
   { entityType: "demand", action: "CREATE" },
   { entityType: "retaildemand", action: "CREATE" },
+  // Sale edits (ADR 0016): the cashier may add positions after creation —
+  // the discount patch recomputes on the update (recompute-and-diff guard
+  // keeps repeated UPDATE events loop-free).
+  { entityType: "demand", action: "UPDATE" },
+  { entityType: "retaildemand", action: "UPDATE" },
 ];
 
 /**
@@ -340,8 +361,34 @@ export class MoySkladClient {
     slug: string,
     entity: "demand" | "retaildemand",
     id: string,
+    query?: string,
   ): Promise<MsSaleDocument | null> {
-    return this.getById<MsSaleDocument>(slug, entity, id);
+    return this.getById<MsSaleDocument>(slug, entity, id, query);
+  }
+
+  /**
+   * Rewrites one document position (ADR 0016): pass either `discount`
+   * (percent) or `discountedPrice` (kopecks) — MoySklad rejects both at once.
+   */
+  async patchSalePosition(
+    slug: string,
+    entity: "demand" | "retaildemand",
+    docId: string,
+    positionId: string,
+    data: Record<string, unknown>,
+  ): Promise<void> {
+    const token = moyskladToken(slug);
+    const response = await this.fetchWithRetryBody(
+      `https://api.moysklad.ru/api/remap/1.2/entity/${entity}/${docId}/positions/${positionId}`,
+      token,
+      "PUT",
+      data,
+    );
+    if (!response.ok) {
+      throw new ServiceUnavailableException(
+        `МойСклад отклонил обновление позиции документа: HTTP ${response.status}`,
+      );
+    }
   }
 
   private async getById<T>(
