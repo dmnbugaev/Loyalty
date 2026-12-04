@@ -25,6 +25,12 @@ while read -r oldrev newrev refname; do
   echo "post-receive: build"
   npm run build >/dev/null
 
+  # Админ-SPA (admin/dist) не в git — собирается на сервере при каждом деплое.
+  if [ -f admin/package.json ]; then
+    echo "post-receive: build admin SPA"
+    ( cd admin && npm ci >/dev/null && npm run build >/dev/null )
+  fi
+
   # Миграции читают DATABASE_URL из .env рядом с приложением
   # (кладёт deploy/bootstrap.sh).
   echo "post-receive: db:migrate"
