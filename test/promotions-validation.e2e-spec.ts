@@ -161,3 +161,103 @@ describe("Promotion period validation (BE-07, LYR-014) (e2e)", () => {
     ).rejects.toThrow(/ISO 8601/);
   });
 });
+
+describe("Promotion rule parameter validation (BIZ-02) (e2e)", () => {
+  let app: INestApplication<App>;
+  let employees: EmployeesService;
+  let tenants: TenantsService;
+  let adminToken: string;
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = await bootApp(moduleRef);
+    employees = app.get(EmployeesService);
+    tenants = app.get(TenantsService);
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  beforeEach(async () => {
+    await truncateAll();
+    app.get(RateLimitService).reset();
+    const tenantId = (await tenants.create({ slug: "prohook", name: "ProHook" })).id;
+    await employees.create({
+      login: "ph-admin",
+      password: PASSWORD,
+      fullName: "Admin",
+      role: "tenant_admin",
+      tenantId,
+    });
+    adminToken = await login(app, "ph-admin");
+  });
+
+  function createWithRule(ruleType: string, parameters: Record<string, unknown>) {
+    return request(app.getHttpServer())
+      .post("/v1/promotions")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        title: "Акция",
+        rules: [{ ruleType, parameters }],
+      });
+  }
+
+  it("accrual_percent without parameters answers 400 instead of poisoning accruals (BIZ-02)", async () => {
+    const response = await createWithRule("accrual_percent", {}).expect(400);
+    expect(JSON.stringify(response.body)).toContain("percent");
+  });
+
+  it("accrual_percent percent out of range, fractional or of wrong type answers 400 (BIZ-02)", async () => {
+    for (const parameters of [
+      { percent: -5 },
+      { percent: 150 },
+      { percent: 10.5 },
+      { percent: "10" },
+      { percent: null },
+    ]) {
+      await createWithRule("accrual_percent", parameters).expect(400);
+    }
+  });
+
+  it("accrual_percent accepts valid percent, rounding and cap (BIZ-02)", async () => {
+    await createWithRule("accrual_percent", { percent: 0 }).expect(201);
+    await createWithRule("accrual_percent", {
+      percent: 10,
+      rounding: "ceil",
+      maxPointsPerPurchase: 500,
+    }).expect(201);
+  });
+
+  it("accrual_percent rejects a bogus rounding and a negative cap (BIZ-02)", async () => {
+    await createWithRule("accrual_percent", { percent: 10, rounding: "truncate" }).expect(400);
+    await createWithRule("accrual_percent", { percent: 10, maxPointsPerPurchase: -1 }).expect(400);
+  });
+
+  it("discount_percent percent out of range, fractional, missing or wrong type answers 400 (BIZ-02)", async () => {
+    for (const parameters of [{}, { percent: 0 }, { percent: 101 }, { percent: 12.5 }, { percent: "50" }]) {
+      await createWithRule("discount_percent", parameters).expect(400);
+    }
+    await createWithRule("discount_percent", { percent: 50 }).expect(201);
+  });
+
+  it("update with invalid rule parameters answers 400 and keeps the old rules (BIZ-02)", async () => {
+    const created = await createWithRule("accrual_percent", { percent: 10 }).expect(201);
+    const id = created.body.id as string;
+    await request(app.getHttpServer())
+      .patch(`/v1/promotions/${id}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ rules: [{ ruleType: "accrual_percent", parameters: {} }] })
+      .expect(400);
+    const detail = await request(app.getHttpServer())
+      .get(`/v1/promotions/${id}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .expect(200);
+    expect(detail.body.rules).toEqual([{ ruleType: "accrual_percent", parameters: { percent: 10 } }]);
+  });
+
+  it("an unknown rule type still answers 400 (BIZ-02)", async () => {
+    await createWithRule("cashback_multiplier", { factor: 2 }).expect(400);
+  });
+});
+

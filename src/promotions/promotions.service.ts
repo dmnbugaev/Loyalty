@@ -410,20 +410,62 @@ export class PromotionsService implements OnModuleInit {
    * Known rule types with sane parameters. accrual_percent promotions
    * change the points a sale earns; discount_percent promotions (ADR 0016)
    * change the price the customer pays in MoySklad.
+   *
+   * BIZ-02: every rule the engine computes from must arrive with parameters
+   * it can compute — the same constraints the loyalty rules already enforce
+   * (LedgerService.computeAccrualPoints / ADR 0016), so a promotion can
+   * never poison accruals or discounts for its network.
    */
   private validateRules(rules: { ruleType: string; parameters: Record<string, unknown> }[]): void {
     for (const rule of rules) {
-      if (rule.ruleType === "accrual_percent") continue;
+      if (rule.ruleType === "accrual_percent") {
+        this.validateAccrualPercentParameters(rule.parameters ?? {});
+        continue;
+      }
       if (rule.ruleType === "discount_percent") {
-        const percent = Math.trunc(Number(rule.parameters?.percent));
-        if (!Number.isFinite(percent) || percent < 1 || percent > 100) {
-          throw new BadRequestException(
-            "discount_percent rule needs parameters.percent between 1 and 100",
-          );
-        }
+        this.validateDiscountPercentParameters(rule.parameters ?? {});
         continue;
       }
       throw new BadRequestException(`Unknown promotion rule type: ${rule.ruleType}`);
+    }
+  }
+
+  private integer(value: unknown): number | undefined {
+    return typeof value === "number" && Number.isInteger(value) ? value : undefined;
+  }
+
+  /** Mirrors computeAccrualPoints inputs (accrual_percent). */
+  private validateAccrualPercentParameters(params: Record<string, unknown>): void {
+    const percent = this.integer(params.percent);
+    if (percent === undefined || percent < 0 || percent > 100) {
+      throw new BadRequestException(
+        "accrual_percent: параметр percent должен быть целым числом от 0 до 100",
+      );
+    }
+    if (
+      params.rounding !== undefined &&
+      (typeof params.rounding !== "string" ||
+        !["floor", "round", "ceil"].includes(params.rounding))
+    ) {
+      throw new BadRequestException(
+        "accrual_percent: параметр rounding должен быть floor, round или ceil",
+      );
+    }
+    const cap = this.integer(params.maxPointsPerPurchase);
+    if (cap !== undefined && cap < 0) {
+      throw new BadRequestException(
+        "accrual_percent: параметр maxPointsPerPurchase должен быть целым числом не меньше 0",
+      );
+    }
+  }
+
+  /** ADR 0016: receipt discount percent, integer 1..100. */
+  private validateDiscountPercentParameters(params: Record<string, unknown>): void {
+    const percent = this.integer(params.percent);
+    if (percent === undefined || percent < 1 || percent > 100) {
+      throw new BadRequestException(
+        "discount_percent: параметр percent должен быть целым числом от 1 до 100",
+      );
     }
   }
 
