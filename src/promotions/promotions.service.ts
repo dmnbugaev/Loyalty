@@ -143,7 +143,7 @@ export class PromotionsService implements OnModuleInit {
           createdBy,
         })
         .returning();
-      await this.replaceStoresAndRules(tx, row.id, dto.storeIds ?? [], dto.rules);
+      await this.replaceStoresAndRules(tx, tenantId, row.id, dto.storeIds ?? [], dto.rules);
       if (dto.combinesWith !== undefined && dto.combinesWith.length > 0) {
         await this.replaceCombinations(tx, tenantId, row.id, dto.combinesWith);
       }
@@ -259,6 +259,7 @@ export class PromotionsService implements OnModuleInit {
       if (dto.storeIds !== undefined || dto.rules !== undefined) {
         await this.replaceStoresAndRules(
           tx,
+          current.tenantId,
           id,
           dto.storeIds ?? current.storeIds,
           dto.rules ?? current.rules,
@@ -510,15 +511,18 @@ export class PromotionsService implements OnModuleInit {
 
   private async replaceStoresAndRules(
     tx: Db,
+    tenantId: string,
     promotionId: string,
     storeIds: string[],
     rules: { ruleType: string; parameters: Record<string, unknown> }[],
   ): Promise<void> {
+    // BE-08: stores are looked up inside the tenant only, so a foreign store
+    // id is indistinguishable from an unknown one (404 for both).
     if (storeIds.length > 0) {
       const known = await tx
         .select({ id: stores.id })
         .from(stores)
-        .where(inArray(stores.id, storeIds));
+        .where(and(eq(stores.tenantId, tenantId), inArray(stores.id, storeIds)));
       if (known.length !== storeIds.length) {
         throw new NotFoundException("Some stores do not exist");
       }
