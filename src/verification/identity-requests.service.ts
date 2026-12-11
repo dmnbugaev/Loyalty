@@ -5,22 +5,22 @@ import {
   NotFoundException,
   ServiceUnavailableException,
   UnauthorizedException,
-} from "@nestjs/common";
-import { and, desc, eq } from "drizzle-orm";
-import { generatePairingCode } from "../common/crypto.js";
-import { normalizePhone } from "../common/phone.js";
-import { DB, type Db } from "../database/database.module.js";
+} from '@nestjs/common';
+import { and, desc, eq } from 'drizzle-orm';
+import { generatePairingCode } from '../common/crypto.js';
+import { normalizePhone } from '../common/phone.js';
+import { DB, type Db } from '../database/database.module.js';
 import {
   identityRequests,
   memberIdentities,
   tenants,
-} from "../database/schema.js";
-import { parseInitData } from "../integrations/telegram/initdata.js";
-import { TenantsService } from "../tenants/tenants.service.js";
-import { MembersService } from "../members/members.service.js";
-import { AuditService } from "../audit/audit.service.js";
-import type { AuthenticatedEmployee } from "../auth/decorators/current-employee.decorator.js";
-import { isUniqueViolation } from "../common/pg-errors.js";
+} from '../database/schema.js';
+import { parseInitData } from '../integrations/telegram/initdata.js';
+import { TenantsService } from '../tenants/tenants.service.js';
+import { MembersService } from '../members/members.service.js';
+import { AuditService } from '../audit/audit.service.js';
+import type { AuthenticatedEmployee } from '../auth/decorators/current-employee.decorator.js';
+import { isUniqueViolation } from '../common/pg-errors.js';
 
 export type IdentityRequestRow = typeof identityRequests.$inferSelect;
 
@@ -40,7 +40,7 @@ export interface BotIdentityRequestInput {
 }
 
 type CreateRequestResult = {
-  status: "pending" | "already_bound";
+  status: 'pending' | 'already_bound';
   requestId?: string;
   pairingCode?: string;
 };
@@ -58,12 +58,18 @@ export class IdentityRequestsService {
    * Mini App entry point: the initData signature proves messenger account
    * ownership; the phone alone proves nothing — staff approve in person.
    */
-  async createFromMiniApp(input: MiniAppIdentityRequestInput): Promise<CreateRequestResult> {
+  async createFromMiniApp(
+    input: MiniAppIdentityRequestInput,
+  ): Promise<CreateRequestResult> {
     const tenant = await this.tenantBySlug(input.tenantSlug);
     const botToken = this.telegramToken(tenant.slug);
-    const parsed = parseInitData(input.initData, botToken, INITDATA_MAX_AGE_SECONDS);
+    const parsed = parseInitData(
+      input.initData,
+      botToken,
+      INITDATA_MAX_AGE_SECONDS,
+    );
     if (!parsed.user || parsed.reject) {
-      throw new UnauthorizedException("Invalid Telegram initData");
+      throw new UnauthorizedException('Invalid Telegram initData');
     }
     return this.createTelegramRequest(
       tenant,
@@ -78,7 +84,9 @@ export class IdentityRequestsService {
    * passes the Telegram user id straight from the update. The approval step is
    * identical to the Mini App path — staff verify the person in store.
    */
-  async createFromBot(input: BotIdentityRequestInput): Promise<CreateRequestResult> {
+  async createFromBot(
+    input: BotIdentityRequestInput,
+  ): Promise<CreateRequestResult> {
     const tenant = await this.tenantBySlug(input.tenantSlug);
     return this.createTelegramRequest(
       tenant,
@@ -105,23 +113,23 @@ export class IdentityRequestsService {
         .where(
           and(
             eq(memberIdentities.memberId, member.member.id),
-            eq(memberIdentities.provider, "telegram"),
+            eq(memberIdentities.provider, 'telegram'),
           ),
         )
         .limit(1);
       if (existing.length > 0) {
         if (existing[0].providerUserId === providerUserId) {
-          return { status: "already_bound" };
+          return { status: 'already_bound' };
         }
         throw new ConflictException(
-          "К этому участнику уже привязан другой Telegram-аккаунт",
+          'К этому участнику уже привязан другой Telegram-аккаунт',
         );
       }
     }
 
     const values = {
       tenantId: tenant.id,
-      provider: "telegram",
+      provider: 'telegram',
       providerUserId,
       providerUsername: username,
       phone,
@@ -131,7 +139,11 @@ export class IdentityRequestsService {
         .insert(identityRequests)
         .values({ ...values, pairingCode: generatePairingCode() })
         .returning();
-      return { status: "pending", requestId: request.id, pairingCode: request.pairingCode };
+      return {
+        status: 'pending',
+        requestId: request.id,
+        pairingCode: request.pairingCode,
+      };
     } catch (error) {
       if (isUniqueViolation(error)) {
         // pairing code collision — one retry with a fresh code
@@ -139,7 +151,11 @@ export class IdentityRequestsService {
           .insert(identityRequests)
           .values({ ...values, pairingCode: generatePairingCode() })
           .returning();
-        return { status: "pending", requestId: request.id, pairingCode: request.pairingCode };
+        return {
+          status: 'pending',
+          requestId: request.id,
+          pairingCode: request.pairingCode,
+        };
       }
       throw error;
     }
@@ -152,14 +168,17 @@ export class IdentityRequestsService {
     note?: string,
   ): Promise<{ memberId: string }> {
     const request = await this.mustPending(requestId);
-    if (actor.role !== "super_admin" && actor.tenantId !== request.tenantId) {
-      throw new NotFoundException("Request not found");
+    if (actor.role !== 'super_admin' && actor.tenantId !== request.tenantId) {
+      throw new NotFoundException('Request not found');
     }
 
-    const member = await this.membersService.findByPhone(request.tenantId, request.phone);
+    const member = await this.membersService.findByPhone(
+      request.tenantId,
+      request.phone,
+    );
     if (!member) {
       throw new NotFoundException(
-        "Участник с таким телефоном не найден — зарегистрируйте его сначала",
+        'Участник с таким телефоном не найден — зарегистрируйте его сначала',
       );
     }
 
@@ -173,8 +192,13 @@ export class IdentityRequestsService {
         ),
       )
       .limit(1);
-    if (existing.length > 0 && existing[0].providerUserId !== request.providerUserId) {
-      throw new ConflictException("У участника уже привязан другой аккаунт этого мессенджера");
+    if (
+      existing.length > 0 &&
+      existing[0].providerUserId !== request.providerUserId
+    ) {
+      throw new ConflictException(
+        'У участника уже привязан другой аккаунт этого мессенджера',
+      );
     }
 
     const memberId = await this.db.transaction(async (tx) => {
@@ -189,7 +213,7 @@ export class IdentityRequestsService {
       await tx
         .update(identityRequests)
         .set({
-          status: "approved",
+          status: 'approved',
           memberId: member.member.id,
           reviewedBy: actor.id,
           reviewNote: note ?? null,
@@ -202,27 +226,32 @@ export class IdentityRequestsService {
     this.audit.record({
       actor,
       tenantId: request.tenantId,
-      action: "identity.bound",
-      entityType: "member",
+      action: 'identity.bound',
+      entityType: 'member',
       entityId: memberId,
       details: {
         provider: request.provider,
         providerUserId: request.providerUserId,
-        pairingCode: request.pairingCode,
+        phone: request.phone,
+        // The pairing code is a one-time credential — never logged.
       },
     });
     return { memberId };
   }
 
-  async reject(requestId: string, actor: AuthenticatedEmployee, note?: string): Promise<void> {
+  async reject(
+    requestId: string,
+    actor: AuthenticatedEmployee,
+    note?: string,
+  ): Promise<void> {
     const request = await this.mustPending(requestId);
-    if (actor.role !== "super_admin" && actor.tenantId !== request.tenantId) {
-      throw new NotFoundException("Request not found");
+    if (actor.role !== 'super_admin' && actor.tenantId !== request.tenantId) {
+      throw new NotFoundException('Request not found');
     }
     await this.db
       .update(identityRequests)
       .set({
-        status: "rejected",
+        status: 'rejected',
         reviewedBy: actor.id,
         reviewNote: note ?? null,
         reviewedAt: new Date(),
@@ -231,10 +260,14 @@ export class IdentityRequestsService {
     this.audit.record({
       actor,
       tenantId: request.tenantId,
-      action: "identity.rejected",
-      entityType: "identity_request",
+      action: 'identity.rejected',
+      entityType: 'identity_request',
       entityId: requestId,
-      details: { note: note ?? null },
+      details: {
+        provider: request.provider,
+        phone: request.phone,
+        note: note ?? null,
+      },
     });
   }
 
@@ -257,24 +290,30 @@ export class IdentityRequestsService {
       .from(identityRequests)
       .where(eq(identityRequests.id, requestId))
       .limit(1);
-    if (!row) throw new NotFoundException("Request not found");
-    if (row.status !== "pending") {
+    if (!row) throw new NotFoundException('Request not found');
+    if (row.status !== 'pending') {
       throw new ConflictException(`Заявка уже ${row.status}`);
     }
     return row;
   }
 
   private async tenantBySlug(slug: string) {
-    const rows = await this.db.select().from(tenants).where(eq(tenants.slug, slug)).limit(1);
-    if (rows.length === 0) throw new NotFoundException("Unknown network");
+    const rows = await this.db
+      .select()
+      .from(tenants)
+      .where(eq(tenants.slug, slug))
+      .limit(1);
+    if (rows.length === 0) throw new NotFoundException('Unknown network');
     return rows[0];
   }
 
   private telegramToken(slug: string): string {
-    const name = `TELEGRAM_BOT_TOKEN_${slug.toUpperCase().replace(/-/g, "_")}`;
+    const name = `TELEGRAM_BOT_TOKEN_${slug.toUpperCase().replace(/-/g, '_')}`;
     const token = process.env[name];
     if (!token || !token.trim()) {
-      throw new ServiceUnavailableException(`Telegram bot is not configured for ${slug}`);
+      throw new ServiceUnavailableException(
+        `Telegram bot is not configured for ${slug}`,
+      );
     }
     return token.trim();
   }

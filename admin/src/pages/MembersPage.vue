@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
-import { useRouter } from "vue-router";
-import AppLayout from "../components/AppLayout.vue";
-import AppIcon from "../components/AppIcon.vue";
-import Drawer from "../components/ui/Drawer.vue";
-import { api, downloadFile } from "../api.js";
-import { auth } from "../auth.js";
+import { onMounted, ref } from 'vue';
+import { useRouter } from 'vue-router';
+import AppLayout from '../components/AppLayout.vue';
+import AppIcon from '../components/AppIcon.vue';
+import Drawer from '../components/ui/Drawer.vue';
+import { api, downloadFile } from '../api.js';
+import { auth } from '../auth.js';
 
 interface Member {
   id: string;
@@ -30,24 +30,24 @@ interface Card {
 }
 
 const SOURCE_LABELS: Record<string, string> = {
-  admin_panel: "панель",
-  manual: "вручную",
-  miniapp_telegram: "Telegram",
-  miniapp_max: "MAX",
-  website: "сайт",
-  import_teyca: "Тейка",
-  import_moysklad: "МойСклад",
+  admin_panel: 'панель',
+  manual: 'вручную',
+  miniapp_telegram: 'Telegram',
+  miniapp_max: 'MAX',
+  website: 'сайт',
+  import_teyca: 'Тейка',
+  import_moysklad: 'МойСклад',
 };
 
 const router = useRouter();
 const items = ref<Member[]>([]);
 const total = ref(0);
 const page = ref(1);
-const searchPhone = ref("");
-const searchName = ref("");
-const searchCard = ref("");
-const searchStatus = ref<"" | "active" | "blocked">("");
-const error = ref("");
+const searchPhone = ref('');
+const searchName = ref('');
+const searchCard = ref('');
+const searchStatus = ref<'' | 'active' | 'blocked'>('');
+const error = ref('');
 const busy = ref(false);
 const exportBusy = ref(false);
 
@@ -55,14 +55,14 @@ const selected = ref<Card | null>(null);
 const selectedBusy = ref(false);
 
 const drawerOpen = ref(false);
-const newPhone = ref("");
-const newFirstName = ref("");
-const newLastName = ref("");
-const createError = ref("");
+const newPhone = ref('');
+const newFirstName = ref('');
+const newLastName = ref('');
+const createError = ref('');
 const creating = ref(false);
 
 /* «Изменить таблицу» — Teyca-style column picker (persisted). */
-const COLUMNS_KEY = "loyalty_members_columns";
+const COLUMNS_KEY = 'loyalty_members_columns';
 const DEFAULT_COLUMNS: Record<string, boolean> = {
   phone: true,
   name: true,
@@ -75,20 +75,26 @@ const DEFAULT_COLUMNS: Record<string, boolean> = {
   createdAt: true,
 };
 const COLUMN_TITLES: Record<string, string> = {
-  phone: "Телефон",
-  name: "Имя",
-  card: "№ карты",
-  bonuses: "Бонусы",
-  cashback: "Кешбэк",
-  spend: "Ср. чек и сумма",
-  status: "Статус",
-  source: "Источник",
-  createdAt: "С нами с",
+  phone: 'Телефон',
+  name: 'Имя',
+  card: '№ карты',
+  bonuses: 'Бонусы',
+  cashback: 'Кешбэк',
+  spend: 'Ср. чек и сумма',
+  status: 'Статус',
+  source: 'Источник',
+  createdAt: 'С нами с',
 };
 const columns = ref<Record<string, boolean>>(
   (() => {
     try {
-      return { ...DEFAULT_COLUMNS, ...JSON.parse(localStorage.getItem(COLUMNS_KEY) ?? "{}") as Record<string, boolean> };
+      return {
+        ...DEFAULT_COLUMNS,
+        ...(JSON.parse(localStorage.getItem(COLUMNS_KEY) ?? '{}') as Record<
+          string,
+          boolean
+        >),
+      };
     } catch {
       return { ...DEFAULT_COLUMNS };
     }
@@ -102,14 +108,16 @@ function toggleColumn(key: string): void {
 }
 
 const canExport = () =>
-  auth.user?.role === "super_admin" || auth.user?.role === "tenant_admin" || auth.user?.role === "manager";
+  auth.user?.role === 'super_admin' ||
+  auth.user?.role === 'tenant_admin' ||
+  auth.user?.role === 'manager';
 
 async function exportMembers(): Promise<void> {
   exportBusy.value = true;
   try {
-    await downloadFile("/v1/admin/export/members", "loya-members.xlsx");
+    await downloadFile('/v1/admin/export/members', 'loya-members.xlsx');
   } catch (e) {
-    error.value = e instanceof Error ? e.message : "Ошибка экспорта";
+    error.value = e instanceof Error ? e.message : 'Ошибка экспорта';
   } finally {
     exportBusy.value = false;
   }
@@ -117,20 +125,24 @@ async function exportMembers(): Promise<void> {
 
 async function load(): Promise<void> {
   busy.value = true;
-  error.value = "";
+  error.value = '';
   try {
-    const params = new URLSearchParams({ page: String(page.value), limit: "25" });
-    if (searchPhone.value.trim()) params.set("phone", searchPhone.value.trim());
-    if (searchName.value.trim()) params.set("name", searchName.value.trim());
-    if (/^\d{1,9}$/.test(searchCard.value.trim())) params.set("card", searchCard.value.trim());
-    if (searchStatus.value) params.set("status", searchStatus.value);
+    const params = new URLSearchParams({
+      page: String(page.value),
+      limit: '25',
+    });
+    if (searchPhone.value.trim()) params.set('phone', searchPhone.value.trim());
+    if (searchName.value.trim()) params.set('name', searchName.value.trim());
+    if (/^\d{1,9}$/.test(searchCard.value.trim()))
+      params.set('card', searchCard.value.trim());
+    if (searchStatus.value) params.set('status', searchStatus.value);
     const result = await api.get<{ items: Member[]; total: number }>(
       `/v1/members/search?${params.toString()}`,
     );
     items.value = result.items;
     total.value = result.total;
   } catch (e) {
-    error.value = e instanceof Error ? e.message : "Ошибка загрузки";
+    error.value = e instanceof Error ? e.message : 'Ошибка загрузки';
   } finally {
     busy.value = false;
   }
@@ -151,37 +163,42 @@ async function select(member: Member): Promise<void> {
 }
 
 async function createMember(): Promise<void> {
-  createError.value = "";
+  createError.value = '';
   creating.value = true;
   try {
-    const created = await api.post<{ member: Member }>("/v1/members", {
+    const created = await api.post<{ member: Member }>('/v1/members', {
       phone: newPhone.value,
       ...(newFirstName.value ? { firstName: newFirstName.value } : {}),
       ...(newLastName.value ? { lastName: newLastName.value } : {}),
     });
     drawerOpen.value = false;
-    newPhone.value = "";
-    newFirstName.value = "";
-    newLastName.value = "";
+    newPhone.value = '';
+    newFirstName.value = '';
+    newLastName.value = '';
     void router.push(`/members/${created.member.id}`);
   } catch (e) {
-    createError.value = e instanceof Error ? e.message : "Ошибка регистрации";
+    createError.value = e instanceof Error ? e.message : 'Ошибка регистрации';
   } finally {
     creating.value = false;
   }
 }
 
 function fmtDate(value: string): string {
-  return new Date(value).toLocaleDateString("ru-RU");
+  return new Date(value).toLocaleDateString('ru-RU');
 }
 
 function fmtRub(minor: number | null): string {
-  if (minor === null) return "—";
-  return `${Math.round(minor / 100).toLocaleString("ru-RU")} ₽`;
+  if (minor === null) return '—';
+  return `${Math.round(minor / 100).toLocaleString('ru-RU')} ₽`;
 }
 
-function memberName(member: { lastName: string | null; firstName: string | null }): string {
-  return [member.lastName, member.firstName].filter(Boolean).join(" ") || "Без имени";
+function memberName(member: {
+  lastName: string | null;
+  firstName: string | null;
+}): string {
+  return (
+    [member.lastName, member.firstName].filter(Boolean).join(' ') || 'Без имени'
+  );
 }
 
 function totalPages(): number {
@@ -194,7 +211,7 @@ function totalPages(): number {
     <div class="page-head">
       <div class="titles">
         <h1>Покупатели</h1>
-        <p>{{ total.toLocaleString("ru-RU") }} участников программы</p>
+        <p>{{ total.toLocaleString('ru-RU') }} участников программы</p>
       </div>
       <div class="actions">
         <button
@@ -215,72 +232,120 @@ function totalPages(): number {
 
     <div class="split">
       <section>
-        <div class="toolbar" style="flex-wrap: wrap;">
-          <input
-            v-model="searchPhone"
-            placeholder="Телефон"
-            style="width: 160px;"
-            @keydown.enter="page = 1; load()"
-          />
-          <input
-            v-model="searchName"
-            placeholder="Фамилия или имя"
-            style="width: 190px;"
-            @keydown.enter="page = 1; load()"
-          />
-          <input
-            v-model="searchCard"
-            inputmode="numeric"
-            placeholder="№ карты"
-            style="width: 110px;"
-            @keydown.enter="page = 1; load()"
-          />
-          <select v-model="searchStatus" style="width: 150px;" @change="page = 1; load()">
-            <option value="">Все статусы</option>
-            <option value="active">Активные</option>
-            <option value="blocked">Заблокированные</option>
-          </select>
-          <button type="button" class="ghost" @click="page = 1; load()">
-            <AppIcon name="search" :size="15" />
-            Искать
-          </button>
-          <span class="grow" />
-          <router-link to="/imports" class="btn ghost" style="text-decoration: none;">
-            <AppIcon name="upload" :size="15" />
-            Импорт
-          </router-link>
-          <button
-            v-if="canExport()"
-            type="button"
-            class="ghost"
-            :disabled="exportBusy"
-            @click="exportMembers"
-          >
-            <AppIcon name="file" :size="15" />
-            {{ exportBusy ? "Готовим…" : "Экспорт" }}
-          </button>
-          <div style="position: relative;">
-            <button
-              type="button"
-              class="icon-btn"
-              title="Изменить таблицу"
-              aria-label="Изменить таблицу"
-              @click="columnsOpen = !columnsOpen"
+        <form
+          class="toolbar"
+          aria-label="Фильтры покупателей"
+          @submit.prevent="
+            page = 1;
+            load();
+          "
+        >
+          <label class="filter-field filter-search">
+            <span>Телефон</span>
+            <input
+              v-model="searchPhone"
+              type="search"
+              placeholder="7900…"
+              autocomplete="off"
+            />
+          </label>
+          <label class="filter-field filter-search">
+            <span>Фамилия или имя</span>
+            <input
+              v-model="searchName"
+              type="search"
+              placeholder="Начните вводить"
+              autocomplete="off"
+            />
+          </label>
+          <label class="filter-field" style="width: 130px">
+            <span>Номер карты</span>
+            <input
+              v-model="searchCard"
+              inputmode="numeric"
+              placeholder="1000001"
+              autocomplete="off"
+            />
+          </label>
+          <label class="filter-field" style="width: 170px">
+            <span>Статус</span>
+            <select
+              v-model="searchStatus"
+              @change="
+                page = 1;
+                load();
+              "
             >
-              <AppIcon name="sliders" :size="16" />
+              <option value="">Все статусы</option>
+              <option value="active">Активные</option>
+              <option value="blocked">Заблокированные</option>
+            </select>
+          </label>
+          <div class="filter-actions">
+            <button type="submit" class="ghost">
+              <AppIcon name="search" :size="17" />
+              Найти
             </button>
-            <div v-if="columnsOpen" class="notif-pop" style="right: 0; min-width: 190px;">
-              <header>Изменить таблицу</header>
-              <label v-for="(on, key) in columns" :key="key" class="check-line">
-                <input type="checkbox" :checked="on" @change="toggleColumn(String(key))" />
-                <span>{{ COLUMN_TITLES[String(key)] ?? key }}</span>
-              </label>
+            <router-link to="/imports" class="btn ghost">
+              <AppIcon name="upload" :size="17" />
+              Импорт
+            </router-link>
+            <button
+              v-if="canExport()"
+              type="button"
+              class="ghost"
+              :disabled="exportBusy"
+              @click="exportMembers"
+            >
+              <AppIcon name="file" :size="17" />
+              {{ exportBusy ? 'Готовим…' : 'Экспорт' }}
+            </button>
+            <div class="topbar-action-wrap">
+              <button
+                type="button"
+                class="icon-btn"
+                title="Настроить колонки"
+                aria-label="Настроить колонки"
+                aria-controls="member-columns"
+                :aria-expanded="columnsOpen"
+                @click="columnsOpen = !columnsOpen"
+              >
+                <AppIcon name="sliders" :size="18" />
+              </button>
+              <Transition name="popover">
+                <div
+                  v-if="columnsOpen"
+                  id="member-columns"
+                  class="notif-pop"
+                  style="right: 0; min-width: 220px"
+                >
+                  <header>Колонки таблицы</header>
+                  <label
+                    v-for="(on, key) in columns"
+                    :key="key"
+                    class="check-line"
+                  >
+                    <input
+                      type="checkbox"
+                      :checked="on"
+                      @change="toggleColumn(String(key))"
+                    />
+                    <span>{{ COLUMN_TITLES[String(key)] ?? key }}</span>
+                  </label>
+                </div>
+              </Transition>
             </div>
           </div>
-          <span v-if="busy" class="faint" style="font-size: 13px;">Загрузка…</span>
-        </div>
+          <span v-if="busy" class="faint" role="status">Обновляем список…</span>
+        </form>
 
-        <div class="table-wrap" v-if="items.length">
+        <div
+          class="table-wrap"
+          v-if="items.length"
+          tabindex="0"
+          role="region"
+          aria-label="Список покупателей"
+        >
           <table class="list">
             <thead>
               <tr>
@@ -307,42 +372,80 @@ function totalPages(): number {
               >
                 <td v-if="columns.phone" class="mono">{{ member.phone }}</td>
                 <td v-if="columns.name">{{ memberName(member) }}</td>
-                <td v-if="columns.card" class="mono">{{ member.cardNumber ?? "—" }}</td>
+                <td v-if="columns.card" class="mono">
+                  {{ member.cardNumber ?? '—' }}
+                </td>
                 <td v-if="columns.bonuses" class="num">
-                  <b class="num">{{ member.balancePoints.toLocaleString("ru-RU") }}</b>
+                  <b class="num">{{
+                    member.balancePoints.toLocaleString('ru-RU')
+                  }}</b>
                 </td>
                 <td v-if="columns.cashback" class="num">
-                  {{ member.cashbackPercent === null ? "—" : `${member.cashbackPercent}%` }}
+                  {{
+                    member.cashbackPercent === null
+                      ? '—'
+                      : `${member.cashbackPercent}%`
+                  }}
                 </td>
                 <td v-if="columns.spend" class="muted">
                   <span v-if="member.purchasesCount > 0">
-                    {{ fmtRub(member.avgCheckMinor) }} · {{ fmtRub(member.totalSpendMinor) }}
+                    {{ fmtRub(member.avgCheckMinor) }} ·
+                    {{ fmtRub(member.totalSpendMinor) }}
                   </span>
                   <span v-else>—</span>
                 </td>
                 <td v-if="columns.status">
                   <span class="chip" :class="member.status">
-                    {{ member.status === "active" ? "активен" : "заблокирован" }}
+                    {{
+                      member.status === 'active' ? 'активен' : 'заблокирован'
+                    }}
                   </span>
                 </td>
-                <td v-if="columns.source" class="muted">{{ SOURCE_LABELS[member.source] ?? member.source }}</td>
-                <td v-if="columns.createdAt" class="muted">{{ fmtDate(member.createdAt) }}</td>
+                <td v-if="columns.source" class="muted">
+                  {{ SOURCE_LABELS[member.source] ?? member.source }}
+                </td>
+                <td v-if="columns.createdAt" class="muted">
+                  {{ fmtDate(member.createdAt) }}
+                </td>
               </tr>
             </tbody>
           </table>
         </div>
         <div v-else class="empty panel">
           <span class="empty-icon"><AppIcon name="users" :size="20" /></span>
-          <template v-if="searchPhone || searchName">Ничего не найдено — уточните запрос</template>
-          <template v-else>Покупателей пока нет. Зарегистрируйте первого</template>
+          <template v-if="searchPhone || searchName"
+            >Ничего не найдено — уточните запрос</template
+          >
+          <template v-else
+            >Покупателей пока нет. Зарегистрируйте первого</template
+          >
         </div>
 
         <div class="pager" v-if="total > 25">
-          <button type="button" class="ghost sm" :disabled="page <= 1" @click="page -= 1; load()">
+          <button
+            type="button"
+            class="ghost sm"
+            :disabled="page <= 1"
+            @click="
+              page -= 1;
+              load();
+            "
+          >
             <AppIcon name="chevronLeft" :size="15" />
           </button>
-          <span>страница <b class="num">{{ page }}</b> из <b class="num">{{ totalPages() }}</b></span>
-          <button type="button" class="ghost sm" :disabled="page >= totalPages()" @click="page += 1; load()">
+          <span
+            >страница <b class="num">{{ page }}</b> из
+            <b class="num">{{ totalPages() }}</b></span
+          >
+          <button
+            type="button"
+            class="ghost sm"
+            :disabled="page >= totalPages()"
+            @click="
+              page += 1;
+              load();
+            "
+          >
             <AppIcon name="chevronRight" :size="15" />
           </button>
         </div>
@@ -350,29 +453,45 @@ function totalPages(): number {
 
       <aside class="panel" aria-label="Инспектор покупателя">
         <template v-if="selected">
-          <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 14px;">
+          <div
+            style="
+              display: flex;
+              align-items: center;
+              gap: 12px;
+              margin-bottom: 14px;
+            "
+          >
             <span class="avatar" aria-hidden="true">
-              {{ (memberName(selected.member)[0] ?? "?").toUpperCase() }}
+              {{ (memberName(selected.member)[0] ?? '?').toUpperCase() }}
             </span>
-            <div style="min-width: 0;">
-              <b style="font-size: 15px;">{{ memberName(selected.member) }}</b>
-              <div class="mono muted" style="font-size: 12.5px;">{{ selected.member.phone }}</div>
+            <div style="min-width: 0">
+              <b style="font-size: 15px">{{ memberName(selected.member) }}</b>
+              <div class="mono muted" style="font-size: 12.5px">
+                {{ selected.member.phone }}
+              </div>
             </div>
           </div>
 
-          <div class="balance-hero" style="font-size: 32px; margin-bottom: 2px;">
-            {{ selected.account.balancePoints.toLocaleString("ru-RU") }}
+          <div class="balance-hero" style="font-size: 32px; margin-bottom: 2px">
+            {{ selected.account.balancePoints.toLocaleString('ru-RU') }}
           </div>
-          <p class="muted" style="margin: 0 0 12px; font-size: 12.5px;">
-            баллов · счёт {{ selected.account.status === "active" ? "активен" : "заблокирован" }}
+          <p class="muted" style="margin: 0 0 12px; font-size: 12.5px">
+            баллов · счёт
+            {{
+              selected.account.status === 'active' ? 'активен' : 'заблокирован'
+            }}
           </p>
 
-          <dl style="margin: 0;">
+          <dl style="margin: 0">
             <div class="inspector-row">
               <dt>Статус</dt>
               <dd>
                 <span class="chip" :class="selected.member.status">
-                  {{ selected.member.status === "active" ? "активен" : "заблокирован" }}
+                  {{
+                    selected.member.status === 'active'
+                      ? 'активен'
+                      : 'заблокирован'
+                  }}
                 </span>
               </dd>
             </div>
@@ -386,14 +505,22 @@ function totalPages(): number {
             </div>
             <div v-if="selected.identities.length" class="inspector-row">
               <dt>Привязки</dt>
-              <dd>{{ selected.identities.map((i) => (i.provider === "telegram" ? "Telegram" : i.provider)).join(", ") }}</dd>
+              <dd>
+                {{
+                  selected.identities
+                    .map((i) =>
+                      i.provider === 'telegram' ? 'Telegram' : i.provider,
+                    )
+                    .join(', ')
+                }}
+              </dd>
             </div>
           </dl>
 
           <button
             type="button"
             class="subtle"
-            style="width: 100%; margin-top: 14px;"
+            style="width: 100%; margin-top: 14px"
             @click="router.push(`/members/${selected.member.id}`)"
           >
             Открыть карточку
@@ -402,16 +529,19 @@ function totalPages(): number {
         </template>
 
         <template v-else-if="selectedBusy">
-          <p class="muted" style="text-align: center; padding: 24px 0;">Загружаем данные покупателя…</p>
+          <p class="muted" style="text-align: center; padding: 24px 0">
+            Загружаем данные покупателя…
+          </p>
         </template>
 
         <template v-else>
-          <div class="panel-head" style="margin-bottom: 8px;">
-            <h2 style="margin: 0;">Инспектор</h2>
+          <div class="panel-head" style="margin-bottom: 8px">
+            <h2 style="margin: 0">Инспектор</h2>
           </div>
-          <div class="empty" style="padding: 28px 8px;">
+          <div class="empty" style="padding: 28px 8px">
             <span class="empty-icon"><AppIcon name="user" :size="20" /></span>
-            Выберите покупателя в таблице — здесь появятся его баланс и быстрые действия
+            Выберите покупателя в таблице — здесь появятся его баланс и быстрые
+            действия
           </div>
         </template>
       </aside>
@@ -436,14 +566,27 @@ function totalPages(): number {
         </div>
         <div class="field">
           <label for="m-phone">Телефон</label>
-          <input id="m-phone" v-model="newPhone" placeholder="+7 900 000-00-00" required />
+          <input
+            id="m-phone"
+            v-model="newPhone"
+            placeholder="+7 900 000-00-00"
+            required
+          />
         </div>
-        <div v-if="createError" class="error-note" role="alert">{{ createError }}</div>
+        <div v-if="createError" class="error-note" role="alert">
+          {{ createError }}
+        </div>
       </form>
       <template #foot>
-        <button type="button" class="ghost" @click="drawerOpen = false">Отмена</button>
-        <button type="submit" form="member-form" :disabled="creating || !newPhone">
-          {{ creating ? "Регистрируем…" : "Зарегистрировать" }}
+        <button type="button" class="ghost" @click="drawerOpen = false">
+          Отмена
+        </button>
+        <button
+          type="submit"
+          form="member-form"
+          :disabled="creating || !newPhone"
+        >
+          {{ creating ? 'Регистрируем…' : 'Зарегистрировать' }}
         </button>
       </template>
     </Drawer>

@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
-import AppLayout from "../components/AppLayout.vue";
-import AppIcon from "../components/AppIcon.vue";
-import Drawer from "../components/ui/Drawer.vue";
-import { api } from "../api.js";
+import { computed, onMounted, ref } from 'vue';
+import AppLayout from '../components/AppLayout.vue';
+import AppIcon from '../components/AppIcon.vue';
+import Drawer from '../components/ui/Drawer.vue';
+import RowActionsMenu from '../components/pages/RowActionsMenu.vue';
+import { api } from '../api.js';
+
+type RowActionItem = { key: string; label: string; disabled?: boolean };
 
 interface Promotion {
   id: string;
@@ -28,105 +31,127 @@ interface PromotionDetail extends Promotion {
 
 /** What a promotion does: accrual_percent = extra points, discount_percent = receipt discount (ADR 0016). */
 const ruleTypeLabel: Record<string, string> = {
-  accrual_percent: "баллы",
-  discount_percent: "скидка",
+  accrual_percent: 'баллы',
+  discount_percent: 'скидка',
 };
 
 interface SlotsReport {
   max: number;
   used: number;
-  byTenant: { tenantId: string; tenantName: string; active: number; scheduled: number }[];
+  byTenant: {
+    tenantId: string;
+    tenantName: string;
+    active: number;
+    scheduled: number;
+  }[];
 }
 
-interface Store { id: string; name: string; city: string }
+interface Store {
+  id: string;
+  name: string;
+  city: string;
+}
 
 const statusLabel: Record<string, string> = {
-  draft: "черновик",
-  scheduled: "запланирована",
-  active: "активна",
-  suspended: "приостановлена",
-  finished: "завершена",
-  archived: "в архиве",
+  draft: 'черновик',
+  scheduled: 'запланирована',
+  active: 'активна',
+  suspended: 'приостановлена',
+  finished: 'завершена',
+  archived: 'в архиве',
 };
 
 const combinationLabel: Record<string, string> = {
-  none: "ни с чем",
-  all: "со всеми",
-  selected: "с выбранными",
+  none: 'ни с чем',
+  all: 'со всеми',
+  selected: 'с выбранными',
 };
 
 const promotions = ref<Promotion[]>([]);
 const slots = ref<SlotsReport | null>(null);
 const stores = ref<Store[]>([]);
-const filterStatus = ref("");
-const error = ref("");
-const actionError = ref("");
+const filterStatus = ref('');
+const error = ref('');
+const actionError = ref('');
 const drawerOpen = ref(false);
 const editingId = ref<string | null>(null);
 
-const title = ref("");
-const promoKind = ref<"accrual_percent" | "discount_percent">("accrual_percent");
-const percent = ref("10");
-const startsAt = ref("");
-const endsAt = ref("");
+const title = ref('');
+const promoKind = ref<'accrual_percent' | 'discount_percent'>(
+  'accrual_percent',
+);
+const percent = ref('10');
+const startsAt = ref('');
+const endsAt = ref('');
 const selectedStores = ref<string[]>([]);
-const priority = ref("100");
-const combinationMode = ref("none");
+const priority = ref('100');
+const combinationMode = ref('none');
 const selectedPartners = ref<string[]>([]);
 const busy = ref(false);
 
 async function load(): Promise<void> {
   try {
-    const params = filterStatus.value ? `?status=${filterStatus.value}` : "";
+    const params = filterStatus.value ? `?status=${filterStatus.value}` : '';
     [promotions.value, slots.value] = await Promise.all([
       api.get<Promotion[]>(`/v1/promotions${params}`),
-      api.get<SlotsReport>("/v1/promotions/slots"),
+      api.get<SlotsReport>('/v1/promotions/slots'),
     ]);
   } catch (e) {
-    error.value = e instanceof Error ? e.message : "Ошибка загрузки";
+    error.value = e instanceof Error ? e.message : 'Ошибка загрузки';
   }
 }
 
 onMounted(async () => {
   await load();
   try {
-    stores.value = await api.get<Store[]>("/v1/stores?includeClosed=true");
+    stores.value = await api.get<Store[]>('/v1/stores?includeClosed=true');
   } catch {
     // Stores list is only needed for the form.
   }
 });
 
 function toLocalInput(iso: string | null): string {
-  if (!iso) return "";
+  if (!iso) return '';
   const d = new Date(iso);
-  const pad = (n: number): string => String(n).padStart(2, "0");
+  const pad = (n: number): string => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 function openCreate(): void {
-  actionError.value = "";
+  actionError.value = '';
   editingId.value = null;
-  title.value = "";
-  promoKind.value = "accrual_percent";
-  percent.value = "10";
-  startsAt.value = "";
-  endsAt.value = "";
+  title.value = '';
+  promoKind.value = 'accrual_percent';
+  percent.value = '10';
+  startsAt.value = '';
+  endsAt.value = '';
   selectedStores.value = [];
-  priority.value = "100";
-  combinationMode.value = "none";
+  priority.value = '100';
+  combinationMode.value = 'none';
   selectedPartners.value = [];
   drawerOpen.value = true;
 }
 
 async function openEdit(promotion: Promotion): Promise<void> {
-  actionError.value = "";
+  actionError.value = '';
   try {
-    const detail = await api.get<PromotionDetail>(`/v1/promotions/${promotion.id}`);
+    const detail = await api.get<PromotionDetail>(
+      `/v1/promotions/${promotion.id}`,
+    );
     editingId.value = detail.id;
     title.value = detail.title;
-    const rule = detail.rules.find((r) => r.ruleType === "accrual_percent" || r.ruleType === "discount_percent");
-    promoKind.value = rule?.ruleType === "discount_percent" ? "discount_percent" : "accrual_percent";
-    percent.value = rule && rule.parameters.percent !== undefined ? String(rule.parameters.percent) : "";
+    const rule = detail.rules.find(
+      (r) =>
+        r.ruleType === 'accrual_percent' || r.ruleType === 'discount_percent',
+    );
+    promoKind.value =
+      rule?.ruleType === 'discount_percent'
+        ? 'discount_percent'
+        : 'accrual_percent';
+    percent.value =
+      rule && rule.parameters.percent !== undefined
+        ? String(rule.parameters.percent)
+        : '';
     startsAt.value = toLocalInput(detail.startsAt);
     endsAt.value = toLocalInput(detail.endsAt);
     selectedStores.value = [...detail.storeIds];
@@ -135,7 +160,8 @@ async function openEdit(promotion: Promotion): Promise<void> {
     selectedPartners.value = [...detail.combinesWith];
     drawerOpen.value = true;
   } catch (e) {
-    actionError.value = e instanceof Error ? e.message : "Ошибка загрузки акции";
+    actionError.value =
+      e instanceof Error ? e.message : 'Ошибка загрузки акции';
   }
 }
 
@@ -145,67 +171,107 @@ const partnerOptions = computed(() =>
 );
 
 const combinationInvalid = computed(
-  () => combinationMode.value === "selected" && selectedPartners.value.length === 0,
+  () =>
+    combinationMode.value === 'selected' && selectedPartners.value.length === 0,
 );
 
 async function submitPromotion(): Promise<void> {
-  actionError.value = "";
+  actionError.value = '';
   busy.value = true;
   try {
     const dates = {
-      ...(startsAt.value ? { startsAt: new Date(startsAt.value).toISOString() } : {}),
+      ...(startsAt.value
+        ? { startsAt: new Date(startsAt.value).toISOString() }
+        : {}),
       ...(endsAt.value ? { endsAt: new Date(endsAt.value).toISOString() } : {}),
     };
     if (editingId.value) {
       await api.patch(`/v1/promotions/${editingId.value}`, {
         title: title.value,
-        ...(percent.value !== ""
-          ? { rules: [{ ruleType: promoKind.value, parameters: { percent: Number(percent.value) } }] }
+        ...(percent.value !== ''
+          ? {
+              rules: [
+                {
+                  ruleType: promoKind.value,
+                  parameters: { percent: Number(percent.value) },
+                },
+              ],
+            }
           : {}),
         ...dates,
         storeIds: selectedStores.value,
         priority: Number(priority.value) || 100,
         combinationMode: combinationMode.value,
-        ...(combinationMode.value === "selected" ? { combinesWith: selectedPartners.value } : {}),
+        ...(combinationMode.value === 'selected'
+          ? { combinesWith: selectedPartners.value }
+          : {}),
       });
     } else {
-      await api.post("/v1/promotions", {
+      await api.post('/v1/promotions', {
         title: title.value,
         ...dates,
         storeIds: selectedStores.value,
         priority: Number(priority.value) || 100,
         combinationMode: combinationMode.value,
-        ...(combinationMode.value === "selected" ? { combinesWith: selectedPartners.value } : {}),
-        rules: [{ ruleType: promoKind.value, parameters: { percent: Number(percent.value) } }],
+        ...(combinationMode.value === 'selected'
+          ? { combinesWith: selectedPartners.value }
+          : {}),
+        rules: [
+          {
+            ruleType: promoKind.value,
+            parameters: { percent: Number(percent.value) },
+          },
+        ],
       });
     }
     drawerOpen.value = false;
     await load();
   } catch (e) {
-    actionError.value = e instanceof Error ? e.message : "Ошибка сохранения";
+    actionError.value = e instanceof Error ? e.message : 'Ошибка сохранения';
   } finally {
     busy.value = false;
   }
 }
 
 async function setStatus(id: string, status: string): Promise<void> {
-  actionError.value = "";
+  actionError.value = '';
   try {
     await api.patch(`/v1/promotions/${id}/status`, { status });
     await load();
   } catch (e) {
-    actionError.value = e instanceof Error ? e.message : "Ошибка";
+    actionError.value = e instanceof Error ? e.message : 'Ошибка';
   }
 }
 
 async function clone(id: string): Promise<void> {
-  actionError.value = "";
+  actionError.value = '';
   try {
     await api.post(`/v1/promotions/${id}/clone`);
     await load();
   } catch (e) {
-    actionError.value = e instanceof Error ? e.message : "Ошибка копирования";
+    actionError.value = e instanceof Error ? e.message : 'Ошибка копирования';
   }
+}
+
+/** Secondary row actions, folded into the «…» menu to keep rows compact. */
+function menuItems(promotion: Promotion): RowActionItem[] {
+  const items: RowActionItem[] = [];
+  if (promotion.status === 'draft' || promotion.status === 'suspended')
+    items.push({ key: 'active', label: 'Активировать' });
+  if (promotion.status === 'draft' && promotion.startsAt)
+    items.push({ key: 'scheduled', label: 'Запланировать' });
+  if (promotion.status === 'active')
+    items.push({ key: 'suspended', label: 'Приостановить' });
+  if (promotion.status === 'active' || promotion.status === 'suspended')
+    items.push({ key: 'finished', label: 'Завершить' });
+  if (promotion.status !== 'archived')
+    items.push({ key: 'clone', label: 'Создать копию' });
+  return items;
+}
+
+function runAction(promotion: Promotion, key: string): void {
+  if (key === 'clone') void clone(promotion.id);
+  else void setStatus(promotion.id, key);
 }
 
 /**
@@ -213,35 +279,39 @@ async function clone(id: string): Promise<void> {
  * taking the neighbour's priority ± 1. Works even when priorities are tied.
  */
 async function shift(id: string, dir: -1 | 1): Promise<void> {
-  actionError.value = "";
+  actionError.value = '';
   const list = promotions.value; // already sorted by priority asc
   const idx = list.findIndex((p) => p.id === id);
   const neighbour = list[idx + dir];
   if (!neighbour || idx < 0) return;
-  const target = dir === -1
-    ? Math.max(1, neighbour.priority - 1)
-    : Math.min(1000, neighbour.priority + 1);
+  const target =
+    dir === -1
+      ? Math.max(1, neighbour.priority - 1)
+      : Math.min(1000, neighbour.priority + 1);
   if (target === list[idx].priority) return;
   try {
     await api.patch(`/v1/promotions/${id}`, { priority: target });
     await load();
   } catch (e) {
-    actionError.value = e instanceof Error ? e.message : "Ошибка";
+    actionError.value = e instanceof Error ? e.message : 'Ошибка';
   }
 }
 
 function fmtDate(value: string | null): string {
-  return value ? new Date(value).toLocaleDateString("ru-RU") : "—";
+  return value ? new Date(value).toLocaleDateString('ru-RU') : '—';
 }
 
 function combinationText(promotion: Promotion): string {
-  return promotion.combinationMode === "selected"
+  return promotion.combinationMode === 'selected'
     ? `${combinationLabel.selected} · ${promotion.combinesWithCount}`
-    : (combinationLabel[promotion.combinationMode] ?? promotion.combinationMode);
+    : (combinationLabel[promotion.combinationMode] ??
+        promotion.combinationMode);
 }
 
 const filtered = computed(() =>
-  filterStatus.value ? promotions.value.filter((p) => p.status === filterStatus.value) : promotions.value,
+  filterStatus.value
+    ? promotions.value.filter((p) => p.status === filterStatus.value)
+    : promotions.value,
 );
 </script>
 
@@ -254,9 +324,15 @@ const filtered = computed(() =>
       </div>
       <div class="actions">
         <template v-if="slots">
-          <span class="muted" style="font-size: 13px;">слоты <b class="num">{{ slots.used }}</b> / {{ slots.max }}</span>
+          <span class="muted" style="font-size: 13px"
+            >слоты <b class="num">{{ slots.used }}</b> / {{ slots.max }}</span
+          >
           <div class="slots">
-            <i v-for="i in slots.max" :key="i" :class="{ used: i <= slots.used }" />
+            <i
+              v-for="i in slots.max"
+              :key="i"
+              :class="{ used: i <= slots.used }"
+            />
           </div>
         </template>
         <button type="button" @click="openCreate">
@@ -276,10 +352,28 @@ const filtered = computed(() =>
     </div>
 
     <div class="toolbar">
-      <select v-model="filterStatus" @change="load">
-        <option value="">Все статусы</option>
-        <option v-for="(label, value) in statusLabel" :key="value" :value="value">{{ label }}</option>
-      </select>
+      <span class="filter-label">Статус</span>
+      <span class="select-wrap">
+        <select
+          v-model="filterStatus"
+          aria-label="Фильтр по статусу"
+          @change="load"
+        >
+          <option value="">Все статусы</option>
+          <option
+            v-for="(label, value) in statusLabel"
+            :key="value"
+            :value="value"
+          >
+            {{ label }}
+          </option>
+        </select>
+        <AppIcon name="chevronDown" :size="16" />
+      </span>
+      <span class="grow" />
+      <span class="muted count-note"
+        >{{ filtered.length }} из {{ promotions.length }}</span
+      >
     </div>
 
     <div class="table-wrap" v-if="filtered.length">
@@ -287,54 +381,84 @@ const filtered = computed(() =>
         <thead>
           <tr>
             <th>Название</th>
-            <th>Статус</th>
+            <th class="status-col">Статус</th>
             <th>Приоритет</th>
             <th>Соединение</th>
             <th>Период</th>
-            <th style="text-align: right;">Действия</th>
+            <th class="actions-head">Действия</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="promotion in filtered" :key="promotion.id">
             <td>
               <b>{{ promotion.title }}</b>
-              <div class="faint" style="font-size: 11.5px;">
+              <div class="faint meta-line">
                 версия {{ promotion.version }}
-                <template v-if="promotion.ruleType"> · {{ ruleTypeLabel[promotion.ruleType] ?? promotion.ruleType }}</template>
+                <template v-if="promotion.ruleType">
+                  ·
+                  {{
+                    ruleTypeLabel[promotion.ruleType] ?? promotion.ruleType
+                  }}</template
+                >
               </div>
             </td>
-            <td><span class="chip" :class="promotion.status">{{ statusLabel[promotion.status] }}</span></td>
+            <td class="status-col">
+              <span class="chip" :class="promotion.status">{{
+                statusLabel[promotion.status]
+              }}</span>
+            </td>
             <td>
-              <span class="row-actions" style="flex-wrap: nowrap; align-items: center;">
+              <span class="priority">
                 <button
                   type="button"
-                  class="link"
-                  :title="promotions[0] && promotion.id === promotions[0].id ? 'Уже самая приоритетная' : 'Поднять приоритет'"
-                  :disabled="promotion.id === promotions[0].id"
+                  class="sq-btn"
+                  :title="
+                    promotion.id === promotions[0]?.id
+                      ? 'Уже самая приоритетная'
+                      : 'Поднять приоритет'
+                  "
+                  :aria-label="`Поднять приоритет акции «${promotion.title}»`"
+                  :disabled="promotion.id === promotions[0]?.id"
                   @click="shift(promotion.id, -1)"
-                >↑</button>
-                <b class="num">{{ promotion.priority }}</b>
+                >
+                  <AppIcon name="trendingUp" :size="14" />
+                </button>
+                <b class="num prio-val">{{ promotion.priority }}</b>
                 <button
                   type="button"
-                  class="link"
+                  class="sq-btn"
                   title="Понизить приоритет"
-                  :disabled="promotion.id === promotions[promotions.length - 1]?.id"
+                  :aria-label="`Понизить приоритет акции «${promotion.title}»`"
+                  :disabled="
+                    promotion.id === promotions[promotions.length - 1]?.id
+                  "
                   @click="shift(promotion.id, 1)"
-                >↓</button>
+                >
+                  <AppIcon name="trendingDown" :size="14" />
+                </button>
               </span>
             </td>
             <td class="muted">{{ combinationText(promotion) }}</td>
-            <td class="muted" style="white-space: nowrap;">
-              {{ fmtDate(promotion.startsAt) }} — {{ fmtDate(promotion.endsAt) }}
+            <td class="muted period-cell">
+              {{ fmtDate(promotion.startsAt) }} —
+              {{ fmtDate(promotion.endsAt) }}
             </td>
-            <td>
-              <div class="row-actions" style="flex-wrap: nowrap; justify-content: flex-end;">
-                <button v-if="promotion.status !== 'archived'" type="button" class="link" @click="openEdit(promotion)">Изменить</button>
-                <button v-if="promotion.status === 'draft' || promotion.status === 'suspended'" type="button" class="link" @click="setStatus(promotion.id, 'active')">Активировать</button>
-                <button v-if="promotion.status === 'draft' && promotion.startsAt" type="button" class="link" @click="setStatus(promotion.id, 'scheduled')">Запланировать</button>
-                <button v-if="promotion.status === 'active'" type="button" class="link" @click="setStatus(promotion.id, 'suspended')">Приостановить</button>
-                <button v-if="promotion.status === 'active' || promotion.status === 'suspended'" type="button" class="link" @click="setStatus(promotion.id, 'finished')">Завершить</button>
-                <button v-if="promotion.status !== 'archived'" type="button" class="link" @click="clone(promotion.id)">Копия</button>
+            <td class="actions-cell">
+              <div class="row-actions row-actions--table">
+                <button
+                  v-if="promotion.status !== 'archived'"
+                  type="button"
+                  class="ghost row-btn"
+                  @click="openEdit(promotion)"
+                >
+                  Изменить
+                </button>
+                <RowActionsMenu
+                  v-if="menuItems(promotion).length"
+                  :items="menuItems(promotion)"
+                  :label="`Действия с акцией «${promotion.title}»`"
+                  @select="(key) => runAction(promotion, key)"
+                />
               </div>
             </td>
           </tr>
@@ -349,48 +473,94 @@ const filtered = computed(() =>
     <Drawer
       :open="drawerOpen"
       :title="editingId ? 'Изменение акции' : 'Новая акция'"
-      :subtitle="editingId ? 'изменения создают новую версию истории' : 'создаётся черновиком, активируете сами'"
+      :subtitle="
+        editingId
+          ? 'изменения создают новую версию истории'
+          : 'создаётся черновиком, активируете сами'
+      "
       @close="drawerOpen = false"
     >
       <form id="promo-form" @submit.prevent="submitPromotion">
         <div class="field">
           <label for="p-title">Название</label>
-          <input id="p-title" v-model="title" placeholder="Например: Двойные баллы на выходных" required />
+          <input
+            id="p-title"
+            v-model="title"
+            placeholder="Например: Двойные баллы на выходных"
+            required
+          />
         </div>
         <div class="field">
           <label>Что делает акция</label>
           <div
             class="row-actions"
-            style="flex-direction: column; align-items: flex-start; gap: 8px; border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px 12px;"
+            style="
+              flex-direction: column;
+              align-items: flex-start;
+              gap: 8px;
+              border: 1px solid var(--border);
+              border-radius: var(--radius-md);
+              padding: 10px 12px;
+            "
           >
             <label class="check">
               <input type="radio" value="accrual_percent" v-model="promoKind" />
               Начисляет баллы — покупатель получает больше баллов за покупку
             </label>
             <label class="check">
-              <input type="radio" value="discount_percent" v-model="promoKind" />
-              Даёт скидку — в МойСкладе цена чека снизится автоматически, когда пробьют номер покупателя
+              <input
+                type="radio"
+                value="discount_percent"
+                v-model="promoKind"
+              />
+              Даёт скидку — в МойСкладе цена чека снизится автоматически, когда
+              пробьют номер покупателя
             </label>
           </div>
         </div>
         <div class="grid-2">
           <div class="field">
-            <label for="p-percent">{{ promoKind === "discount_percent" ? "Скидка, %" : "Процент начисления" }}</label>
-            <input id="p-percent" v-model="percent" inputmode="numeric" required class="num" />
+            <label for="p-percent">{{
+              promoKind === 'discount_percent'
+                ? 'Скидка, %'
+                : 'Процент начисления'
+            }}</label>
+            <input
+              id="p-percent"
+              v-model="percent"
+              inputmode="numeric"
+              required
+              class="num"
+            />
           </div>
           <div class="field">
             <label for="p-priority">Приоритет</label>
-            <input id="p-priority" v-model="priority" type="number" min="1" max="1000" class="num" />
+            <input
+              id="p-priority"
+              v-model="priority"
+              type="number"
+              min="1"
+              max="1000"
+              class="num"
+            />
           </div>
         </div>
-        <p class="faint" style="margin-top: -6px; font-size: 11.5px;">
-          меньше число — выше приоритет: при совпадении акций эта применяется первой
+        <p class="faint" style="margin-top: -6px; font-size: 11.5px">
+          меньше число — выше приоритет: при совпадении акций эта применяется
+          первой
         </p>
         <div class="field">
           <label>Соединение с другими акциями</label>
           <div
             class="row-actions"
-            style="flex-direction: column; align-items: flex-start; gap: 8px; border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px 12px;"
+            style="
+              flex-direction: column;
+              align-items: flex-start;
+              gap: 8px;
+              border: 1px solid var(--border);
+              border-radius: var(--radius-md);
+              padding: 10px 12px;
+            "
           >
             <label class="check">
               <input type="radio" value="none" v-model="combinationMode" />
@@ -410,13 +580,26 @@ const filtered = computed(() =>
           <label>Акции для соединения (хотя бы одна)</label>
           <div
             class="row-actions"
-            style="flex-direction: column; align-items: flex-start; max-height: 160px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px 12px;"
+            style="
+              flex-direction: column;
+              align-items: flex-start;
+              max-height: 160px;
+              overflow: auto;
+              border: 1px solid var(--border);
+              border-radius: var(--radius-md);
+              padding: 10px 12px;
+            "
           >
             <label v-for="p in partnerOptions" :key="p.id" class="check">
               <input type="checkbox" :value="p.id" v-model="selectedPartners" />
-              {{ p.title }} <span class="faint" style="font-size: 11px;">приоритет {{ p.priority }}</span>
+              {{ p.title }}
+              <span class="faint" style="font-size: 11px"
+                >приоритет {{ p.priority }}</span
+              >
             </label>
-            <span v-if="partnerOptions.length === 0" class="faint">других акций пока нет — создайте их и вернитесь</span>
+            <span v-if="partnerOptions.length === 0" class="faint"
+              >других акций пока нет — создайте их и вернитесь</span
+            >
           </div>
         </div>
         <div class="grid-2">
@@ -433,22 +616,153 @@ const filtered = computed(() =>
           <label>Магазины (пусто — все магазины сети)</label>
           <div
             class="row-actions"
-            style="max-height: 140px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px 12px;"
+            style="
+              max-height: 140px;
+              overflow: auto;
+              border: 1px solid var(--border);
+              border-radius: var(--radius-md);
+              padding: 10px 12px;
+            "
           >
             <label v-for="store in stores" :key="store.id" class="check">
-              <input type="checkbox" :value="store.id" v-model="selectedStores" />
+              <input
+                type="checkbox"
+                :value="store.id"
+                v-model="selectedStores"
+              />
               {{ store.city }}, {{ store.name }}
             </label>
           </div>
         </div>
-        <div v-if="actionError" class="error-note" role="alert">{{ actionError }}</div>
+        <div v-if="actionError" class="error-note" role="alert">
+          {{ actionError }}
+        </div>
       </form>
       <template #foot>
-        <button type="button" class="ghost" @click="drawerOpen = false">Отмена</button>
-        <button type="submit" form="promo-form" :disabled="busy || !title || combinationInvalid || !percent">
-          {{ busy ? "Сохраняем…" : editingId ? "Сохранить" : "Создать черновик" }}
+        <button type="button" class="ghost" @click="drawerOpen = false">
+          Отмена
+        </button>
+        <button
+          type="submit"
+          form="promo-form"
+          :disabled="busy || !title || combinationInvalid || !percent"
+        >
+          {{
+            busy ? 'Сохраняем…' : editingId ? 'Сохранить' : 'Создать черновик'
+          }}
         </button>
       </template>
     </Drawer>
   </AppLayout>
 </template>
+
+<style scoped>
+/* primary controls — 44px hit area */
+.page-head .actions button {
+  min-height: 44px;
+}
+
+/* status filter: pretty 44px select with a fixed chevron */
+.filter-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-soft);
+}
+.select-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.select-wrap select {
+  appearance: none;
+  height: 44px;
+  padding: 0 40px 0 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.select-wrap svg {
+  position: absolute;
+  right: 13px;
+  top: 50%;
+  translate: 0 -50%;
+  color: var(--ink-soft);
+  pointer-events: none;
+}
+.count-note {
+  font-size: 13px;
+}
+
+/* status chips: identical geometry in every row */
+.status-col {
+  width: 1%;
+  white-space: nowrap;
+}
+table.list .chip {
+  min-width: 138px;
+  min-height: 24px;
+  justify-content: center;
+}
+
+.meta-line {
+  font-size: 11.5px;
+  margin-top: 2px;
+}
+.period-cell {
+  white-space: nowrap;
+}
+
+/* priority stepper: square buttons of one size around a fixed-width value */
+.priority {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.sq-btn {
+  width: 32px;
+  height: 32px;
+  min-height: 0;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink-soft);
+}
+.sq-btn:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--ink);
+  box-shadow: none;
+  transform: none;
+}
+.sq-btn:disabled {
+  opacity: 0.4;
+  box-shadow: none;
+  transform: none;
+}
+.prio-val {
+  min-width: 44px;
+  text-align: center;
+}
+
+/* row actions: same-size controls, right aligned */
+.actions-head {
+  text-align: right;
+  width: 1%;
+  white-space: nowrap;
+}
+.actions-cell {
+  text-align: right;
+  white-space: nowrap;
+}
+.row-actions--table {
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.row-btn {
+  min-height: 36px;
+  padding: 6px 14px;
+  font-size: 13px;
+}
+</style>

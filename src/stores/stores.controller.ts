@@ -1,13 +1,30 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query } from "@nestjs/common";
-import { AuditService } from "../audit/audit.service.js";
-import { CurrentEmployee, type AuthenticatedEmployee } from "../auth/decorators/current-employee.decorator.js";
-import { Roles } from "../auth/decorators/roles.decorator.js";
-import { assertTenantAccess, listTenantFilter, resolveCreationTenant } from "../common/tenant-scope.js";
-import { TenantsService } from "../tenants/tenants.service.js";
-import { CreateStoreDto, UpdateStoreDto } from "./dto/store.dto.js";
-import { StoresService } from "./stores.service.js";
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Query,
+} from '@nestjs/common';
+import { AuditService } from '../audit/audit.service.js';
+import { definedEntries, definedKeys } from '../audit/audit-details.js';
+import {
+  CurrentEmployee,
+  type AuthenticatedEmployee,
+} from '../auth/decorators/current-employee.decorator.js';
+import { Roles } from '../auth/decorators/roles.decorator.js';
+import {
+  assertTenantAccess,
+  listTenantFilter,
+  resolveCreationTenant,
+} from '../common/tenant-scope.js';
+import { TenantsService } from '../tenants/tenants.service.js';
+import { CreateStoreDto, UpdateStoreDto } from './dto/store.dto.js';
+import { StoresService } from './stores.service.js';
 
-@Controller("stores")
+@Controller('stores')
 export class StoresController {
   constructor(
     private readonly stores: StoresService,
@@ -16,7 +33,7 @@ export class StoresController {
   ) {}
 
   @Post()
-  @Roles("super_admin", "tenant_admin")
+  @Roles('super_admin', 'tenant_admin')
   async create(
     @Body() dto: CreateStoreDto,
     @CurrentEmployee() actor: AuthenticatedEmployee,
@@ -27,29 +44,31 @@ export class StoresController {
     this.audit.record({
       actor,
       tenantId,
-      action: "store.created",
-      entityType: "store",
+      action: 'store.created',
+      entityType: 'store',
       entityId: store.id,
-      details: { name: store.name },
+      details: { name: store.name, city: store.city },
     });
     return store;
   }
 
   @Get()
-  @Roles("super_admin", "tenant_admin", "manager", "cashier")
+  @Roles('super_admin', 'tenant_admin', 'manager', 'cashier')
   async list(
     @CurrentEmployee() actor: AuthenticatedEmployee,
-    @Query("tenantId") tenantId?: string,
-    @Query("includeClosed") includeClosed?: string,
+    @Query('tenantId') tenantId?: string,
+    @Query('includeClosed') includeClosed?: string,
   ) {
     const filter = listTenantFilter(actor, tenantId);
-    return this.stores.list(filter, { includeClosed: includeClosed === "true" });
+    return this.stores.list(filter, {
+      includeClosed: includeClosed === 'true',
+    });
   }
 
-  @Get(":id")
-  @Roles("super_admin", "tenant_admin", "manager", "cashier")
+  @Get(':id')
+  @Roles('super_admin', 'tenant_admin', 'manager', 'cashier')
   async getById(
-    @Param("id", ParseUUIDPipe) id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @CurrentEmployee() actor: AuthenticatedEmployee,
   ) {
     const store = await this.stores.findById(id);
@@ -57,10 +76,10 @@ export class StoresController {
     return store;
   }
 
-  @Patch(":id")
-  @Roles("super_admin", "tenant_admin")
+  @Patch(':id')
+  @Roles('super_admin', 'tenant_admin')
   async update(
-    @Param("id", ParseUUIDPipe) id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateStoreDto,
     @CurrentEmployee() actor: AuthenticatedEmployee,
   ) {
@@ -70,10 +89,10 @@ export class StoresController {
     this.audit.record({
       actor,
       tenantId: store.tenantId,
-      action: "store.updated",
-      entityType: "store",
+      action: 'store.updated',
+      entityType: 'store',
       entityId: id,
-      details: { fields: Object.keys(dto) },
+      details: { fields: definedKeys(dto), changes: definedEntries(dto) },
     });
     return updated;
   }

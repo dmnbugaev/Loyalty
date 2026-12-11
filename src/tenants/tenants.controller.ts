@@ -1,12 +1,24 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post } from "@nestjs/common";
-import { AuditService } from "../audit/audit.service.js";
-import { CurrentEmployee, type AuthenticatedEmployee } from "../auth/decorators/current-employee.decorator.js";
-import { Roles } from "../auth/decorators/roles.decorator.js";
-import { assertTenantAccess } from "../common/tenant-scope.js";
-import { CreateTenantDto, UpdateTenantDto } from "./dto/tenant.dto.js";
-import { TenantsService } from "./tenants.service.js";
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+} from '@nestjs/common';
+import { AuditService } from '../audit/audit.service.js';
+import { definedKeys } from '../audit/audit-details.js';
+import {
+  CurrentEmployee,
+  type AuthenticatedEmployee,
+} from '../auth/decorators/current-employee.decorator.js';
+import { Roles } from '../auth/decorators/roles.decorator.js';
+import { assertTenantAccess } from '../common/tenant-scope.js';
+import { CreateTenantDto, UpdateTenantDto } from './dto/tenant.dto.js';
+import { TenantsService } from './tenants.service.js';
 
-@Controller("tenants")
+@Controller('tenants')
 export class TenantsController {
   constructor(
     private readonly tenants: TenantsService,
@@ -14,7 +26,7 @@ export class TenantsController {
   ) {}
 
   @Post()
-  @Roles("super_admin")
+  @Roles('super_admin')
   async create(
     @Body() dto: CreateTenantDto,
     @CurrentEmployee() actor: AuthenticatedEmployee,
@@ -22,28 +34,30 @@ export class TenantsController {
     const tenant = await this.tenants.create(dto);
     this.audit.record({
       actor,
-      action: "tenant.created",
-      entityType: "tenant",
+      action: 'tenant.created',
+      entityType: 'tenant',
       entityId: tenant.id,
-      details: { slug: tenant.slug },
+      details: { slug: tenant.slug, name: tenant.name },
     });
     return tenant;
   }
 
   @Get()
-  @Roles("super_admin", "tenant_admin", "manager")
+  @Roles('super_admin', 'tenant_admin', 'manager')
   async list(@CurrentEmployee() actor: AuthenticatedEmployee) {
     const rows = await this.tenants.list();
     // Tenant employees see only their own network.
     return rows
-      .filter((row) => actor.role === "super_admin" || row.id === actor.tenantId)
+      .filter(
+        (row) => actor.role === 'super_admin' || row.id === actor.tenantId,
+      )
       .map((row) => ({ ...row, settings: row.settings }));
   }
 
-  @Get(":id")
-  @Roles("super_admin", "tenant_admin", "manager")
+  @Get(':id')
+  @Roles('super_admin', 'tenant_admin', 'manager')
   async getById(
-    @Param("id", ParseUUIDPipe) id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @CurrentEmployee() actor: AuthenticatedEmployee,
   ) {
     const row = await this.tenants.findById(id);
@@ -51,10 +65,10 @@ export class TenantsController {
     return row;
   }
 
-  @Patch(":id")
-  @Roles("super_admin")
+  @Patch(':id')
+  @Roles('super_admin')
   async update(
-    @Param("id", ParseUUIDPipe) id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateTenantDto,
     @CurrentEmployee() actor: AuthenticatedEmployee,
   ) {
@@ -62,10 +76,19 @@ export class TenantsController {
     this.audit.record({
       actor,
       tenantId: tenant.id,
-      action: "tenant.updated",
-      entityType: "tenant",
+      action: 'tenant.updated',
+      entityType: 'tenant',
       entityId: tenant.id,
-      details: { fields: Object.keys(dto) },
+      details: {
+        fields: definedKeys(dto),
+        // Scalar values are logged verbatim; for settings only the keys are
+        // recorded so future sensitive settings never land in the log.
+        ...(dto.name !== undefined ? { name: dto.name } : {}),
+        ...(dto.status !== undefined ? { status: dto.status } : {}),
+        ...(dto.settings !== undefined
+          ? { settingsKeys: Object.keys(dto.settings) }
+          : {}),
+      },
     });
     return tenant;
   }

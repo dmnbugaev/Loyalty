@@ -156,6 +156,19 @@ BEGIN
 COMMIT
 ```
 
+Этап 3 — отмена до привязки к покупке:
+BEGIN
+  1. SELECT request FOR UPDATE; pending_verification → cancelled без проводки
+  2. Для confirmed проверить purchase_id IS NULL; иначе отказ, нужен возврат по чеку
+  3. SELECT account FOR UPDATE; найти исходную redemption-проводку
+  4. INSERT ledger_entries (adjustment, +points, related_entry_id = redemption)
+     + новая активная партия point_lots по ADR 0007
+  5. UPDATE accounts, request → cancelled
+COMMIT
+
+Блокировки request → account сериализуют подтверждение и отмену. Повторная или
+параллельная отмена видит статус cancelled и не создаёт вторую компенсацию.
+
 Одновременные списания двух кассиров: обе заявки могут получить коды, но
 проводки сериализуются блокировкой счёта; вторая упрётся в
 `balance < points_requested` и завершится безопасным отказом. Повтор POST —

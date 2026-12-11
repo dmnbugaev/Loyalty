@@ -1,7 +1,7 @@
-import { Inject, Injectable, Logger } from "@nestjs/common";
-import { DB, type Db } from "../database/database.module.js";
-import { auditLogs } from "../database/schema.js";
-import type { AuthenticatedEmployee } from "../auth/decorators/current-employee.decorator.js";
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { DB, type Db } from '../database/database.module.js';
+import { auditLogs } from '../database/schema.js';
+import type { AuthenticatedEmployee } from '../auth/decorators/current-employee.decorator.js';
 
 export type AuditActor = AuthenticatedEmployee | { system: true };
 
@@ -10,7 +10,8 @@ export interface AuditEntry {
   actor: AuditActor;
   action: string;
   entityType?: string;
-  entityId?: string;
+  /** uuid column; global (cross-tenant) actions keep it null. */
+  entityId?: string | null;
   details?: unknown;
   ip?: string;
 }
@@ -27,8 +28,9 @@ export class AuditService {
    * Ledger operations write audit rows inside their transaction instead.
    */
   record(entry: AuditEntry): void {
-    const actorId = "system" in entry.actor ? null : entry.actor.id;
-    const actorType: "employee" | "system" = "system" in entry.actor ? "system" : "employee";
+    const actorId = 'system' in entry.actor ? null : entry.actor.id;
+    const actorType: 'employee' | 'system' =
+      'system' in entry.actor ? 'system' : 'employee';
     void this.db
       .insert(auditLogs)
       .values({
@@ -43,7 +45,7 @@ export class AuditService {
       })
       .catch((error: unknown) => {
         this.logger.error(
-          `audit write failed for ${entry.action}: ${error instanceof Error ? error.message : "unknown"}`,
+          `audit write failed for ${entry.action}: ${error instanceof Error ? error.message : 'unknown'}`,
         );
       });
   }

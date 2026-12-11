@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
-import AppLayout from "../components/AppLayout.vue";
-import AppIcon from "../components/AppIcon.vue";
-import Drawer from "../components/ui/Drawer.vue";
-import { api } from "../api.js";
-import { auth } from "../auth.js";
+import { onMounted, ref } from 'vue';
+import AppLayout from '../components/AppLayout.vue';
+import AppIcon from '../components/AppIcon.vue';
+import Drawer from '../components/ui/Drawer.vue';
+import { api } from '../api.js';
+import { auth } from '../auth.js';
 
 interface Employee {
   id: string;
@@ -15,66 +15,67 @@ interface Employee {
 }
 
 const employees = ref<Employee[]>([]);
-const error = ref("");
-const actionError = ref("");
+const error = ref('');
+const actionError = ref('');
 const drawerOpen = ref(false);
 
-const login = ref("");
-const fullName = ref("");
-const password = ref("");
-const role = ref("cashier");
+const login = ref('');
+const fullName = ref('');
+const password = ref('');
+const role = ref('cashier');
 const busy = ref(false);
 
 const roleLabel: Record<string, string> = {
-  super_admin: "суперадминистратор",
-  tenant_admin: "администратор сети",
-  manager: "менеджер",
-  cashier: "кассир",
+  super_admin: 'суперадминистратор',
+  tenant_admin: 'администратор сети',
+  manager: 'менеджер',
+  cashier: 'кассир',
 };
 
 async function load(): Promise<void> {
   try {
-    employees.value = await api.get<Employee[]>("/v1/employees");
+    employees.value = await api.get<Employee[]>('/v1/employees');
   } catch (e) {
-    error.value = e instanceof Error ? e.message : "Ошибка загрузки";
+    error.value = e instanceof Error ? e.message : 'Ошибка загрузки';
   }
 }
 
 onMounted(load);
 
-const canCreate = () => auth.user?.role === "super_admin" || auth.user?.role === "tenant_admin";
+const canCreate = () =>
+  auth.user?.role === 'super_admin' || auth.user?.role === 'tenant_admin';
 
 async function createEmployee(): Promise<void> {
-  actionError.value = "";
+  actionError.value = '';
   busy.value = true;
   try {
-    await api.post("/v1/employees", {
+    await api.post('/v1/employees', {
       login: login.value,
       fullName: fullName.value,
       password: password.value,
-      role: auth.user?.role === "super_admin" ? role.value : role.value,
+      role: auth.user?.role === 'super_admin' ? role.value : role.value,
     });
     drawerOpen.value = false;
-    login.value = "";
-    fullName.value = "";
-    password.value = "";
+    login.value = '';
+    fullName.value = '';
+    password.value = '';
     await load();
   } catch (e) {
-    actionError.value = e instanceof Error ? e.message : "Ошибка создания";
+    actionError.value = e instanceof Error ? e.message : 'Ошибка создания';
   } finally {
     busy.value = false;
   }
 }
 
 async function toggle(employee: Employee): Promise<void> {
-  actionError.value = "";
+  actionError.value = '';
   try {
     await api.patch(`/v1/employees/${employee.id}/status`, {
-      status: employee.status === "active" ? "disabled" : "active",
+      status: employee.status === 'active' ? 'disabled' : 'active',
     });
     await load();
   } catch (e) {
-    actionError.value = e instanceof Error ? e.message : "Ошибка";
+    actionError.value = e instanceof Error ? e.message : 'Ошибка';
   }
 }
 </script>
@@ -110,33 +111,41 @@ async function toggle(employee: Employee): Promise<void> {
             <th>ФИО</th>
             <th>Логин</th>
             <th>Роль</th>
-            <th>Статус</th>
-            <th v-if="canCreate()"></th>
+            <th class="status-col">Статус</th>
+            <th v-if="canCreate()" class="actions-head">Действия</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="employee in employees" :key="employee.id">
-            <td style="display: flex; align-items: center; gap: 10px;">
-              <span class="avatar" style="width: 28px; height: 28px; font-size: 11px;" aria-hidden="true">
-                {{ employee.fullName.split(/\s+/).slice(0, 2).map((p) => p[0]?.toUpperCase() ?? "").join("") || "?" }}
+            <td>
+              <span class="cell-name">
+                <span class="avatar emp-avatar" aria-hidden="true">
+                  {{
+                    employee.fullName
+                      .split(/\s+/)
+                      .slice(0, 2)
+                      .map((p) => p[0]?.toUpperCase() ?? '')
+                      .join('') || '?'
+                  }}
+                </span>
+                <b>{{ employee.fullName }}</b>
               </span>
-              <b>{{ employee.fullName }}</b>
             </td>
             <td class="mono">{{ employee.login }}</td>
             <td>{{ roleLabel[employee.role] ?? employee.role }}</td>
-            <td>
+            <td class="status-col">
               <span class="chip" :class="employee.status">
-                {{ employee.status === "active" ? "работает" : "отключён" }}
+                {{ employee.status === 'active' ? 'работает' : 'отключён' }}
               </span>
             </td>
-            <td v-if="canCreate()" style="text-align: right;">
+            <td v-if="canCreate()" class="actions-cell">
               <button
                 v-if="employee.id !== auth.user?.id"
                 type="button"
-                class="link"
+                class="ghost row-btn"
                 @click="toggle(employee)"
               >
-                {{ employee.status === "active" ? "Отключить" : "Включить" }}
+                {{ employee.status === 'active' ? 'Отключить' : 'Включить' }}
               </button>
             </td>
           </tr>
@@ -148,7 +157,12 @@ async function toggle(employee: Employee): Promise<void> {
       Сотрудников нет
     </div>
 
-    <Drawer :open="drawerOpen" title="Новый сотрудник" subtitle="логин и пароль для входа в панель" @close="drawerOpen = false">
+    <Drawer
+      :open="drawerOpen"
+      title="Новый сотрудник"
+      subtitle="логин и пароль для входа в панель"
+      @close="drawerOpen = false"
+    >
       <form id="employee-form" @submit.prevent="createEmployee">
         <div class="grid-2">
           <div class="field">
@@ -163,23 +177,88 @@ async function toggle(employee: Employee): Promise<void> {
         <div class="grid-2">
           <div class="field">
             <label for="e-password">Пароль (мин. 8 символов)</label>
-            <input id="e-password" v-model="password" type="password" minlength="8" required />
+            <input
+              id="e-password"
+              v-model="password"
+              type="password"
+              minlength="8"
+              required
+            />
           </div>
           <div class="field">
             <label for="e-role">Роль</label>
             <select id="e-role" v-model="role">
               <option value="cashier">Кассир</option>
               <option value="manager">Менеджер</option>
-              <option v-if="auth.user?.role === 'super_admin'" value="tenant_admin">Администратор сети</option>
+              <option
+                v-if="auth.user?.role === 'super_admin'"
+                value="tenant_admin"
+              >
+                Администратор сети
+              </option>
             </select>
           </div>
         </div>
-        <div v-if="actionError" class="error-note" role="alert">{{ actionError }}</div>
+        <div v-if="actionError" class="error-note" role="alert">
+          {{ actionError }}
+        </div>
       </form>
       <template #foot>
-        <button type="button" class="ghost" @click="drawerOpen = false">Отмена</button>
-        <button type="submit" form="employee-form" :disabled="busy">{{ busy ? "Создаём…" : "Создать" }}</button>
+        <button type="button" class="ghost" @click="drawerOpen = false">
+          Отмена
+        </button>
+        <button type="submit" form="employee-form" :disabled="busy">
+          {{ busy ? 'Создаём…' : 'Создать' }}
+        </button>
       </template>
     </Drawer>
   </AppLayout>
 </template>
+
+<style scoped>
+/* primary controls — 44px hit area */
+.page-head .actions button {
+  min-height: 44px;
+}
+
+/* employee cell: avatar + name on a strict grid line */
+.cell-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.emp-avatar {
+  width: 32px;
+  height: 32px;
+  font-size: 11px;
+  flex: 0 0 auto;
+}
+
+/* uniform status chips */
+.status-col {
+  width: 1%;
+  white-space: nowrap;
+}
+table.list .chip {
+  min-width: 104px;
+  min-height: 24px;
+  justify-content: center;
+}
+
+/* row actions: same-size button, right aligned */
+.actions-head {
+  text-align: right;
+  width: 1%;
+  white-space: nowrap;
+}
+.actions-cell {
+  text-align: right;
+  white-space: nowrap;
+}
+.row-btn {
+  min-height: 36px;
+  padding: 6px 14px;
+  font-size: 13px;
+}
+</style>

@@ -12,15 +12,26 @@ import {
   Patch,
   Post,
   Query,
-} from "@nestjs/common";
-import { AuditService } from "../audit/audit.service.js";
-import { CurrentEmployee, type AuthenticatedEmployee } from "../auth/decorators/current-employee.decorator.js";
-import { Roles } from "../auth/decorators/roles.decorator.js";
-import { assertTenantAccess, listTenantFilter } from "../common/tenant-scope.js";
-import { CreateMemberDto, SetMemberStatusDto, UpdateMemberDto } from "./dto/member.dto.js";
-import { MembersService } from "./members.service.js";
+} from '@nestjs/common';
+import { AuditService } from '../audit/audit.service.js';
+import { definedEntries, definedKeys } from '../audit/audit-details.js';
+import {
+  CurrentEmployee,
+  type AuthenticatedEmployee,
+} from '../auth/decorators/current-employee.decorator.js';
+import { Roles } from '../auth/decorators/roles.decorator.js';
+import {
+  assertTenantAccess,
+  listTenantFilter,
+} from '../common/tenant-scope.js';
+import {
+  CreateMemberDto,
+  SetMemberStatusDto,
+  UpdateMemberDto,
+} from './dto/member.dto.js';
+import { MembersService } from './members.service.js';
 
-@Controller("members")
+@Controller('members')
 export class MembersController {
   constructor(
     private readonly membersService: MembersService,
@@ -28,40 +39,51 @@ export class MembersController {
   ) {}
 
   @Post()
-  @Roles("super_admin", "tenant_admin", "manager", "cashier")
+  @Roles('super_admin', 'tenant_admin', 'manager', 'cashier')
   @HttpCode(HttpStatus.CREATED)
   async create(
     @Body() dto: CreateMemberDto,
-    @Query("tenantId") tenantId: string | undefined,
+    @Query('tenantId') tenantId: string | undefined,
     @CurrentEmployee() actor: AuthenticatedEmployee,
   ) {
-    const targetTenant = actor.role === "super_admin" ? tenantId : (actor.tenantId as string);
+    const targetTenant =
+      actor.role === 'super_admin' ? tenantId : (actor.tenantId as string);
     if (!targetTenant) {
-      throw new NotFoundException("tenantId is required");
+      throw new NotFoundException('tenantId is required');
     }
-    const card = await this.membersService.create(dto, targetTenant, "admin_panel");
+    const card = await this.membersService.create(
+      dto,
+      targetTenant,
+      'admin_panel',
+    );
     this.audit.record({
       actor,
       tenantId: targetTenant,
-      action: "member.created",
-      entityType: "member",
+      action: 'member.created',
+      entityType: 'member',
       entityId: card.member.id,
-      details: { phone: card.member.phone, source: "admin_panel" },
+      details: {
+        phone: card.member.phone,
+        cardNumber: card.member.cardNumber,
+        firstName: card.member.firstName,
+        lastName: card.member.lastName,
+        source: 'admin_panel',
+      },
     });
     return card;
   }
 
-  @Get("search")
-  @Roles("super_admin", "tenant_admin", "manager", "cashier")
+  @Get('search')
+  @Roles('super_admin', 'tenant_admin', 'manager', 'cashier')
   async search(
     @CurrentEmployee() actor: AuthenticatedEmployee,
-    @Query("phone") phone?: string,
-    @Query("name") name?: string,
-    @Query("status") status?: "active" | "blocked",
-    @Query("card") card?: string,
-    @Query("tenantId") tenantId?: string,
-    @Query("page", new DefaultValuePipe(1), ParseIntPipe) page = 1,
-    @Query("limit", new DefaultValuePipe(20), ParseIntPipe) limit = 20,
+    @Query('phone') phone?: string,
+    @Query('name') name?: string,
+    @Query('status') status?: 'active' | 'blocked',
+    @Query('card') card?: string,
+    @Query('tenantId') tenantId?: string,
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
+    @Query('limit', new DefaultValuePipe(20), ParseIntPipe) limit = 20,
   ) {
     const cardNumber = card ? Number.parseInt(card, 10) : undefined;
     return this.membersService.search(listTenantFilter(actor, tenantId), {
@@ -74,10 +96,10 @@ export class MembersController {
     });
   }
 
-  @Get(":id")
-  @Roles("super_admin", "tenant_admin", "manager", "cashier")
+  @Get(':id')
+  @Roles('super_admin', 'tenant_admin', 'manager', 'cashier')
   async getById(
-    @Param("id", ParseUUIDPipe) id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @CurrentEmployee() actor: AuthenticatedEmployee,
   ) {
     const card = await this.membersService.findById(id);
@@ -85,10 +107,10 @@ export class MembersController {
     return card;
   }
 
-  @Patch(":id")
-  @Roles("super_admin", "tenant_admin", "manager")
+  @Patch(':id')
+  @Roles('super_admin', 'tenant_admin', 'manager')
   async update(
-    @Param("id", ParseUUIDPipe) id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateMemberDto,
     @CurrentEmployee() actor: AuthenticatedEmployee,
   ) {
@@ -98,18 +120,18 @@ export class MembersController {
     this.audit.record({
       actor,
       tenantId: card.member.tenantId,
-      action: "member.updated",
-      entityType: "member",
+      action: 'member.updated',
+      entityType: 'member',
       entityId: id,
-      details: { fields: Object.keys(dto) },
+      details: { fields: definedKeys(dto), changes: definedEntries(dto) },
     });
     return this.membersService.findById(id);
   }
 
-  @Patch(":id/status")
-  @Roles("super_admin", "tenant_admin")
+  @Patch(':id/status')
+  @Roles('super_admin', 'tenant_admin')
   async setStatus(
-    @Param("id", ParseUUIDPipe) id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: SetMemberStatusDto,
     @CurrentEmployee() actor: AuthenticatedEmployee,
   ) {
@@ -119,10 +141,10 @@ export class MembersController {
     this.audit.record({
       actor,
       tenantId: card.member.tenantId,
-      action: "member.status_changed",
-      entityType: "member",
+      action: 'member.status_changed',
+      entityType: 'member',
       entityId: id,
-      details: { status: dto.status },
+      details: { from: card.member.status, to: dto.status },
     });
     return { id, status: dto.status };
   }

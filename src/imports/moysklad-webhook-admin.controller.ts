@@ -8,17 +8,29 @@ import {
   ParseUUIDPipe,
   Post,
   Query,
-} from "@nestjs/common";
-import { IsBoolean, IsInt, IsOptional, IsString, IsUUID, Length, Max, Min } from "class-validator";
-import { AuditService } from "../audit/audit.service.js";
-import { CurrentEmployee, type AuthenticatedEmployee } from "../auth/decorators/current-employee.decorator.js";
-import { Roles } from "../auth/decorators/roles.decorator.js";
-import { resolveCreationTenant } from "../common/tenant-scope.js";
-import { TenantsService } from "../tenants/tenants.service.js";
-import { MoyskladCounterpartySyncService } from "./moysklad-counterparty-sync.service.js";
-import { MoySkladClient } from "./moysklad.client.js";
-import { MoyskladPollerService } from "./moysklad-poller.service.js";
-import { MoyskladStoreSyncService } from "./moysklad-store-sync.service.js";
+} from '@nestjs/common';
+import {
+  IsBoolean,
+  IsInt,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Length,
+  Max,
+  Min,
+} from 'class-validator';
+import { AuditService } from '../audit/audit.service.js';
+import {
+  CurrentEmployee,
+  type AuthenticatedEmployee,
+} from '../auth/decorators/current-employee.decorator.js';
+import { Roles } from '../auth/decorators/roles.decorator.js';
+import { resolveCreationTenant } from '../common/tenant-scope.js';
+import { TenantsService } from '../tenants/tenants.service.js';
+import { MoyskladCounterpartySyncService } from './moysklad-counterparty-sync.service.js';
+import { MoySkladClient } from './moysklad.client.js';
+import { MoyskladPollerService } from './moysklad-poller.service.js';
+import { MoyskladStoreSyncService } from './moysklad-store-sync.service.js';
 
 export class RegisterWebhooksDto {
   @IsOptional()
@@ -39,8 +51,8 @@ export class RegisterWebhooksDto {
  * Admin management of the outgoing MoySklad webhook subscriptions
  * (ADR 0008): register once the public URL exists, list, remove.
  */
-@Controller("moysklad/webhooks")
-@Roles("super_admin", "tenant_admin")
+@Controller('moysklad/webhooks')
+@Roles('super_admin', 'tenant_admin')
 export class MoyskladWebhookAdminController {
   constructor(
     private readonly moysklad: MoySkladClient,
@@ -55,42 +67,48 @@ export class MoyskladWebhookAdminController {
   ) {
     const tenantId = resolveCreationTenant(actor, dto.tenantId);
     const tenant = await this.tenants.findById(tenantId);
-    const perTenant = `MOYSKLAD_WEBHOOK_URL_BASE_${tenant.slug.toUpperCase().replace(/-/g, "_")}`;
+    const perTenant = `MOYSKLAD_WEBHOOK_URL_BASE_${tenant.slug.toUpperCase().replace(/-/g, '_')}`;
     const baseUrl =
-      dto.baseUrl?.trim() || process.env[perTenant] || process.env.MOYSKLAD_WEBHOOK_URL_BASE;
-    if (!baseUrl || !baseUrl.startsWith("https://")) {
+      dto.baseUrl?.trim() ||
+      process.env[perTenant] ||
+      process.env.MOYSKLAD_WEBHOOK_URL_BASE;
+    if (!baseUrl || !baseUrl.startsWith('https://')) {
       throw new NotFoundException(
-        "baseUrl обязателен (https) — передайте явно или задайте MOYSKLAD_WEBHOOK_URL_BASE",
+        'baseUrl обязателен (https) — передайте явно или задайте MOYSKLAD_WEBHOOK_URL_BASE',
       );
     }
     const result = await this.moysklad.registerWebhooks(tenant.slug, baseUrl);
     this.audit.record({
       tenantId,
       actor,
-      action: "moysklad.webhooks_register",
-      entityType: "tenant",
+      action: 'moysklad.webhooks_register',
+      entityType: 'tenant',
       entityId: tenantId,
-      details: { registered: result.registered, skipped: result.skipped, baseUrl },
+      details: {
+        registered: result.registered,
+        skipped: result.skipped,
+        baseUrl,
+      },
     });
     return result;
   }
 
   @Get()
   async list(
-    @Query("tenantId") tenantId: string | undefined,
+    @Query('tenantId') tenantId: string | undefined,
     @CurrentEmployee() actor: AuthenticatedEmployee,
   ) {
     const scope =
-      actor.role === "super_admin"
+      actor.role === 'super_admin'
         ? resolveCreationTenant(actor, tenantId)
         : (actor.tenantId as string);
     const tenant = await this.tenants.findById(scope);
     return { items: await this.moysklad.webhooksList(tenant.slug) };
   }
 
-  @Delete(":id")
+  @Delete(':id')
   async remove(
-    @Param("id", ParseUUIDPipe) id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: RegisterWebhooksDto,
     @CurrentEmployee() actor: AuthenticatedEmployee,
   ) {
@@ -100,8 +118,8 @@ export class MoyskladWebhookAdminController {
     this.audit.record({
       tenantId,
       actor,
-      action: "moysklad.webhooks_delete",
-      entityType: "moysklad_webhook",
+      action: 'moysklad.webhooks_delete',
+      entityType: 'moysklad_webhook',
       entityId: id,
     });
     return { removed: id };
@@ -113,8 +131,8 @@ export class MoyskladWebhookAdminController {
  * owner decision 29.11.2026). Runs over all active networks; safe to call
  * anytime — accrual idempotency anchors are the same as the webhook path.
  */
-@Controller("moysklad/poll")
-@Roles("super_admin", "tenant_admin")
+@Controller('moysklad/poll')
+@Roles('super_admin', 'tenant_admin')
 export class MoyskladPollAdminController {
   constructor(
     private readonly poller: MoyskladPollerService,
@@ -127,10 +145,13 @@ export class MoyskladPollAdminController {
     this.audit.record({
       actor,
       tenantId: actor.tenantId ?? null,
-      action: "moysklad.poll_run",
-      entityType: "tenant",
-      entityId: actor.tenantId ?? "all",
+      action: 'moysklad.poll_run',
+      entityType: 'tenant',
+      // Global run (super admin) has no tenant uuid — the scope lives in
+      // details; a non-uuid entityId would silently lose the row on insert.
+      entityId: actor.tenantId ?? null,
       details: {
+        scope: actor.tenantId ?? 'all',
         tenants: report.tenants.map((t) => ({
           slug: t.slug,
           counterparties: t.counterparties,
@@ -166,8 +187,8 @@ export class LinkCounterpartiesDto {
  * The prerequisite for poller accruals over an existing base (ProHook's
  * Teyca cutover, ADR 0013 step 3).
  */
-@Controller("moysklad/counterparties")
-@Roles("super_admin", "tenant_admin")
+@Controller('moysklad/counterparties')
+@Roles('super_admin', 'tenant_admin')
 export class MoyskladCounterpartyAdminController {
   constructor(
     private readonly sync: MoyskladCounterpartySyncService,
@@ -175,7 +196,7 @@ export class MoyskladCounterpartyAdminController {
     private readonly audit: AuditService,
   ) {}
 
-  @Post("link")
+  @Post('link')
   async link(
     @Body() dto: LinkCounterpartiesDto,
     @CurrentEmployee() actor: AuthenticatedEmployee,
@@ -189,8 +210,8 @@ export class MoyskladCounterpartyAdminController {
     this.audit.record({
       tenantId,
       actor,
-      action: "moysklad.counterparty_link",
-      entityType: "tenant",
+      action: 'moysklad.counterparty_link',
+      entityType: 'tenant',
       entityId: tenantId,
       details: {
         dryRun: report.dryRun,
@@ -221,8 +242,8 @@ export class SyncStoresDto {
  * Loya stores by external_id, so sale documents from any warehouse resolve
  * to a store and accrue instead of being skipped ("store not mapped").
  */
-@Controller("moysklad/stores")
-@Roles("super_admin", "tenant_admin")
+@Controller('moysklad/stores')
+@Roles('super_admin', 'tenant_admin')
 export class MoyskladStoreSyncAdminController {
   constructor(
     private readonly sync: MoyskladStoreSyncService,
@@ -230,7 +251,7 @@ export class MoyskladStoreSyncAdminController {
     private readonly audit: AuditService,
   ) {}
 
-  @Post("sync")
+  @Post('sync')
   async run(
     @Body() dto: SyncStoresDto,
     @CurrentEmployee() actor: AuthenticatedEmployee,
@@ -241,8 +262,8 @@ export class MoyskladStoreSyncAdminController {
     this.audit.record({
       tenantId,
       actor,
-      action: "moysklad.store_sync",
-      entityType: "tenant",
+      action: 'moysklad.store_sync',
+      entityType: 'tenant',
       entityId: tenantId,
       details: {
         dryRun: report.dryRun,

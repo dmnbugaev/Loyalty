@@ -1,25 +1,25 @@
 <script setup lang="ts">
-import { ref } from "vue";
-import { useRoute, useRouter } from "vue-router";
-import AppIcon from "../components/AppIcon.vue";
-import { login } from "../auth.js";
+import { shallowRef } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+import AppIcon from '../components/AppIcon.vue';
+import { login } from '../auth.js';
 
 const router = useRouter();
 const route = useRoute();
-const loginName = ref("");
-const password = ref("");
-const showPassword = ref(false);
-const error = ref("");
-const busy = ref(false);
+const loginName = shallowRef('');
+const password = shallowRef('');
+const showPassword = shallowRef(false);
+const error = shallowRef('');
+const busy = shallowRef(false);
 
 async function submit(): Promise<void> {
-  error.value = "";
+  error.value = '';
   busy.value = true;
   try {
     await login(loginName.value.trim(), password.value);
-    void router.push((route.query.back as string) ?? "/");
+    void router.push((route.query.back as string) ?? '/');
   } catch (e) {
-    error.value = e instanceof Error ? e.message : "Не удалось войти";
+    error.value = e instanceof Error ? e.message : 'Не удалось войти';
   } finally {
     busy.value = false;
   }
@@ -60,7 +60,12 @@ async function submit(): Promise<void> {
         <p>Учётная запись сотрудника сети</p>
         <div class="field">
           <label for="login">Логин</label>
-          <input id="login" v-model="loginName" autocomplete="username" required />
+          <input
+            id="login"
+            v-model="loginName"
+            autocomplete="username"
+            required
+          />
         </div>
         <div class="field">
           <label for="password">Пароль</label>
@@ -70,24 +75,28 @@ async function submit(): Promise<void> {
               v-model="password"
               :type="showPassword ? 'text' : 'password'"
               autocomplete="current-password"
+              :aria-invalid="Boolean(error)"
+              :aria-describedby="error ? 'login-error' : undefined"
               required
             />
             <button
               type="button"
               class="password-toggle"
               :aria-label="showPassword ? 'Скрыть пароль' : 'Показать пароль'"
+              :aria-pressed="showPassword"
+              :title="showPassword ? 'Скрыть пароль' : 'Показать пароль'"
               @click="showPassword = !showPassword"
             >
-              {{ showPassword ? "Скрыть" : "Показать" }}
+              <AppIcon :name="showPassword ? 'eyeOff' : 'eye'" :size="20" />
             </button>
           </div>
         </div>
-        <div v-if="error" class="error-note" role="alert">
+        <div v-if="error" id="login-error" class="error-note" role="alert">
           <AppIcon name="alert" :size="15" />
           {{ error }}
         </div>
         <button type="submit" :disabled="busy">
-          {{ busy ? "Входим…" : "Войти" }}
+          {{ busy ? 'Входим…' : 'Войти' }}
           <AppIcon v-if="!busy" name="chevronRight" :size="16" />
         </button>
       </form>

@@ -10,20 +10,27 @@ import {
   Patch,
   Post,
   Query,
-} from "@nestjs/common";
-import { AuditService } from "../audit/audit.service.js";
-import { CurrentEmployee, type AuthenticatedEmployee } from "../auth/decorators/current-employee.decorator.js";
-import { Roles } from "../auth/decorators/roles.decorator.js";
-import { listTenantFilter, resolveCreationTenant } from "../common/tenant-scope.js";
-import { TenantsService } from "../tenants/tenants.service.js";
+} from '@nestjs/common';
+import { AuditService } from '../audit/audit.service.js';
+import { definedEntries, definedKeys } from '../audit/audit-details.js';
+import {
+  CurrentEmployee,
+  type AuthenticatedEmployee,
+} from '../auth/decorators/current-employee.decorator.js';
+import { Roles } from '../auth/decorators/roles.decorator.js';
+import {
+  listTenantFilter,
+  resolveCreationTenant,
+} from '../common/tenant-scope.js';
+import { TenantsService } from '../tenants/tenants.service.js';
 import {
   CreatePromotionDto,
   SetPromotionStatusDto,
   UpdatePromotionDto,
-} from "./dto/promotion.dto.js";
-import { PromotionsService } from "./promotions.service.js";
+} from './dto/promotion.dto.js';
+import { PromotionsService } from './promotions.service.js';
 
-@Controller("promotions")
+@Controller('promotions')
 export class PromotionsController {
   constructor(
     private readonly promotionsService: PromotionsService,
@@ -32,46 +39,60 @@ export class PromotionsController {
   ) {}
 
   @Post()
-  @Roles("super_admin", "tenant_admin")
+  @Roles('super_admin', 'tenant_admin')
   async create(
     @Body() dto: CreatePromotionDto,
-    @Query("tenantId") tenantId: string | undefined,
+    @Query('tenantId') tenantId: string | undefined,
     @CurrentEmployee() actor: AuthenticatedEmployee,
   ) {
     const targetTenant = resolveCreationTenant(actor, tenantId);
     await this.tenants.findById(targetTenant);
-    const promotion = await this.promotionsService.create(dto, targetTenant, actor.id);
+    const promotion = await this.promotionsService.create(
+      dto,
+      targetTenant,
+      actor.id,
+    );
     this.audit.record({
       actor,
       tenantId: targetTenant,
-      action: "promotion.created",
-      entityType: "promotion",
+      action: 'promotion.created',
+      entityType: 'promotion',
       entityId: promotion.id,
-      details: { title: promotion.title },
+      details: {
+        title: promotion.title,
+        status: promotion.status,
+        startsAt: promotion.startsAt,
+        endsAt: promotion.endsAt,
+        priority: promotion.priority,
+        ruleTypes: promotion.rules.map((rule) => rule.ruleType),
+      },
     });
     return promotion;
   }
 
-  @Get("slots")
-  @Roles("super_admin", "tenant_admin", "manager")
-  async slots(): Promise<ReturnType<PromotionsService["slotsReport"]>> {
+  @Get('slots')
+  @Roles('super_admin', 'tenant_admin', 'manager')
+  async slots(): Promise<ReturnType<PromotionsService['slotsReport']>> {
     return this.promotionsService.slotsReport();
   }
 
   @Get()
-  @Roles("super_admin", "tenant_admin", "manager")
+  @Roles('super_admin', 'tenant_admin', 'manager')
   async list(
     @CurrentEmployee() actor: AuthenticatedEmployee,
-    @Query("tenantId") tenantId?: string,
-    @Query("status") status?: string,
+    @Query('tenantId') tenantId?: string,
+    @Query('status') status?: string,
   ) {
-    return this.promotionsService.list(listTenantFilter(actor, tenantId), status);
+    return this.promotionsService.list(
+      listTenantFilter(actor, tenantId),
+      status,
+    );
   }
 
-  @Get(":id")
-  @Roles("super_admin", "tenant_admin", "manager")
+  @Get(':id')
+  @Roles('super_admin', 'tenant_admin', 'manager')
   async getById(
-    @Param("id", ParseUUIDPipe) id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @CurrentEmployee() actor: AuthenticatedEmployee,
   ) {
     const promotion = await this.promotionsService.findById(id);
@@ -79,10 +100,10 @@ export class PromotionsController {
     return promotion;
   }
 
-  @Patch(":id")
-  @Roles("super_admin", "tenant_admin")
+  @Patch(':id')
+  @Roles('super_admin', 'tenant_admin')
   async update(
-    @Param("id", ParseUUIDPipe) id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdatePromotionDto,
     @CurrentEmployee() actor: AuthenticatedEmployee,
   ) {
@@ -92,19 +113,23 @@ export class PromotionsController {
     this.audit.record({
       actor,
       tenantId: promotion.tenantId,
-      action: "promotion.updated",
-      entityType: "promotion",
+      action: 'promotion.updated',
+      entityType: 'promotion',
       entityId: id,
-      details: { fields: Object.keys(dto), version: updated.version },
+      details: {
+        fields: definedKeys(dto),
+        changes: definedEntries(dto),
+        version: updated.version,
+      },
     });
     return updated;
   }
 
-  @Patch(":id/status")
+  @Patch(':id/status')
   @HttpCode(HttpStatus.OK)
-  @Roles("super_admin", "tenant_admin")
+  @Roles('super_admin', 'tenant_admin')
   async setStatus(
-    @Param("id", ParseUUIDPipe) id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: SetPromotionStatusDto,
     @CurrentEmployee() actor: AuthenticatedEmployee,
   ) {
@@ -114,18 +139,18 @@ export class PromotionsController {
     this.audit.record({
       actor,
       tenantId: promotion.tenantId,
-      action: "promotion.status_changed",
-      entityType: "promotion",
+      action: 'promotion.status_changed',
+      entityType: 'promotion',
       entityId: id,
       details: { from: promotion.status, to: dto.status },
     });
     return updated;
   }
 
-  @Post(":id/clone")
-  @Roles("super_admin", "tenant_admin")
+  @Post(':id/clone')
+  @Roles('super_admin', 'tenant_admin')
   async clone(
-    @Param("id", ParseUUIDPipe) id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @CurrentEmployee() actor: AuthenticatedEmployee,
   ) {
     const source = await this.promotionsService.findById(id);
@@ -134,17 +159,17 @@ export class PromotionsController {
     this.audit.record({
       actor,
       tenantId: source.tenantId,
-      action: "promotion.cloned",
-      entityType: "promotion",
+      action: 'promotion.cloned',
+      entityType: 'promotion',
       entityId: cloned.id,
-      details: { sourceId: id },
+      details: { sourceId: id, sourceTitle: source.title, title: cloned.title },
     });
     return cloned;
   }
 
   private assertAccess(actor: AuthenticatedEmployee, tenantId: string): void {
-    if (actor.role !== "super_admin" && actor.tenantId !== tenantId) {
-      throw new NotFoundException("Promotion not found");
+    if (actor.role !== 'super_admin' && actor.tenantId !== tenantId) {
+      throw new NotFoundException('Promotion not found');
     }
   }
 }

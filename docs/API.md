@@ -140,7 +140,7 @@ POST /v1/integrations/bot/identity-requests
 | Операции (журнал) | `GET /v1/admin/operations?from&to&storeId&action&q&page`, `GET /v1/admin/operations/export` | tenant_admin+ (manager тоже) |
 | RFM | `GET /v1/admin/rfm`, `GET /v1/admin/rfm/members?segment`, `GET/POST /v1/admin/rfm/settings` | чтение tenant_admin+ (manager тоже), настройки tenant_admin+ |
 | Сверка | `GET /v1/admin/reconciliation` | tenant_admin+ |
-| Аудит | `GET /v1/audit-logs?action&entityType&page` | tenant_admin+ |
+| Аудит | `GET /v1/audit-logs?action&entityType&page` (`action` — по части имени; строки включают `actor` с логином и ФИО сотрудника) | tenant_admin+ |
 | Здоровье | `GET /health` (без префикса, public) | — |
 
 ## Сценарий списания (главный)
@@ -163,6 +163,10 @@ POST /v1/integrations/bot/identity-requests
    попытка доставки не удалась — outbox может ретраить; причина в
    `lastError`). РМК поллит этот эндпоинт и показывает кассиру, если код
    не доходит.
+5. `POST /v1/ops/redemptions/:id/cancel` отменяет pending-заявку без проводки.
+   Для confirmed, ещё не связанной с покупкой, в той же транзакции создаётся
+   компенсирующая `adjustment +points` с `related_entry_id`; после привязки к
+   покупке отмена отклоняется — баллы возвращаются через возврат по чеку.
 
 ## Правила начисления/списания (v1)
 
@@ -274,6 +278,12 @@ POST /v1/ops/accruals
 чтобы возврат вернул покупателю списанные баллы. Продажа «на сумму» без
 номера чека получает сгенерированный `externalRef` (`РМК-…`), чтобы покупка
 существовала и была доступна для возврата.
+
+Для retry РМК сохраняет один `externalRef` и один `idempotencyKey` на всю
+логическую продажу. Проверка idempotency выполняется в транзакции под блокировкой
+счёта: повтор или параллельный запрос возвращает исходный результат и не создаёт
+вторую покупку, проводку или изменение статистики. Ключ привязан к счёту; попытка
+использовать его для другого покупателя отклоняется с 409.
 
 ### Покупки покупателя (выбор чека в РМК «Возврат»)
 
