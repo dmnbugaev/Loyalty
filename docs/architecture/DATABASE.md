@@ -127,9 +127,29 @@ BEGIN
   6. INSERT INTO ledger_entries (accrual, +points, before, after,
      idempotency_key, rule_snapshot) + INSERT point_lots (партия, ADR 0007)
   7. UPDATE accounts SET balance_points = after
-  8. INSERT audit_logs
+  8. INSERT audit_logs (ledger + promotion.accrual_applied для каждой акции,
+     event_key = ledger_entry:promotion)
+  9. INSERT promotion_applications + outbox points.*
 COMMIT
 ```
+
+Выбор акций выполняется на `purchasedAt`, а не на время обработки чека.
+Повреждённые legacy-правила исключаются до стекинга и аудируются как
+`promotion.rule_rejected`; продажа использует валидные правила.
+
+### Применение скидки МойСклад
+
+```
+1. Получить документ и выбрать discount_percent на doc.moment
+2. Recompute-and-diff позиций (без HTTP внутри DB transaction)
+3. PUT только изменённых позиций; ошибка → promotion.discount_failed
+   + outbox moysklad.discount_apply, БЕЗ начисления
+4. Перечитать итог и записать promotion.discount_applied (event_key)
+5. Начисление на фактическую сумму обычной ledger-транзакцией
+```
+
+Outbox повторяет весь `syncSaleDoc`, поэтому частичный patch сходится без
+двойной скидки. После failed возможен tenant-scoped ручной retry.
 
 ### Списание (с подтверждением кодом)
 
