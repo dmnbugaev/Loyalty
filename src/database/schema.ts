@@ -833,12 +833,15 @@ export const auditLogs = pgTable(
     entityType: text(),
     entityId: uuid(),
     details: jsonb(),
+    eventKey: text(),
     ip: text(),
     createdAt: createdAt(),
   },
   (t) => [
     index("audit_logs_tenant_created_idx").on(t.tenantId, t.createdAt),
     index("audit_logs_entity_idx").on(t.entityType, t.entityId),
+    index("audit_logs_entity_created_idx").on(t.entityType, t.entityId, t.createdAt),
+    uniqueIndex("audit_logs_event_key_key").on(t.eventKey).where(sql`${t.eventKey} is not null`),
     check("audit_logs_actor_type", sql`${t.actorType} in ('employee', 'system', 'member')`),
   ],
 );
@@ -901,6 +904,7 @@ export const outboxEvents = pgTable(
     id: id(),
     eventType: text().notNull(),
     payload: jsonb().notNull(),
+    dedupeKey: text(),
     status: text().notNull().default("pending"),
     attempts: integer().notNull().default(0),
     nextAttemptAt: timestamp({ withTimezone: true, mode: "date" }).notNull().defaultNow(),
@@ -910,6 +914,9 @@ export const outboxEvents = pgTable(
   },
   (t) => [
     index("outbox_events_status_next_idx").on(t.status, t.nextAttemptAt),
+    uniqueIndex("outbox_events_dedupe_active_key").on(t.dedupeKey).where(
+      sql`${t.dedupeKey} is not null and ${t.status} in ('pending', 'processing', 'failed')`,
+    ),
     check(
       "outbox_events_status",
       sql`${t.status} in ('pending', 'processing', 'sent', 'failed')`,

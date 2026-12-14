@@ -4,6 +4,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Ip,
   NotFoundException,
   Param,
   ParseUUIDPipe,
@@ -11,8 +12,6 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
-import { AuditService } from '../audit/audit.service.js';
-import { definedEntries, definedKeys } from '../audit/audit-details.js';
 import {
   CurrentEmployee,
   type AuthenticatedEmployee,
@@ -25,6 +24,7 @@ import {
 import { TenantsService } from '../tenants/tenants.service.js';
 import {
   CreatePromotionDto,
+  PromotionListQueryDto,
   SetPromotionStatusDto,
   UpdatePromotionDto,
 } from './dto/promotion.dto.js';
@@ -35,7 +35,6 @@ export class PromotionsController {
   constructor(
     private readonly promotionsService: PromotionsService,
     private readonly tenants: TenantsService,
-    private readonly audit: AuditService,
   ) {}
 
   @Post()
@@ -44,30 +43,11 @@ export class PromotionsController {
     @Body() dto: CreatePromotionDto,
     @Query('tenantId') tenantId: string | undefined,
     @CurrentEmployee() actor: AuthenticatedEmployee,
+    @Ip() ip: string,
   ) {
     const targetTenant = resolveCreationTenant(actor, tenantId);
     await this.tenants.findById(targetTenant);
-    const promotion = await this.promotionsService.create(
-      dto,
-      targetTenant,
-      actor.id,
-    );
-    this.audit.record({
-      actor,
-      tenantId: targetTenant,
-      action: 'promotion.created',
-      entityType: 'promotion',
-      entityId: promotion.id,
-      details: {
-        title: promotion.title,
-        status: promotion.status,
-        startsAt: promotion.startsAt,
-        endsAt: promotion.endsAt,
-        priority: promotion.priority,
-        ruleTypes: promotion.rules.map((rule) => rule.ruleType),
-      },
-    });
-    return promotion;
+    return this.promotionsService.create(dto, targetTenant, actor.id, { actor, ip });
   }
 
   @Get('slots')
@@ -80,12 +60,11 @@ export class PromotionsController {
   @Roles('super_admin', 'tenant_admin', 'manager')
   async list(
     @CurrentEmployee() actor: AuthenticatedEmployee,
-    @Query('tenantId') tenantId?: string,
-    @Query('status') status?: string,
+    @Query() query: PromotionListQueryDto,
   ) {
     return this.promotionsService.list(
-      listTenantFilter(actor, tenantId),
-      status,
+      listTenantFilter(actor, query.tenantId),
+      query.status,
     );
   }
 
@@ -106,23 +85,11 @@ export class PromotionsController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdatePromotionDto,
     @CurrentEmployee() actor: AuthenticatedEmployee,
+    @Ip() ip: string,
   ) {
     const promotion = await this.promotionsService.findById(id);
     this.assertAccess(actor, promotion.tenantId);
-    const updated = await this.promotionsService.update(id, dto);
-    this.audit.record({
-      actor,
-      tenantId: promotion.tenantId,
-      action: 'promotion.updated',
-      entityType: 'promotion',
-      entityId: id,
-      details: {
-        fields: definedKeys(dto),
-        changes: definedEntries(dto),
-        version: updated.version,
-      },
-    });
-    return updated;
+    return this.promotionsService.update(id, dto, { actor, ip });
   }
 
   @Patch(':id/status')
@@ -132,19 +99,11 @@ export class PromotionsController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: SetPromotionStatusDto,
     @CurrentEmployee() actor: AuthenticatedEmployee,
+    @Ip() ip: string,
   ) {
     const promotion = await this.promotionsService.findById(id);
     this.assertAccess(actor, promotion.tenantId);
-    const updated = await this.promotionsService.setStatus(id, dto.status);
-    this.audit.record({
-      actor,
-      tenantId: promotion.tenantId,
-      action: 'promotion.status_changed',
-      entityType: 'promotion',
-      entityId: id,
-      details: { from: promotion.status, to: dto.status },
-    });
-    return updated;
+    return this.promotionsService.setStatus(id, dto.status, { actor, ip });
   }
 
   @Post(':id/clone')
@@ -152,19 +111,11 @@ export class PromotionsController {
   async clone(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentEmployee() actor: AuthenticatedEmployee,
+    @Ip() ip: string,
   ) {
     const source = await this.promotionsService.findById(id);
     this.assertAccess(actor, source.tenantId);
-    const cloned = await this.promotionsService.clone(id);
-    this.audit.record({
-      actor,
-      tenantId: source.tenantId,
-      action: 'promotion.cloned',
-      entityType: 'promotion',
-      entityId: cloned.id,
-      details: { sourceId: id, sourceTitle: source.title, title: cloned.title },
-    });
-    return cloned;
+    return this.promotionsService.clone(id, { actor, ip });
   }
 
   private assertAccess(actor: AuthenticatedEmployee, tenantId: string): void {

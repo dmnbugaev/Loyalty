@@ -108,6 +108,29 @@ describe("Slot limit concurrency (BE-13) (e2e)", () => {
     expect(slots.body.used).toBe(1);
   });
 
+  it("records one activation-blocked event per scheduling episode", async () => {
+    const active = await createPromotion("Заняла слот");
+    await activate(active).expect(200);
+    const scheduled = await createPromotion("Ждёт слот", new Date(Date.now() - 60_000).toISOString());
+    await request(app.getHttpServer())
+      .patch(`/v1/promotions/${scheduled}/status`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "scheduled" })
+      .expect(200);
+
+    await promotions.runLifecycleSweep();
+    await promotions.runLifecycleSweep();
+    const rows = await request(app.getHttpServer())
+      .get(`/v1/audit-logs?action=promotion.activation_blocked&entityId=${scheduled}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .expect(200);
+    expect(rows.body.total).toBe(1);
+    expect(rows.body.items[0]).toMatchObject({
+      actorType: "system",
+      details: { reason: "active_slot_limit", to: "active" },
+    });
+  });
+
   async function createPromotion(title: string, startsAt?: string): Promise<string> {
     const created = await request(app.getHttpServer())
       .post("/v1/promotions")

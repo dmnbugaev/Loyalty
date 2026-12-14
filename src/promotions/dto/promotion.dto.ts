@@ -201,3 +201,14 @@ export class SetPromotionStatusDto {
   @IsIn(PROMOTION_STATUSES)
   status!: PromotionStatus;
 }
+
+
+export class PromotionListQueryDto {
+  @IsOptional()
+  @IsUUID()
+  tenantId?: string;
+
+  @IsOptional()
+  @IsIn(PROMOTION_STATUSES)
+  status?: PromotionStatus;
+}

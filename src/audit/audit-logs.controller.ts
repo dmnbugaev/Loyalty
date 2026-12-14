@@ -1,12 +1,14 @@
 import {
+  BadRequestException,
   Controller,
   DefaultValuePipe,
   Get,
   ParseIntPipe,
+  ParseUUIDPipe,
   Query,
 } from '@nestjs/common';
 import { Inject } from '@nestjs/common';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, lte, sql } from 'drizzle-orm';
 import {
   CurrentEmployee,
   type AuthenticatedEmployee,
@@ -26,6 +28,15 @@ function actionSubstring(action: string) {
   return sql`${auditLogs.action} ilike ${'%' + escaped + '%'} escape '\\'`;
 }
 
+function auditDate(value: string | undefined, field: "from" | "to"): Date | undefined {
+  if (value === undefined) return undefined;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    throw new BadRequestException(`${field} must be a valid ISO 8601 date`);
+  }
+  return date;
+}
+
 /**
  * Actor details are joined from employees for UI readability ("who exactly").
  * The audit row itself keeps only actorType/actorId — the join is a read-side
@@ -42,15 +53,25 @@ export class AuditLogsController {
     @CurrentEmployee() actor: AuthenticatedEmployee,
     @Query('tenantId') tenantId?: string,
     @Query('entityType') entityType?: string,
+    @Query('entityId', new ParseUUIDPipe({ optional: true })) entityId?: string,
+    @Query('actorId', new ParseUUIDPipe({ optional: true })) actorId?: string,
     @Query('action') action?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
     @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
     @Query('limit', new DefaultValuePipe(50), ParseIntPipe) limit = 50,
   ) {
     const tenant = listTenantFilter(actor, tenantId);
+    const fromDate = auditDate(from, 'from');
+    const toDate = auditDate(to, 'to');
     const conditions = [
       ...(tenant ? [eq(auditLogs.tenantId, tenant)] : []),
       ...(entityType ? [eq(auditLogs.entityType, entityType)] : []),
+      ...(entityId ? [eq(auditLogs.entityId, entityId)] : []),
+      ...(actorId ? [eq(auditLogs.actorId, actorId)] : []),
       ...(action ? [actionSubstring(action)] : []),
+      ...(fromDate ? [gte(auditLogs.createdAt, fromDate)] : []),
+      ...(toDate ? [lte(auditLogs.createdAt, toDate)] : []),
     ];
     const where = conditions.length > 0 ? and(...conditions) : undefined;
     const safeLimit = Math.min(200, Math.max(1, limit));

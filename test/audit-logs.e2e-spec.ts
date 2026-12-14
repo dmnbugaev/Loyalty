@@ -2,9 +2,12 @@ import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { App } from 'supertest/types.js';
+import postgres from 'postgres';
 import { AppModule } from '../src/app.module.js';
 import { RateLimitService } from '../src/auth/rate-limit.service.js';
 import { EmployeesService } from '../src/employees/employees.service.js';
+import { PromotionsService } from '../src/promotions/promotions.service.js';
+import { AuditService } from '../src/audit/audit.service.js';
 import { MOYSKLAD_FETCH } from '../src/imports/moysklad.client.js';
 import { TEYCA_FETCH } from '../src/integrations/teyca/teyca.client.js';
 import { signInitData } from '../src/integrations/telegram/initdata.js';
@@ -120,6 +123,7 @@ describe('Audit log «Журнал действий» (e2e)', () => {
   let app: INestApplication<App>;
   let employees: EmployeesService;
   let tenants: TenantsService;
+  let promotions: PromotionsService;
   let tenantId: string;
   let adminToken: string;
   let cashierToken: string;
@@ -148,6 +152,7 @@ describe('Audit log «Журнал действий» (e2e)', () => {
     app = await bootApp(moduleRef);
     employees = app.get(EmployeesService);
     tenants = app.get(TenantsService);
+    promotions = app.get(PromotionsService);
   });
 
   afterAll(async () => {
@@ -294,9 +299,11 @@ describe('Audit log «Журнал действий» (e2e)', () => {
 
     const created = await waitForAuditRow(app, adminToken, 'promotion.created');
     expect(created.details).toMatchObject({
-      title: 'Двойные баллы',
-      status: 'draft',
-      ruleTypes: ['accrual_percent'],
+      after: {
+        title: 'Двойные баллы',
+        status: 'draft',
+        rules: [{ ruleType: 'accrual_percent', parameters: { percent: 10 } }],
+      },
     });
 
     await request(app.getHttpServer())
@@ -306,9 +313,9 @@ describe('Audit log «Журнал действий» (e2e)', () => {
       .expect(200);
     const updated = await waitForAuditRow(app, adminToken, 'promotion.updated');
     expect(updated.details).toMatchObject({
-      fields: ['title'],
-      changes: { title: 'Тройные баллы' },
-      version: 2,
+      changedFields: ['title'],
+      before: { title: 'Двойные баллы', version: 1 },
+      after: { title: 'Тройные баллы', version: 2 },
     });
 
     await request(app.getHttpServer())
@@ -334,7 +341,7 @@ describe('Audit log «Журнал действий» (e2e)', () => {
     expect(cloned.details).toMatchObject({
       sourceId: promotion.body.id,
       sourceTitle: 'Тройные баллы',
-      title: 'Тройные баллы (копия)',
+      after: { title: 'Тройные баллы (копия)' },
     });
   });
 
@@ -508,5 +515,118 @@ describe('Audit log «Журнал действий» (e2e)', () => {
     expect(sync.entityType).toBe('tenant');
     expect(sync.entityId).toBeNull();
     expect(sync.details).toMatchObject({ scope: 'all' });
+  });
+
+  it('skips no-op versions, filters one promotion history and audits archive', async () => {
+    const promotion = await request(app.getHttpServer())
+      .post('/v1/promotions')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        title: 'Одно и то же',
+        rules: [{ ruleType: 'accrual_percent', parameters: { percent: 10 } }],
+      })
+      .expect(201);
+    const id = promotion.body.id as string;
+
+    const noop = await request(app.getHttpServer())
+      .patch(`/v1/promotions/${id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ title: 'Одно и то же' })
+      .expect(200);
+    expect(noop.body.version).toBe(1);
+    const noopRows = await request(app.getHttpServer())
+      .get('/v1/audit-logs?action=promotion.updated')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(noopRows.body.total).toBe(0);
+
+    await request(app.getHttpServer())
+      .patch(`/v1/promotions/${id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ title: 'Новое название' })
+      .expect(200);
+    const updated = await waitForAuditRow(app, adminToken, 'promotion.updated');
+
+    const filtered = await request(app.getHttpServer())
+      .get(`/v1/audit-logs?entityType=promotion&entityId=${id}&action=promotion.updated&actorId=${updated.actorId}&from=${encodeURIComponent(new Date(Date.now() - 60_000).toISOString())}&to=${encodeURIComponent(new Date(Date.now() + 60_000).toISOString())}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(filtered.body.total).toBe(1);
+    expect(filtered.body.items[0].details).toMatchObject({
+      before: { title: 'Одно и то же' },
+      after: { title: 'Новое название' },
+      changedFields: ['title'],
+    });
+    await request(app.getHttpServer())
+      .get(`/v1/audit-logs?entityId=${id}&from=not-a-date`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .patch(`/v1/promotions/${id}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'archived' })
+      .expect(200);
+    const archived = await waitForAuditRow(app, adminToken, 'promotion.archived');
+    expect(archived.details).toMatchObject({ from: 'draft', to: 'archived', reason: 'manual' });
+    await request(app.getHttpServer())
+      .patch(`/v1/promotions/${id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ title: 'Запрещено' })
+      .expect(409);
+  });
+
+  it('writes system audit for automatic activation and completion', async () => {
+    const promotion = await request(app.getHttpServer())
+      .post('/v1/promotions')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        title: 'Автоматическая',
+        startsAt: new Date(Date.now() - 60_000).toISOString(),
+        rules: [{ ruleType: 'accrual_percent', parameters: { percent: 10 } }],
+      })
+      .expect(201);
+    const id = promotion.body.id as string;
+    await request(app.getHttpServer())
+      .patch(`/v1/promotions/${id}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'scheduled' })
+      .expect(200);
+    await promotions.runLifecycleSweep();
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    await client`update promotions set ends_at = now() - interval '1 minute' where id = ${id}`;
+    await client.end();
+    await promotions.runLifecycleSweep();
+
+    const history = await request(app.getHttpServer())
+      .get(`/v1/audit-logs?entityType=promotion&entityId=${id}&action=promotion.status_changed&limit=20`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(history.body.total).toBe(3);
+    expect(history.body.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ actorType: 'system', details: expect.objectContaining({ to: 'active', reason: 'start_date_reached' }) }),
+        expect.objectContaining({ actorType: 'system', details: expect.objectContaining({ to: 'finished', reason: 'end_date_reached' }) }),
+      ]),
+    );
+  });
+
+  it('rolls back promotion creation when its required audit insert fails', async () => {
+    const audit = app.get(AuditService);
+    const spy = vi.spyOn(audit, 'recordTx').mockRejectedValueOnce(new Error('forced audit failure'));
+    await request(app.getHttpServer())
+      .post('/v1/promotions')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        title: 'Не должна сохраниться',
+        rules: [{ ruleType: 'accrual_percent', parameters: { percent: 10 } }],
+      })
+      .expect(500);
+    spy.mockRestore();
+    const list = await request(app.getHttpServer())
+      .get('/v1/promotions')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(list.body).toHaveLength(0);
   });
 });
