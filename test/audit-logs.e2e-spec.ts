@@ -548,7 +548,9 @@ describe('Audit log «Журнал действий» (e2e)', () => {
     const updated = await waitForAuditRow(app, adminToken, 'promotion.updated');
 
     const filtered = await request(app.getHttpServer())
-      .get(`/v1/audit-logs?entityType=promotion&entityId=${id}&action=promotion.updated&actorId=${updated.actorId}&from=${encodeURIComponent(new Date(Date.now() - 60_000).toISOString())}&to=${encodeURIComponent(new Date(Date.now() + 60_000).toISOString())}`)
+      .get(
+        `/v1/audit-logs?entityType=promotion&entityId=${id}&action=promotion.updated&actorId=${updated.actorId}&from=${encodeURIComponent(new Date(Date.now() - 60_000).toISOString())}&to=${encodeURIComponent(new Date(Date.now() + 60_000).toISOString())}`,
+      )
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(200);
     expect(filtered.body.total).toBe(1);
@@ -567,8 +569,16 @@ describe('Audit log «Журнал действий» (e2e)', () => {
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ status: 'archived' })
       .expect(200);
-    const archived = await waitForAuditRow(app, adminToken, 'promotion.archived');
-    expect(archived.details).toMatchObject({ from: 'draft', to: 'archived', reason: 'manual' });
+    const archived = await waitForAuditRow(
+      app,
+      adminToken,
+      'promotion.archived',
+    );
+    expect(archived.details).toMatchObject({
+      from: 'draft',
+      to: 'archived',
+      reason: 'manual',
+    });
     await request(app.getHttpServer())
       .patch(`/v1/promotions/${id}`)
       .set('Authorization', `Bearer ${adminToken}`)
@@ -599,21 +609,37 @@ describe('Audit log «Журнал действий» (e2e)', () => {
     await promotions.runLifecycleSweep();
 
     const history = await request(app.getHttpServer())
-      .get(`/v1/audit-logs?entityType=promotion&entityId=${id}&action=promotion.status_changed&limit=20`)
+      .get(
+        `/v1/audit-logs?entityType=promotion&entityId=${id}&action=promotion.status_changed&limit=20`,
+      )
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(200);
     expect(history.body.total).toBe(3);
     expect(history.body.items).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ actorType: 'system', details: expect.objectContaining({ to: 'active', reason: 'start_date_reached' }) }),
-        expect.objectContaining({ actorType: 'system', details: expect.objectContaining({ to: 'finished', reason: 'end_date_reached' }) }),
+        expect.objectContaining({
+          actorType: 'system',
+          details: expect.objectContaining({
+            to: 'active',
+            reason: 'start_date_reached',
+          }),
+        }),
+        expect.objectContaining({
+          actorType: 'system',
+          details: expect.objectContaining({
+            to: 'finished',
+            reason: 'end_date_reached',
+          }),
+        }),
       ]),
     );
   });
 
   it('rolls back promotion creation when its required audit insert fails', async () => {
     const audit = app.get(AuditService);
-    const spy = vi.spyOn(audit, 'recordTx').mockRejectedValueOnce(new Error('forced audit failure'));
+    const spy = vi
+      .spyOn(audit, 'recordTx')
+      .mockRejectedValueOnce(new Error('forced audit failure'));
     await request(app.getHttpServer())
       .post('/v1/promotions')
       .set('Authorization', `Bearer ${adminToken}`)

@@ -1,25 +1,23 @@
-import { Inject, Injectable, Logger } from "@nestjs/common";
-import { and, eq, inArray, isNull } from "drizzle-orm";
-import { AuditService } from "../audit/audit.service.js";
-import { DB, type Db } from "../database/database.module.js";
-import { moyskladProducts } from "../database/schema.js";
-import {
-  MoySkladClient,
-  type MsSalePosition,
-} from "./moysklad.client.js";
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { AuditService } from '../audit/audit.service.js';
+import { DB, type Db } from '../database/database.module.js';
+import { moyskladProducts } from '../database/schema.js';
+import { MoySkladClient, type MsSalePosition } from './moysklad.client.js';
 import {
   selectActiveDiscount,
   targetPositionPriceMinor,
   type DiscountPromotionSelection,
   type DiscountSelection,
   type RejectedDiscountPromotion,
-} from "../promotions/discount-engine.js";
+} from '../promotions/discount-engine.js';
 
-export const MOYSKLAD_DISCOUNT_APPLY_EVENT = "moysklad.discount_apply";
+export const MOYSKLAD_DISCOUNT_APPLY_EVENT = 'moysklad.discount_apply';
 
 function uuidFromHref(href: string | undefined): string | null {
   if (!href) return null;
-  const match = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.exec(href);
+  const match =
+    /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.exec(href);
   return match ? match[0] : null;
 }
 
@@ -51,8 +49,8 @@ export class DiscountApplyError extends Error {
     public readonly originalError: unknown,
     public readonly promotions: DiscountPromotionSelection[],
   ) {
-    super(originalError instanceof Error ? originalError.message : "unknown");
-    this.name = "DiscountApplyError";
+    super(originalError instanceof Error ? originalError.message : 'unknown');
+    this.name = 'DiscountApplyError';
   }
 }
 
@@ -68,7 +66,7 @@ export class MoyskladDiscountService {
 
   async applyForSaleDoc(
     tenant: { id: string; slug: string },
-    entity: "demand" | "retaildemand",
+    entity: 'demand' | 'retaildemand',
     docId: string,
     loyaStoreId: string,
     context: DiscountApplyContext = {},
@@ -81,11 +79,15 @@ export class MoyskladDiscountService {
       promotions: [],
       positions: [],
     });
-    if (process.env.MOYSKLAD_DISCOUNT_ENABLED === "false") {
-      return empty("discount patch disabled");
+    if (process.env.MOYSKLAD_DISCOUNT_ENABLED === 'false') {
+      return empty('discount patch disabled');
     }
 
-    let discount: DiscountSelection = { percent: 0, promotions: [], rejected: [] };
+    let discount: DiscountSelection = {
+      percent: 0,
+      promotions: [],
+      rejected: [],
+    };
     let changes: DiscountPositionChange[] = [];
     try {
       discount = await selectActiveDiscount(
@@ -95,20 +97,32 @@ export class MoyskladDiscountService {
         context.saleAt ?? new Date(),
       );
       await this.recordRejected(tenant.id, discount.rejected);
-      if (discount.percent <= 0) return empty("no active discount promotions");
+      if (discount.percent <= 0) return empty('no active discount promotions');
 
-      const doc = await this.moysklad.saleDocumentById(tenant.slug, entity, docId, "expand=positions");
-      if (!doc) throw new Error("sale document disappeared while applying discount");
+      const doc = await this.moysklad.saleDocumentById(
+        tenant.slug,
+        entity,
+        docId,
+        'expand=positions',
+      );
+      if (!doc)
+        throw new Error('sale document disappeared while applying discount');
       const positions = doc.positions?.rows ?? [];
-      if (positions.length === 0) throw new Error("sale document has no positions");
+      if (positions.length === 0)
+        throw new Error('sale document has no positions');
 
       const minPrices = await this.minPriceMap(tenant.id, positions);
       for (const position of positions) {
         const priceMinor = Math.round(Number(position.price ?? 0));
-        const currentMinor = Math.round(Number(position.discountedPrice ?? position.price ?? 0));
-        if (!Number.isFinite(priceMinor) || !Number.isFinite(currentMinor)) continue;
+        const currentMinor = Math.round(
+          Number(position.discountedPrice ?? position.price ?? 0),
+        );
+        if (!Number.isFinite(priceMinor) || !Number.isFinite(currentMinor))
+          continue;
         const assortmentId = uuidFromHref(position.assortment?.meta?.href);
-        const minPriceMinor = assortmentId ? (minPrices.get(assortmentId) ?? null) : null;
+        const minPriceMinor = assortmentId
+          ? (minPrices.get(assortmentId) ?? null)
+          : null;
         const target = targetPositionPriceMinor(
           priceMinor,
           currentMinor,
@@ -127,44 +141,71 @@ export class MoyskladDiscountService {
       }
 
       for (const change of changes) {
-        await this.moysklad.patchSalePosition(tenant.slug, entity, docId, change.positionId, {
-          discountedPrice: change.afterMinor,
-        });
+        await this.moysklad.patchSalePosition(
+          tenant.slug,
+          entity,
+          docId,
+          change.positionId,
+          {
+            discountedPrice: change.afterMinor,
+          },
+        );
       }
 
-      const fresh = changes.length > 0
-        ? await this.moysklad.saleDocumentById(tenant.slug, entity, docId)
-        : doc;
-      if (!fresh) throw new Error("sale document disappeared after discount patch");
+      const fresh =
+        changes.length > 0
+          ? await this.moysklad.saleDocumentById(tenant.slug, entity, docId)
+          : doc;
+      if (!fresh)
+        throw new Error('sale document disappeared after discount patch');
       const updatedSumMinor = Math.round(Number(fresh.sum ?? 0));
       if (!Number.isFinite(updatedSumMinor) || updatedSumMinor <= 0) {
-        throw new Error("sale document total is unavailable after discount patch");
+        throw new Error(
+          'sale document total is unavailable after discount patch',
+        );
       }
 
       const result: DiscountPatchResult = {
         patchedCount: changes.length,
         updatedSumMinor,
         percent: discount.percent,
-        note: changes.length > 0
-          ? `${discount.percent}% on ${changes.length} positions`
-          : "prices already at or below the promotion target",
+        note:
+          changes.length > 0
+            ? `${discount.percent}% on ${changes.length} positions`
+            : 'prices already at or below the promotion target',
         promotions: discount.promotions,
         positions: changes,
       };
-      await this.recordSuccess(tenant, entity, docId, loyaStoreId, result, context);
+      await this.recordSuccess(
+        tenant,
+        entity,
+        docId,
+        loyaStoreId,
+        result,
+        context,
+      );
       this.logger.log(
         `discount ${tenant.slug}: ${discount.percent}% confirmed for ${entity}/${docId}; changed=${changes.length}`,
       );
       return result;
     } catch (error) {
-      await this.recordFailure(tenant, entity, docId, loyaStoreId, discount, changes, context, error);
+      await this.recordFailure(
+        tenant,
+        entity,
+        docId,
+        loyaStoreId,
+        discount,
+        changes,
+        context,
+        error,
+      );
       throw new DiscountApplyError(error, discount.promotions);
     }
   }
 
   private async recordSuccess(
     tenant: { id: string; slug: string },
-    entity: "demand" | "retaildemand",
+    entity: 'demand' | 'retaildemand',
     docId: string,
     storeId: string,
     result: DiscountPatchResult,
@@ -174,8 +215,8 @@ export class MoyskladDiscountService {
       await this.audit.recordAsync({
         actor: { system: true },
         tenantId: tenant.id,
-        action: "promotion.discount_applied",
-        entityType: "promotion",
+        action: 'promotion.discount_applied',
+        entityType: 'promotion',
         entityId: promotion.id,
         eventKey: `promotion.discount_applied:${entity}:${docId}:${promotion.id}:${promotion.version}:${promotion.percent}`,
         details: {
@@ -197,7 +238,7 @@ export class MoyskladDiscountService {
 
   private async recordFailure(
     tenant: { id: string; slug: string },
-    entity: "demand" | "retaildemand",
+    entity: 'demand' | 'retaildemand',
     docId: string,
     storeId: string,
     discount: DiscountSelection,
@@ -213,15 +254,15 @@ export class MoyskladDiscountService {
       attempt: context.attempt ?? 0,
       totalPercent: discount.percent,
       positions,
-      error: (error instanceof Error ? error.message : "unknown").slice(0, 500),
+      error: (error instanceof Error ? error.message : 'unknown').slice(0, 500),
       retryScheduled: true,
     };
     if (discount.promotions.length === 0) {
       await this.audit.recordAsync({
         actor: { system: true },
         tenantId: tenant.id,
-        action: "moysklad.discount_failed",
-        entityType: "moysklad_sale",
+        action: 'moysklad.discount_failed',
+        entityType: 'moysklad_sale',
         entityId: docId,
         details,
       });
@@ -231,10 +272,14 @@ export class MoyskladDiscountService {
       await this.audit.recordAsync({
         actor: { system: true },
         tenantId: tenant.id,
-        action: "promotion.discount_failed",
-        entityType: "promotion",
+        action: 'promotion.discount_failed',
+        entityType: 'promotion',
         entityId: promotion.id,
-        details: { ...details, promotionVersion: promotion.version, percent: promotion.percent },
+        details: {
+          ...details,
+          promotionVersion: promotion.version,
+          percent: promotion.percent,
+        },
       });
     }
   }
@@ -247,13 +292,13 @@ export class MoyskladDiscountService {
       await this.audit.recordAsync({
         actor: { system: true },
         tenantId,
-        action: "promotion.rule_rejected",
-        entityType: "promotion",
+        action: 'promotion.rule_rejected',
+        entityType: 'promotion',
         entityId: promotion.id,
         eventKey: `promotion.rule_rejected:${promotion.id}:${promotion.version}`,
         details: {
           promotionVersion: promotion.version,
-          reason: "invalid_rule_parameters",
+          reason: 'invalid_rule_parameters',
           parameters: promotion.ruleParameters,
         },
       });

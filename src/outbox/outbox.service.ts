@@ -1,8 +1,8 @@
-import { Inject, Injectable, Logger } from "@nestjs/common";
-import { Interval } from "@nestjs/schedule";
-import { and, asc, eq, inArray, lte, sql } from "drizzle-orm";
-import { DB, type Db } from "../database/database.module.js";
-import { outboxEvents } from "../database/schema.js";
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Interval } from '@nestjs/schedule';
+import { and, asc, eq, inArray, lte, sql } from 'drizzle-orm';
+import { DB, type Db } from '../database/database.module.js';
+import { outboxEvents } from '../database/schema.js';
 
 export type OutboxHandler = (
   payload: Record<string, unknown>,
@@ -57,11 +57,14 @@ export class OutboxService {
       .where(
         and(
           eq(outboxEvents.dedupeKey, input.dedupeKey!),
-          inArray(outboxEvents.status, ["pending", "processing", "failed"]),
+          inArray(outboxEvents.status, ['pending', 'processing', 'failed']),
         ),
       )
       .limit(1);
-    if (!existing) throw new Error(`Outbox dedupe conflict without an active row: ${input.dedupeKey}`);
+    if (!existing)
+      throw new Error(
+        `Outbox dedupe conflict without an active row: ${input.dedupeKey}`,
+      );
     return existing;
   }
 
@@ -74,7 +77,12 @@ export class OutboxService {
         const events = await this.claimBatch();
         if (events.length === 0) break;
         for (const event of events) {
-          await this.deliver(event.id, event.eventType, event.payload as Record<string, unknown>, event.attempts);
+          await this.deliver(
+            event.id,
+            event.eventType,
+            event.payload as Record<string, unknown>,
+            event.attempts,
+          );
         }
       }
     } finally {
@@ -89,18 +97,18 @@ export class OutboxService {
         .from(outboxEvents)
         .where(
           and(
-            eq(outboxEvents.status, "pending"),
+            eq(outboxEvents.status, 'pending'),
             lte(outboxEvents.nextAttemptAt, new Date()),
           ),
         )
         .orderBy(asc(outboxEvents.createdAt))
         .limit(BATCH)
-        .for("update", { skipLocked: true });
+        .for('update', { skipLocked: true });
       if (rows.length === 0) return [];
       for (const row of rows) {
         await tx
           .update(outboxEvents)
-          .set({ status: "processing" })
+          .set({ status: 'processing' })
           .where(eq(outboxEvents.id, row.id));
       }
       return rows;
@@ -124,25 +132,26 @@ export class OutboxService {
       }
       await this.db
         .update(outboxEvents)
-        .set({ status: "sent", sentAt: new Date(), lastError: null })
+        .set({ status: 'sent', sentAt: new Date(), lastError: null })
         .where(eq(outboxEvents.id, id));
     } catch (error) {
-      const message = error instanceof Error ? error.message : "unknown";
+      const message = error instanceof Error ? error.message : 'unknown';
       const nextAttempts = attempts + 1;
       const failed = nextAttempts >= MAX_ATTEMPTS;
       await this.db
         .update(outboxEvents)
         .set({
-          status: failed ? "failed" : "pending",
+          status: failed ? 'failed' : 'pending',
           attempts: nextAttempts,
           nextAttemptAt: new Date(
-            Date.now() + Math.min(2 ** nextAttempts * BASE_BACKOFF_MS, 30 * 60_000),
+            Date.now() +
+              Math.min(2 ** nextAttempts * BASE_BACKOFF_MS, 30 * 60_000),
           ),
           lastError: message.slice(0, 500),
         })
         .where(eq(outboxEvents.id, id));
       this.logger.warn(
-        `outbox ${eventType} ${failed ? "failed permanently" : `retry ${nextAttempts}/${MAX_ATTEMPTS}`}: ${message}`,
+        `outbox ${eventType} ${failed ? 'failed permanently' : `retry ${nextAttempts}/${MAX_ATTEMPTS}`}: ${message}`,
       );
     }
   }
@@ -160,7 +169,7 @@ export class OutboxService {
       await this.kick();
     } catch (error) {
       this.logger.error(
-        `outbox worker failed: ${error instanceof Error ? error.message : "unknown"}`,
+        `outbox worker failed: ${error instanceof Error ? error.message : 'unknown'}`,
       );
     }
   }

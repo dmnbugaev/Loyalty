@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { sql } from 'drizzle-orm';
 import {
   bigint,
   boolean,
@@ -14,7 +14,7 @@ import {
   uniqueIndex,
   uuid,
   type AnyPgColumn,
-} from "drizzle-orm/pg-core";
+} from 'drizzle-orm/pg-core';
 
 /**
  * Loyalty platform schema (see docs/architecture/DATABASE.md, ADR 0004/0005).
@@ -25,115 +25,122 @@ import {
  * (bigint), points as integers, timestamptz everywhere.
  */
 
-const id = () => uuid().primaryKey().default(sql`uuidv7()`);
+const id = () =>
+  uuid()
+    .primaryKey()
+    .default(sql`uuidv7()`);
 const createdAt = () =>
-  timestamp({ withTimezone: true, mode: "date" }).notNull().defaultNow();
+  timestamp({ withTimezone: true, mode: 'date' }).notNull().defaultNow();
 const updatedAt = () =>
-  timestamp({ withTimezone: true, mode: "date" }).notNull().defaultNow();
+  timestamp({ withTimezone: true, mode: 'date' }).notNull().defaultNow();
 
 /* ------------------------------------------------------------------ */
 /* Tenants, stores, employees                                          */
 /* ------------------------------------------------------------------ */
 
 export const tenants = pgTable(
-  "tenants",
+  'tenants',
   {
     id: id(),
     slug: text().notNull(),
     name: text().notNull(),
-    status: text().notNull().default("active"),
+    status: text().notNull().default('active'),
     /** Network-level defaults: accrual percent, redemption caps, code TTL… */
-    settings: jsonb().notNull().default(sql`'{}'::jsonb`),
+    settings: jsonb()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
-    uniqueIndex("tenants_slug_key").on(t.slug),
-    check("tenants_slug_format", sql`${t.slug} ~ '^[a-z0-9-]+$'`),
-    check("tenants_status", sql`${t.status} in ('active', 'suspended')`),
+    uniqueIndex('tenants_slug_key').on(t.slug),
+    check('tenants_slug_format', sql`${t.slug} ~ '^[a-z0-9-]+$'`),
+    check('tenants_status', sql`${t.status} in ('active', 'suspended')`),
   ],
 );
 
 export const stores = pgTable(
-  "stores",
+  'stores',
   {
     id: id(),
     tenantId: uuid()
       .notNull()
-      .references(() => tenants.id, { onDelete: "restrict" }),
+      .references(() => tenants.id, { onDelete: 'restrict' }),
     /** MoySklad store UUID, when the point exists there. */
     externalId: text(),
     name: text().notNull(),
     address: text().notNull(),
     city: text().notNull(),
-    status: text().notNull().default("active"),
+    status: text().notNull().default('active'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
-    index("stores_tenant_idx").on(t.tenantId),
-    uniqueIndex("stores_tenant_external_key")
+    index('stores_tenant_idx').on(t.tenantId),
+    uniqueIndex('stores_tenant_external_key')
       .on(t.tenantId, t.externalId)
       .where(sql`external_id is not null`),
-    check("stores_status", sql`${t.status} in ('active', 'closed')`),
+    check('stores_status', sql`${t.status} in ('active', 'closed')`),
   ],
 );
 
 export const employees = pgTable(
-  "employees",
+  'employees',
   {
     id: id(),
     /** NULL only for platform-level super admins. */
-    tenantId: uuid().references(() => tenants.id, { onDelete: "restrict" }),
+    tenantId: uuid().references(() => tenants.id, { onDelete: 'restrict' }),
     login: text().notNull(),
     passwordHash: text().notNull(),
     fullName: text().notNull(),
     role: text().notNull(),
-    status: text().notNull().default("active"),
+    status: text().notNull().default('active'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
-    uniqueIndex("employees_login_key").on(t.login),
-    index("employees_tenant_idx").on(t.tenantId),
+    uniqueIndex('employees_login_key').on(t.login),
+    index('employees_tenant_idx').on(t.tenantId),
     check(
-      "employees_role",
+      'employees_role',
       sql`${t.role} in ('super_admin', 'tenant_admin', 'manager', 'cashier')`,
     ),
-    check("employees_status", sql`${t.status} in ('active', 'disabled')`),
+    check('employees_status', sql`${t.status} in ('active', 'disabled')`),
   ],
 );
 
 export const employeeStoreAccess = pgTable(
-  "employee_store_access",
+  'employee_store_access',
   {
     employeeId: uuid()
       .notNull()
-      .references(() => employees.id, { onDelete: "cascade" }),
+      .references(() => employees.id, { onDelete: 'cascade' }),
     storeId: uuid()
       .notNull()
-      .references(() => stores.id, { onDelete: "cascade" }),
+      .references(() => stores.id, { onDelete: 'cascade' }),
     createdAt: createdAt(),
   },
   (t) => [
     primaryKey({ columns: [t.employeeId, t.storeId] }),
-    index("employee_store_access_store_idx").on(t.storeId),
+    index('employee_store_access_store_idx').on(t.storeId),
   ],
 );
 
 export const employeeLoginHistory = pgTable(
-  "employee_login_history",
+  'employee_login_history',
   {
     id: id(),
     employeeId: uuid()
       .notNull()
-      .references(() => employees.id, { onDelete: "cascade" }),
+      .references(() => employees.id, { onDelete: 'cascade' }),
     ip: text(),
     userAgent: text(),
     success: boolean().notNull(),
     createdAt: createdAt(),
   },
-  (t) => [index("employee_login_history_employee_idx").on(t.employeeId, t.createdAt)],
+  (t) => [
+    index('employee_login_history_employee_idx').on(t.employeeId, t.createdAt),
+  ],
 );
 
 /* ------------------------------------------------------------------ */
@@ -141,20 +148,20 @@ export const employeeLoginHistory = pgTable(
 /* ------------------------------------------------------------------ */
 
 export const members = pgTable(
-  "members",
+  'members',
   {
     id: id(),
     tenantId: uuid()
       .notNull()
-      .references(() => tenants.id, { onDelete: "restrict" }),
+      .references(() => tenants.id, { onDelete: 'restrict' }),
     /** Normalized phone: 7XXXXXXXXXX. */
     phone: text().notNull(),
     lastName: text(),
     firstName: text(),
     middleName: text(),
     /** ISO date, nullable: import may not know it. */
-    birthDate: date({ mode: "string" }),
-    status: text().notNull().default("active"),
+    birthDate: date({ mode: 'string' }),
+    status: text().notNull().default('active'),
     source: text().notNull(),
     /**
      * Short member card number (7 digits from 1000001), unique per tenant —
@@ -162,56 +169,69 @@ export const members = pgTable(
      */
     cardNumber: integer(),
     /** External card refs: { teycaUserId?, msCounterpartyId? }. */
-    externalRefs: jsonb().notNull().default(sql`'{}'::jsonb`),
+    externalRefs: jsonb()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
-    uniqueIndex("members_tenant_phone_key").on(t.tenantId, t.phone),
-    uniqueIndex("members_tenant_card_number_key").on(t.tenantId, t.cardNumber),
-    index("members_tenant_status_idx").on(t.tenantId, t.status),
-    check("members_phone_format", sql`${t.phone} ~ '^7[0-9]{10}$'`),
-    check("members_status", sql`${t.status} in ('active', 'blocked')`),
+    uniqueIndex('members_tenant_phone_key').on(t.tenantId, t.phone),
+    uniqueIndex('members_tenant_card_number_key').on(t.tenantId, t.cardNumber),
+    index('members_tenant_status_idx').on(t.tenantId, t.status),
+    check('members_phone_format', sql`${t.phone} ~ '^7[0-9]{10}$'`),
+    check('members_status', sql`${t.status} in ('active', 'blocked')`),
     check(
-      "members_source",
+      'members_source',
       sql`${t.source} in ('miniapp_telegram', 'miniapp_max', 'website', 'admin_panel', 'import_teyca', 'import_moysklad', 'manual')`,
     ),
   ],
 );
 
 export const memberIdentities = pgTable(
-  "member_identities",
+  'member_identities',
   {
     id: id(),
     memberId: uuid()
       .notNull()
-      .references(() => members.id, { onDelete: "cascade" }),
+      .references(() => members.id, { onDelete: 'cascade' }),
     provider: text().notNull(),
     providerUserId: text().notNull(),
     /** When the owner proved control of the messenger account. */
-    verifiedAt: timestamp({ withTimezone: true, mode: "date" }).notNull(),
+    verifiedAt: timestamp({ withTimezone: true, mode: 'date' }).notNull(),
     createdAt: createdAt(),
   },
   (t) => [
-    uniqueIndex("member_identities_member_provider_key").on(t.memberId, t.provider),
-    index("member_identities_provider_uid_idx").on(t.provider, t.providerUserId),
-    check("member_identities_provider", sql`${t.provider} in ('telegram', 'max')`),
+    uniqueIndex('member_identities_member_provider_key').on(
+      t.memberId,
+      t.provider,
+    ),
+    index('member_identities_provider_uid_idx').on(
+      t.provider,
+      t.providerUserId,
+    ),
+    check(
+      'member_identities_provider',
+      sql`${t.provider} in ('telegram', 'max')`,
+    ),
   ],
 );
 
 export const memberConsents = pgTable(
-  "member_consents",
+  'member_consents',
   {
     id: id(),
     memberId: uuid()
       .notNull()
-      .references(() => members.id, { onDelete: "cascade" }),
+      .references(() => members.id, { onDelete: 'cascade' }),
     consentType: text().notNull(),
     version: text().notNull(),
-    grantedAt: timestamp({ withTimezone: true, mode: "date" }).notNull().defaultNow(),
-    revokedAt: timestamp({ withTimezone: true, mode: "date" }),
+    grantedAt: timestamp({ withTimezone: true, mode: 'date' })
+      .notNull()
+      .defaultNow(),
+    revokedAt: timestamp({ withTimezone: true, mode: 'date' }),
   },
-  (t) => [index("member_consents_member_idx").on(t.memberId, t.consentType)],
+  (t) => [index('member_consents_member_idx').on(t.memberId, t.consentType)],
 );
 
 /* ------------------------------------------------------------------ */
@@ -219,62 +239,62 @@ export const memberConsents = pgTable(
 /* ------------------------------------------------------------------ */
 
 export const accounts = pgTable(
-  "accounts",
+  'accounts',
   {
     id: id(),
     memberId: uuid()
       .notNull()
-      .references(() => members.id, { onDelete: "restrict" }),
+      .references(() => members.id, { onDelete: 'restrict' }),
     tenantId: uuid()
       .notNull()
-      .references(() => tenants.id, { onDelete: "restrict" }),
-    status: text().notNull().default("active"),
+      .references(() => tenants.id, { onDelete: 'restrict' }),
+    status: text().notNull().default('active'),
     /** Must always equal the sum of ledger entries (reconciliation job). */
     balancePoints: integer().notNull().default(0),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
-    uniqueIndex("accounts_member_key").on(t.memberId),
-    index("accounts_tenant_status_idx").on(t.tenantId, t.status),
-    check("accounts_status", sql`${t.status} in ('active', 'blocked')`),
-    check("accounts_balance_non_negative", sql`${t.balancePoints} >= 0`),
+    uniqueIndex('accounts_member_key').on(t.memberId),
+    index('accounts_tenant_status_idx').on(t.tenantId, t.status),
+    check('accounts_status', sql`${t.status} in ('active', 'blocked')`),
+    check('accounts_balance_non_negative', sql`${t.balancePoints} >= 0`),
   ],
 );
 
 export const purchases = pgTable(
-  "purchases",
+  'purchases',
   {
     id: id(),
     tenantId: uuid()
       .notNull()
-      .references(() => tenants.id, { onDelete: "restrict" }),
+      .references(() => tenants.id, { onDelete: 'restrict' }),
     storeId: uuid()
       .notNull()
-      .references(() => stores.id, { onDelete: "restrict" }),
+      .references(() => stores.id, { onDelete: 'restrict' }),
     memberId: uuid()
       .notNull()
-      .references(() => members.id, { onDelete: "restrict" }),
+      .references(() => members.id, { onDelete: 'restrict' }),
     /** Receipt number or another sale identifier, unique per store. */
     externalRef: text(),
     /** Purchase amount in kopecks. */
-    amountMinor: bigint({ mode: "number" }).notNull(),
+    amountMinor: bigint({ mode: 'number' }).notNull(),
     /**
      * Optional basket lines recorded at accrual (cashier workstation sales):
      * [{ productId, qty, unitPriceMinor }] — the basis for product refunds.
      */
     basket: jsonb(),
-    purchasedAt: timestamp({ withTimezone: true, mode: "date" }).notNull(),
-    recordedBy: uuid().references(() => employees.id, { onDelete: "set null" }),
+    purchasedAt: timestamp({ withTimezone: true, mode: 'date' }).notNull(),
+    recordedBy: uuid().references(() => employees.id, { onDelete: 'set null' }),
     createdAt: createdAt(),
   },
   (t) => [
-    uniqueIndex("purchases_tenant_store_ref_key")
+    uniqueIndex('purchases_tenant_store_ref_key')
       .on(t.tenantId, t.storeId, t.externalRef)
       .where(sql`external_ref is not null`),
-    index("purchases_member_idx").on(t.memberId, t.purchasedAt),
-    index("purchases_store_idx").on(t.storeId, t.purchasedAt),
-    check("purchases_amount_positive", sql`${t.amountMinor} > 0`),
+    index('purchases_member_idx').on(t.memberId, t.purchasedAt),
+    index('purchases_store_idx').on(t.storeId, t.purchasedAt),
+    check('purchases_amount_positive', sql`${t.amountMinor} > 0`),
   ],
 );
 
@@ -285,18 +305,18 @@ export const purchases = pgTable(
  * this table carries the money/line bookkeeping the caps are computed from.
  */
 export const purchaseRefunds = pgTable(
-  "purchase_refunds",
+  'purchase_refunds',
   {
     id: id(),
     tenantId: uuid()
       .notNull()
-      .references(() => tenants.id, { onDelete: "restrict" }),
+      .references(() => tenants.id, { onDelete: 'restrict' }),
     purchaseId: uuid()
       .notNull()
-      .references(() => purchases.id, { onDelete: "restrict" }),
-    employeeId: uuid().references(() => employees.id, { onDelete: "set null" }),
+      .references(() => purchases.id, { onDelete: 'restrict' }),
+    employeeId: uuid().references(() => employees.id, { onDelete: 'set null' }),
     /** Money returned to the buyer, kopecks. */
-    amountMinor: bigint({ mode: "number" }).notNull(),
+    amountMinor: bigint({ mode: 'number' }).notNull(),
     /** Accrual points reversed by this refund (>= 0). */
     pointsReversed: integer().notNull().default(0),
     /** Spent points given back to the buyer by this refund (>= 0). */
@@ -307,39 +327,39 @@ export const purchaseRefunds = pgTable(
     createdAt: createdAt(),
   },
   (t) => [
-    index("purchase_refunds_purchase_idx").on(t.purchaseId, t.createdAt),
-    check("purchase_refunds_amount_positive", sql`${t.amountMinor} > 0`),
+    index('purchase_refunds_purchase_idx').on(t.purchaseId, t.createdAt),
+    check('purchase_refunds_amount_positive', sql`${t.amountMinor} > 0`),
     check(
-      "purchase_refunds_points_non_negative",
+      'purchase_refunds_points_non_negative',
       sql`${t.pointsReversed} >= 0 and ${t.pointsReturned} >= 0`,
     ),
   ],
 );
 
 export const redemptionRequests = pgTable(
-  "redemption_requests",
+  'redemption_requests',
   {
     id: id(),
     accountId: uuid()
       .notNull()
-      .references(() => accounts.id, { onDelete: "restrict" }),
+      .references(() => accounts.id, { onDelete: 'restrict' }),
     tenantId: uuid()
       .notNull()
-      .references(() => tenants.id, { onDelete: "restrict" }),
+      .references(() => tenants.id, { onDelete: 'restrict' }),
     storeId: uuid()
       .notNull()
-      .references(() => stores.id, { onDelete: "restrict" }),
+      .references(() => stores.id, { onDelete: 'restrict' }),
     employeeId: uuid()
       .notNull()
-      .references(() => employees.id, { onDelete: "restrict" }),
+      .references(() => employees.id, { onDelete: 'restrict' }),
     /** Purchase amount in kopecks (what the redemption is applied to). */
-    purchaseAmountMinor: bigint({ mode: "number" }).notNull(),
+    purchaseAmountMinor: bigint({ mode: 'number' }).notNull(),
     pointsRequested: integer().notNull(),
     /**
      * Purchase the redemption belonged to, back-filled when the cashier
      * station completes the sale (accrual) — drives refund compensation.
      */
-    purchaseId: uuid().references(() => purchases.id, { onDelete: "set null" }),
+    purchaseId: uuid().references(() => purchases.id, { onDelete: 'set null' }),
     /**
      * Optional basket lines for minimum-price checks:
      * [{ productId, qty, unitPriceMinor }] referencing moysklad_products.
@@ -350,41 +370,44 @@ export const redemptionRequests = pgTable(
      * request is created and re-enforced on completion (ADR 0008).
      */
     minPriceCapPoints: integer(),
-    status: text().notNull().default("pending_verification"),
-    expiresAt: timestamp({ withTimezone: true, mode: "date" }).notNull(),
+    status: text().notNull().default('pending_verification'),
+    expiresAt: timestamp({ withTimezone: true, mode: 'date' }).notNull(),
     cancelReason: text(),
     idempotencyKey: text(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
-    index("redemption_requests_account_idx").on(t.accountId, t.createdAt),
-    index("redemption_requests_status_expires_idx").on(t.status, t.expiresAt),
-    index("redemption_requests_tenant_idx").on(t.tenantId, t.createdAt),
-    uniqueIndex("redemption_requests_idempotency_key")
+    index('redemption_requests_account_idx').on(t.accountId, t.createdAt),
+    index('redemption_requests_status_expires_idx').on(t.status, t.expiresAt),
+    index('redemption_requests_tenant_idx').on(t.tenantId, t.createdAt),
+    uniqueIndex('redemption_requests_idempotency_key')
       .on(t.idempotencyKey)
       .where(sql`idempotency_key is not null`),
     check(
-      "redemption_requests_status",
+      'redemption_requests_status',
       sql`${t.status} in ('pending_verification', 'confirmed', 'cancelled', 'expired', 'rejected')`,
     ),
-    check("redemption_requests_points_positive", sql`${t.pointsRequested} > 0`),
-    check("redemption_requests_amount_positive", sql`${t.purchaseAmountMinor} > 0`),
+    check('redemption_requests_points_positive', sql`${t.pointsRequested} > 0`),
+    check(
+      'redemption_requests_amount_positive',
+      sql`${t.purchaseAmountMinor} > 0`,
+    ),
   ],
 );
 
 export const memberIdentityColumn = () =>
   uuid()
     .notNull()
-    .references(() => memberIdentities.id, { onDelete: "restrict" });
+    .references(() => memberIdentities.id, { onDelete: 'restrict' });
 
 export const verificationChallenges = pgTable(
-  "verification_challenges",
+  'verification_challenges',
   {
     id: id(),
     redemptionRequestId: uuid()
       .notNull()
-      .references(() => redemptionRequests.id, { onDelete: "cascade" }),
+      .references(() => redemptionRequests.id, { onDelete: 'cascade' }),
     channel: text().notNull(),
     memberIdentityId: memberIdentityColumn(),
     /** HMAC-SHA256 of the code — used for verification. */
@@ -396,95 +419,108 @@ export const verificationChallenges = pgTable(
     codeEncrypted: text(),
     attemptsUsed: integer().notNull().default(0),
     maxAttempts: integer().notNull().default(5),
-    expiresAt: timestamp({ withTimezone: true, mode: "date" }).notNull(),
-    consumedAt: timestamp({ withTimezone: true, mode: "date" }),
+    expiresAt: timestamp({ withTimezone: true, mode: 'date' }).notNull(),
+    consumedAt: timestamp({ withTimezone: true, mode: 'date' }),
     /** Set by the outbox worker on successful messenger delivery. */
-    deliveredAt: timestamp({ withTimezone: true, mode: "date" }),
+    deliveredAt: timestamp({ withTimezone: true, mode: 'date' }),
     /** Last delivery error; cleared when a retry succeeds. */
     deliveryError: text(),
     createdAt: createdAt(),
   },
   (t) => [
-    uniqueIndex("verification_challenges_active_key")
+    uniqueIndex('verification_challenges_active_key')
       .on(t.redemptionRequestId)
       .where(sql`consumed_at is null`),
-    index("verification_challenges_expires_idx").on(t.expiresAt),
-    check("verification_challenges_channel", sql`${t.channel} in ('telegram', 'max')`),
-    check("verification_challenges_attempts", sql`${t.attemptsUsed} >= 0 and ${t.maxAttempts} between 1 and 20`),
+    index('verification_challenges_expires_idx').on(t.expiresAt),
+    check(
+      'verification_challenges_channel',
+      sql`${t.channel} in ('telegram', 'max')`,
+    ),
+    check(
+      'verification_challenges_attempts',
+      sql`${t.attemptsUsed} >= 0 and ${t.maxAttempts} between 1 and 20`,
+    ),
   ],
 );
 
 export const verificationAttempts = pgTable(
-  "verification_attempts",
+  'verification_attempts',
   {
     id: id(),
     challengeId: uuid()
       .notNull()
-      .references(() => verificationChallenges.id, { onDelete: "cascade" }),
+      .references(() => verificationChallenges.id, { onDelete: 'cascade' }),
     outcome: text().notNull(),
     ip: text(),
     createdAt: createdAt(),
   },
   (t) => [
-    index("verification_attempts_challenge_idx").on(t.challengeId, t.createdAt),
+    index('verification_attempts_challenge_idx').on(t.challengeId, t.createdAt),
     check(
-      "verification_attempts_outcome",
+      'verification_attempts_outcome',
       sql`${t.outcome} in ('ok', 'wrong_code', 'expired', 'no_attempts', 'cancelled')`,
     ),
   ],
 );
 
 export const loyaltyRules = pgTable(
-  "loyalty_rules",
+  'loyalty_rules',
   {
     id: id(),
     tenantId: uuid()
       .notNull()
-      .references(() => tenants.id, { onDelete: "restrict" }),
+      .references(() => tenants.id, { onDelete: 'restrict' }),
     name: text().notNull(),
     ruleType: text().notNull(),
     parameters: jsonb().notNull(),
     priority: integer().notNull().default(100),
-    status: text().notNull().default("draft"),
-    validFrom: timestamp({ withTimezone: true, mode: "date" }),
-    validTo: timestamp({ withTimezone: true, mode: "date" }),
+    status: text().notNull().default('draft'),
+    validFrom: timestamp({ withTimezone: true, mode: 'date' }),
+    validTo: timestamp({ withTimezone: true, mode: 'date' }),
     version: integer().notNull().default(1),
-    createdBy: uuid().references(() => employees.id, { onDelete: "set null" }),
+    createdBy: uuid().references(() => employees.id, { onDelete: 'set null' }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
-    index("loyalty_rules_tenant_status_idx").on(t.tenantId, t.status, t.priority),
-    check("loyalty_rules_status", sql`${t.status} in ('draft', 'active', 'archived')`),
+    index('loyalty_rules_tenant_status_idx').on(
+      t.tenantId,
+      t.status,
+      t.priority,
+    ),
+    check(
+      'loyalty_rules_status',
+      sql`${t.status} in ('draft', 'active', 'archived')`,
+    ),
   ],
 );
 
 export const ledgerEntries = pgTable(
-  "ledger_entries",
+  'ledger_entries',
   {
     id: id(),
     accountId: uuid()
       .notNull()
-      .references(() => accounts.id, { onDelete: "restrict" }),
+      .references(() => accounts.id, { onDelete: 'restrict' }),
     tenantId: uuid()
       .notNull()
-      .references(() => tenants.id, { onDelete: "restrict" }),
+      .references(() => tenants.id, { onDelete: 'restrict' }),
     entryType: text().notNull(),
     /** Signed delta, never zero. */
     points: integer().notNull(),
     balanceBefore: integer().notNull(),
     balanceAfter: integer().notNull(),
-    storeId: uuid().references(() => stores.id, { onDelete: "restrict" }),
+    storeId: uuid().references(() => stores.id, { onDelete: 'restrict' }),
     /** Initiator; NULL for system/import entries. */
-    employeeId: uuid().references(() => employees.id, { onDelete: "set null" }),
+    employeeId: uuid().references(() => employees.id, { onDelete: 'set null' }),
     source: text().notNull(),
-    purchaseId: uuid().references(() => purchases.id, { onDelete: "restrict" }),
+    purchaseId: uuid().references(() => purchases.id, { onDelete: 'restrict' }),
     redemptionRequestId: uuid().references(() => redemptionRequests.id, {
-      onDelete: "restrict",
+      onDelete: 'restrict',
     }),
     /** Compensating entry link (refunds, corrections). */
     relatedEntryId: uuid().references((): AnyPgColumn => ledgerEntries.id, {
-      onDelete: "restrict",
+      onDelete: 'restrict',
     }),
     /** Mandatory for manual adjustments. */
     reason: text(),
@@ -494,24 +530,24 @@ export const ledgerEntries = pgTable(
     createdAt: createdAt(),
   },
   (t) => [
-    index("ledger_entries_account_created_idx").on(t.accountId, t.createdAt),
-    index("ledger_entries_tenant_created_idx").on(t.tenantId, t.createdAt),
-    index("ledger_entries_store_idx").on(t.storeId, t.createdAt),
-    index("ledger_entries_employee_idx").on(t.employeeId, t.createdAt),
-    uniqueIndex("ledger_entries_idempotency_key")
+    index('ledger_entries_account_created_idx').on(t.accountId, t.createdAt),
+    index('ledger_entries_tenant_created_idx').on(t.tenantId, t.createdAt),
+    index('ledger_entries_store_idx').on(t.storeId, t.createdAt),
+    index('ledger_entries_employee_idx').on(t.employeeId, t.createdAt),
+    uniqueIndex('ledger_entries_idempotency_key')
       .on(t.idempotencyKey)
       .where(sql`idempotency_key is not null`),
     check(
-      "ledger_entries_type",
+      'ledger_entries_type',
       sql`${t.entryType} in ('accrual', 'redemption', 'refund', 'adjustment', 'expire', 'import_opening')`,
     ),
-    check("ledger_entries_points_nonzero", sql`${t.points} <> 0`),
+    check('ledger_entries_points_nonzero', sql`${t.points} <> 0`),
     check(
-      "ledger_entries_balance_chain",
+      'ledger_entries_balance_chain',
       sql`${t.balanceAfter} = ${t.balanceBefore} + ${t.points} and ${t.balanceBefore} >= 0 and ${t.balanceAfter} >= 0`,
     ),
     check(
-      "ledger_entries_source",
+      'ledger_entries_source',
       sql`${t.source} in ('cashier_panel', 'miniapp', 'website', 'admin_panel', 'import', 'system')`,
     ),
   ],
@@ -529,31 +565,31 @@ export const ledgerEntries = pgTable(
  * accrual that spends it.
  */
 export const memberPeriodStats = pgTable(
-  "member_period_stats",
+  'member_period_stats',
   {
     memberId: uuid()
       .notNull()
-      .references(() => members.id, { onDelete: "cascade" }),
+      .references(() => members.id, { onDelete: 'cascade' }),
     /** Calendar month, 'YYYY-MM'. */
     period: text().notNull(),
     tenantId: uuid()
       .notNull()
-      .references(() => tenants.id, { onDelete: "restrict" }),
+      .references(() => tenants.id, { onDelete: 'restrict' }),
     /** Money paid within the month, kopecks. */
-    spendMinor: bigint({ mode: "number" }).notNull().default(0),
+    spendMinor: bigint({ mode: 'number' }).notNull().default(0),
     purchasesCount: integer().notNull().default(0),
     updatedAt: updatedAt(),
   },
   (t) => [
     primaryKey({ columns: [t.memberId, t.period] }),
-    index("member_period_stats_tenant_period_idx").on(t.tenantId, t.period),
+    index('member_period_stats_tenant_period_idx').on(t.tenantId, t.period),
     check(
-      "member_period_stats_period_format",
+      'member_period_stats_period_format',
       sql`${t.period} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'`,
     ),
-    check("member_period_stats_spend_non_negative", sql`${t.spendMinor} >= 0`),
+    check('member_period_stats_spend_non_negative', sql`${t.spendMinor} >= 0`),
     check(
-      "member_period_stats_count_non_negative",
+      'member_period_stats_count_non_negative',
       sql`${t.purchasesCount} >= 0`,
     ),
   ],
@@ -568,52 +604,56 @@ export const memberPeriodStats = pgTable(
  * reconciliation).
  */
 export const pointLots = pgTable(
-  "point_lots",
+  'point_lots',
   {
     id: id(),
     tenantId: uuid()
       .notNull()
-      .references(() => tenants.id, { onDelete: "restrict" }),
+      .references(() => tenants.id, { onDelete: 'restrict' }),
     accountId: uuid()
       .notNull()
-      .references(() => accounts.id, { onDelete: "restrict" }),
+      .references(() => accounts.id, { onDelete: 'restrict' }),
     /** Ledger entry that created the lot; NULL only for the backfill migration. */
-    sourceEntryId: uuid().references(() => ledgerEntries.id, { onDelete: "restrict" }),
+    sourceEntryId: uuid().references(() => ledgerEntries.id, {
+      onDelete: 'restrict',
+    }),
     /** Calendar month the points were earned in, 'YYYY-MM'. */
     earnedPeriod: text().notNull(),
     /** End of the last month the points stay valid (earned month + 2). */
-    expiresAt: timestamp({ withTimezone: true, mode: "date" }).notNull(),
+    expiresAt: timestamp({ withTimezone: true, mode: 'date' }).notNull(),
     originalPoints: integer().notNull(),
     remainingPoints: integer().notNull(),
-    status: text().notNull().default("active"),
+    status: text().notNull().default('active'),
     /** Ledger entry that burned the lot on expiry. */
-    expiredEntryId: uuid().references(() => ledgerEntries.id, { onDelete: "restrict" }),
+    expiredEntryId: uuid().references(() => ledgerEntries.id, {
+      onDelete: 'restrict',
+    }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
     // FIFO allocation: oldest expiring lots first within an account.
-    index("point_lots_account_fifo_idx")
+    index('point_lots_account_fifo_idx')
       .on(t.accountId, t.expiresAt)
       .where(sql`remaining_points > 0 and status = 'active'`),
     // Expiry sweeper scan: overdue lots that still hold points.
-    index("point_lots_expiry_idx")
+    index('point_lots_expiry_idx')
       .on(t.expiresAt)
       .where(sql`remaining_points > 0 and status = 'active'`),
-    uniqueIndex("point_lots_source_entry_key")
+    uniqueIndex('point_lots_source_entry_key')
       .on(t.sourceEntryId)
       .where(sql`source_entry_id is not null`),
     check(
-      "point_lots_period_format",
+      'point_lots_period_format',
       sql`${t.earnedPeriod} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'`,
     ),
     check(
-      "point_lots_points",
+      'point_lots_points',
       sql`${t.originalPoints} > 0 and ${t.remainingPoints} between 0 and ${t.originalPoints}`,
     ),
-    check("point_lots_status", sql`${t.status} in ('active', 'expired')`),
+    check('point_lots_status', sql`${t.status} in ('active', 'expired')`),
     check(
-      "point_lots_expired_entry",
+      'point_lots_expired_entry',
       sql`(${t.status} = 'active' and ${t.expiredEntryId} is null) or (${t.status} = 'expired' and ${t.expiredEntryId} is not null and ${t.remainingPoints} = 0)`,
     ),
   ],
@@ -629,34 +669,44 @@ export const pointLots = pgTable(
  * alone must never grant access to an existing bonus profile.
  */
 export const identityRequests = pgTable(
-  "identity_requests",
+  'identity_requests',
   {
     id: id(),
     tenantId: uuid()
       .notNull()
-      .references(() => tenants.id, { onDelete: "restrict" }),
+      .references(() => tenants.id, { onDelete: 'restrict' }),
     provider: text().notNull(),
     providerUserId: text().notNull(),
     /** For staff display only. */
     providerUsername: text(),
     /** Claimed loyalty phone. */
     phone: text().notNull(),
-    status: text().notNull().default("pending"),
+    status: text().notNull().default('pending'),
     /** Short code the member shows to staff to avoid mix-ups. */
     pairingCode: text().notNull(),
     /** Set on approval. */
-    memberId: uuid().references(() => members.id, { onDelete: "set null" }),
-    reviewedBy: uuid().references(() => employees.id, { onDelete: "set null" }),
+    memberId: uuid().references(() => members.id, { onDelete: 'set null' }),
+    reviewedBy: uuid().references(() => employees.id, { onDelete: 'set null' }),
     reviewNote: text(),
     createdAt: createdAt(),
-    reviewedAt: timestamp({ withTimezone: true, mode: "date" }),
+    reviewedAt: timestamp({ withTimezone: true, mode: 'date' }),
   },
   (t) => [
-    index("identity_requests_tenant_status_idx").on(t.tenantId, t.status, t.createdAt),
-    uniqueIndex("identity_requests_pairing_key").on(t.pairingCode),
-    check("identity_requests_provider", sql`${t.provider} in ('telegram', 'max')`),
-    check("identity_requests_status", sql`${t.status} in ('pending', 'approved', 'rejected')`),
-    check("identity_requests_phone_format", sql`${t.phone} ~ '^7[0-9]{10}$'`),
+    index('identity_requests_tenant_status_idx').on(
+      t.tenantId,
+      t.status,
+      t.createdAt,
+    ),
+    uniqueIndex('identity_requests_pairing_key').on(t.pairingCode),
+    check(
+      'identity_requests_provider',
+      sql`${t.provider} in ('telegram', 'max')`,
+    ),
+    check(
+      'identity_requests_status',
+      sql`${t.status} in ('pending', 'approved', 'rejected')`,
+    ),
+    check('identity_requests_phone_format', sql`${t.phone} ~ '^7[0-9]{10}$'`),
   ],
 );
 
@@ -665,39 +715,49 @@ export const identityRequests = pgTable(
 /* ------------------------------------------------------------------ */
 
 export const promotions = pgTable(
-  "promotions",
+  'promotions',
   {
     id: id(),
     tenantId: uuid()
       .notNull()
-      .references(() => tenants.id, { onDelete: "restrict" }),
+      .references(() => tenants.id, { onDelete: 'restrict' }),
     title: text().notNull(),
     description: text(),
-    status: text().notNull().default("draft"),
-    startsAt: timestamp({ withTimezone: true, mode: "date" }),
-    endsAt: timestamp({ withTimezone: true, mode: "date" }),
-    timezone: text().notNull().default("Europe/Moscow"),
+    status: text().notNull().default('draft'),
+    startsAt: timestamp({ withTimezone: true, mode: 'date' }),
+    endsAt: timestamp({ withTimezone: true, mode: 'date' }),
+    timezone: text().notNull().default('Europe/Moscow'),
     priority: integer().notNull().default(100),
     /** Stacking mode: none = exclusive, all = stacks with any promotion, selected = see promotion_combinations. */
-    combinationMode: text().notNull().default("none"),
+    combinationMode: text().notNull().default('none'),
     /** Per-member and total usage limits. */
-    limits: jsonb().notNull().default(sql`'{}'::jsonb`),
+    limits: jsonb()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
     /** Audience segments (e.g. birth-month, new members). */
-    audience: jsonb().notNull().default(sql`'{}'::jsonb`),
+    audience: jsonb()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
     version: integer().notNull().default(1),
-    createdBy: uuid().references(() => employees.id, { onDelete: "set null" }),
+    createdBy: uuid().references(() => employees.id, { onDelete: 'set null' }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
-    index("promotions_tenant_status_idx").on(t.tenantId, t.status),
-    index("promotions_status_starts_idx").on(t.status, t.startsAt),
+    index('promotions_tenant_status_idx').on(t.tenantId, t.status),
+    index('promotions_status_starts_idx').on(t.status, t.startsAt),
     check(
-      "promotions_status",
+      'promotions_status',
       sql`${t.status} in ('draft', 'scheduled', 'active', 'suspended', 'finished', 'archived')`,
     ),
-    check("promotions_combination_mode", sql`${t.combinationMode} in ('none', 'all', 'selected')`),
-    check("promotions_period", sql`${t.startsAt} is null or ${t.endsAt} is null or ${t.endsAt} > ${t.startsAt}`),
+    check(
+      'promotions_combination_mode',
+      sql`${t.combinationMode} in ('none', 'all', 'selected')`,
+    ),
+    check(
+      'promotions_period',
+      sql`${t.startsAt} is null or ${t.endsAt} is null or ${t.endsAt} > ${t.startsAt}`,
+    ),
   ],
 );
 
@@ -707,71 +767,73 @@ export const promotions = pgTable(
  * too (both sides must allow, see ADR 0011).
  */
 export const promotionCombinations = pgTable(
-  "promotion_combinations",
+  'promotion_combinations',
   {
     promotionId: uuid()
       .notNull()
-      .references(() => promotions.id, { onDelete: "cascade" }),
+      .references(() => promotions.id, { onDelete: 'cascade' }),
     allowedPromotionId: uuid()
       .notNull()
-      .references(() => promotions.id, { onDelete: "cascade" }),
+      .references(() => promotions.id, { onDelete: 'cascade' }),
   },
   (t) => [
     primaryKey({ columns: [t.promotionId, t.allowedPromotionId] }),
-    index("promotion_combinations_allowed_idx").on(t.allowedPromotionId),
+    index('promotion_combinations_allowed_idx').on(t.allowedPromotionId),
   ],
 );
 
 export const promotionStores = pgTable(
-  "promotion_stores",
+  'promotion_stores',
   {
     promotionId: uuid()
       .notNull()
-      .references(() => promotions.id, { onDelete: "cascade" }),
+      .references(() => promotions.id, { onDelete: 'cascade' }),
     storeId: uuid()
       .notNull()
-      .references(() => stores.id, { onDelete: "cascade" }),
+      .references(() => stores.id, { onDelete: 'cascade' }),
   },
   (t) => [
     primaryKey({ columns: [t.promotionId, t.storeId] }),
-    index("promotion_stores_store_idx").on(t.storeId),
+    index('promotion_stores_store_idx').on(t.storeId),
   ],
 );
 
 export const promotionRules = pgTable(
-  "promotion_rules",
+  'promotion_rules',
   {
     id: id(),
     promotionId: uuid()
       .notNull()
-      .references(() => promotions.id, { onDelete: "cascade" }),
+      .references(() => promotions.id, { onDelete: 'cascade' }),
     ruleType: text().notNull(),
     parameters: jsonb().notNull(),
   },
-  (t) => [index("promotion_rules_promotion_idx").on(t.promotionId)],
+  (t) => [index('promotion_rules_promotion_idx').on(t.promotionId)],
 );
 
 export const promotionApplications = pgTable(
-  "promotion_applications",
+  'promotion_applications',
   {
     id: id(),
     promotionId: uuid()
       .notNull()
-      .references(() => promotions.id, { onDelete: "restrict" }),
+      .references(() => promotions.id, { onDelete: 'restrict' }),
     /** Promotion version at the moment of application (historical truth). */
     promotionVersion: integer().notNull(),
     ledgerEntryId: uuid()
       .notNull()
-      .references(() => ledgerEntries.id, { onDelete: "restrict" }),
+      .references(() => ledgerEntries.id, { onDelete: 'restrict' }),
     memberId: uuid()
       .notNull()
-      .references(() => members.id, { onDelete: "restrict" }),
-    appliedAt: timestamp({ withTimezone: true, mode: "date" }).notNull().defaultNow(),
+      .references(() => members.id, { onDelete: 'restrict' }),
+    appliedAt: timestamp({ withTimezone: true, mode: 'date' })
+      .notNull()
+      .defaultNow(),
   },
   (t) => [
-    index("promotion_applications_entry_idx").on(t.ledgerEntryId),
-    index("promotion_applications_promotion_idx").on(t.promotionId, t.memberId),
-    index("promotion_applications_member_idx").on(t.memberId),
+    index('promotion_applications_entry_idx').on(t.ledgerEntryId),
+    index('promotion_applications_promotion_idx').on(t.promotionId, t.memberId),
+    index('promotion_applications_member_idx').on(t.memberId),
   ],
 );
 
@@ -785,12 +847,12 @@ export const promotionApplications = pgTable(
  * line below it (the failure Teyca was known for).
  */
 export const moyskladProducts = pgTable(
-  "moysklad_products",
+  'moysklad_products',
   {
     id: id(),
     tenantId: uuid()
       .notNull()
-      .references(() => tenants.id, { onDelete: "restrict" }),
+      .references(() => tenants.id, { onDelete: 'restrict' }),
     /** MoySklad product UUID. */
     externalId: text().notNull(),
     name: text().notNull(),
@@ -798,21 +860,24 @@ export const moyskladProducts = pgTable(
     /** Product folder (group) name from MoySklad; powers the РМК group panel. */
     groupName: text(),
     /** "Минимальная цена" from MoySklad, kopecks; NULL when not set. */
-    minPriceMinor: bigint({ mode: "number" }),
+    minPriceMinor: bigint({ mode: 'number' }),
     /** First sale price of the product, kopecks; NULL when absent. */
-    salePriceMinor: bigint({ mode: "number" }),
+    salePriceMinor: bigint({ mode: 'number' }),
     /** Hash of the source fields — lets the sync skip unchanged products. */
     dataHash: text().notNull(),
     /** Set when the product disappeared from MoySklad. */
-    archivedAt: timestamp({ withTimezone: true, mode: "date" }),
+    archivedAt: timestamp({ withTimezone: true, mode: 'date' }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
-    uniqueIndex("moysklad_products_tenant_external_key").on(t.tenantId, t.externalId),
-    index("moysklad_products_tenant_name_idx").on(t.tenantId, t.name),
+    uniqueIndex('moysklad_products_tenant_external_key').on(
+      t.tenantId,
+      t.externalId,
+    ),
+    index('moysklad_products_tenant_name_idx').on(t.tenantId, t.name),
     check(
-      "moysklad_products_prices_non_negative",
+      'moysklad_products_prices_non_negative',
       sql`(${t.minPriceMinor} is null or ${t.minPriceMinor} >= 0) and (${t.salePriceMinor} is null or ${t.salePriceMinor} >= 0)`,
     ),
   ],
@@ -823,10 +888,10 @@ export const moyskladProducts = pgTable(
 /* ------------------------------------------------------------------ */
 
 export const auditLogs = pgTable(
-  "audit_logs",
+  'audit_logs',
   {
     id: id(),
-    tenantId: uuid().references(() => tenants.id, { onDelete: "restrict" }),
+    tenantId: uuid().references(() => tenants.id, { onDelete: 'restrict' }),
     actorType: text().notNull(),
     actorId: uuid(),
     action: text().notNull(),
@@ -838,87 +903,100 @@ export const auditLogs = pgTable(
     createdAt: createdAt(),
   },
   (t) => [
-    index("audit_logs_tenant_created_idx").on(t.tenantId, t.createdAt),
-    index("audit_logs_entity_idx").on(t.entityType, t.entityId),
-    index("audit_logs_entity_created_idx").on(t.entityType, t.entityId, t.createdAt),
-    uniqueIndex("audit_logs_event_key_key").on(t.eventKey).where(sql`${t.eventKey} is not null`),
-    check("audit_logs_actor_type", sql`${t.actorType} in ('employee', 'system', 'member')`),
+    index('audit_logs_tenant_created_idx').on(t.tenantId, t.createdAt),
+    index('audit_logs_entity_idx').on(t.entityType, t.entityId),
+    index('audit_logs_entity_created_idx').on(
+      t.entityType,
+      t.entityId,
+      t.createdAt,
+    ),
+    uniqueIndex('audit_logs_event_key_key')
+      .on(t.eventKey)
+      .where(sql`${t.eventKey} is not null`),
+    check(
+      'audit_logs_actor_type',
+      sql`${t.actorType} in ('employee', 'system', 'member')`,
+    ),
   ],
 );
 
 export const importBatches = pgTable(
-  "import_batches",
+  'import_batches',
   {
     id: id(),
     tenantId: uuid()
       .notNull()
-      .references(() => tenants.id, { onDelete: "restrict" }),
+      .references(() => tenants.id, { onDelete: 'restrict' }),
     source: text().notNull(),
     fileName: text(),
     dryRun: boolean().notNull().default(true),
-    status: text().notNull().default("pending"),
+    status: text().notNull().default('pending'),
     stats: jsonb(),
-    createdBy: uuid().references(() => employees.id, { onDelete: "set null" }),
+    createdBy: uuid().references(() => employees.id, { onDelete: 'set null' }),
     createdAt: createdAt(),
-    completedAt: timestamp({ withTimezone: true, mode: "date" }),
+    completedAt: timestamp({ withTimezone: true, mode: 'date' }),
   },
   (t) => [
-    index("import_batches_tenant_idx").on(t.tenantId, t.createdAt),
-    check("import_batches_source", sql`${t.source} in ('teyca', 'moysklad')`),
+    index('import_batches_tenant_idx').on(t.tenantId, t.createdAt),
+    check('import_batches_source', sql`${t.source} in ('teyca', 'moysklad')`),
     check(
-      "import_batches_status",
+      'import_batches_status',
       sql`${t.status} in ('pending', 'processing', 'completed', 'failed')`,
     ),
   ],
 );
 
 export const importedRecords = pgTable(
-  "imported_records",
+  'imported_records',
   {
     id: id(),
     batchId: uuid()
       .notNull()
-      .references(() => importBatches.id, { onDelete: "cascade" }),
+      .references(() => importBatches.id, { onDelete: 'cascade' }),
     rowIndex: integer().notNull(),
     raw: jsonb().notNull(),
     outcome: text().notNull(),
     message: text(),
-    memberId: uuid().references(() => members.id, { onDelete: "set null" }),
+    memberId: uuid().references(() => members.id, { onDelete: 'set null' }),
     openingEntryId: uuid().references(() => ledgerEntries.id, {
-      onDelete: "set null",
+      onDelete: 'set null',
     }),
     createdAt: createdAt(),
   },
   (t) => [
-    index("imported_records_batch_idx").on(t.batchId, t.rowIndex),
+    index('imported_records_batch_idx').on(t.batchId, t.rowIndex),
     check(
-      "imported_records_outcome",
+      'imported_records_outcome',
       sql`${t.outcome} in ('imported', 'skipped', 'error')`,
     ),
   ],
 );
 
 export const outboxEvents = pgTable(
-  "outbox_events",
+  'outbox_events',
   {
     id: id(),
     eventType: text().notNull(),
     payload: jsonb().notNull(),
     dedupeKey: text(),
-    status: text().notNull().default("pending"),
+    status: text().notNull().default('pending'),
     attempts: integer().notNull().default(0),
-    nextAttemptAt: timestamp({ withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    nextAttemptAt: timestamp({ withTimezone: true, mode: 'date' })
+      .notNull()
+      .defaultNow(),
     lastError: text(),
-    sentAt: timestamp({ withTimezone: true, mode: "date" }),
+    sentAt: timestamp({ withTimezone: true, mode: 'date' }),
     createdAt: createdAt(),
   },
   (t) => [
-    index("outbox_events_status_next_idx").on(t.status, t.nextAttemptAt),
-    uniqueIndex("outbox_events_dedupe_active_key").on(t.dedupeKey).where(
-      sql`${t.dedupeKey} is not null and ${t.status} in ('pending', 'processing', 'failed')`,
-    ),
+    index('outbox_events_status_next_idx').on(t.status, t.nextAttemptAt),
+    uniqueIndex('outbox_events_dedupe_active_key')
+      .on(t.dedupeKey)
+      .where(
+        sql`${t.dedupeKey} is not null and ${t.status} in ('pending', 'processing', 'failed')`,
+      ),
     check(
-      "outbox_events_status",
+      'outbox_events_status',
       sql`${t.status} in ('pending', 'processing', 'sent', 'failed')`,
     ),
   ],
@@ -930,28 +1008,25 @@ export const outboxEvents = pgTable(
  * history survives for future analytics and notifications.
  */
 export const domainEvents = pgTable(
-  "domain_events",
+  'domain_events',
   {
     id: id(),
     tenantId: uuid()
       .notNull()
-      .references(() => tenants.id, { onDelete: "restrict" }),
+      .references(() => tenants.id, { onDelete: 'restrict' }),
     eventType: text().notNull(),
     payload: jsonb().notNull(),
     ledgerEntryId: uuid().references(() => ledgerEntries.id, {
-      onDelete: "restrict",
+      onDelete: 'restrict',
     }),
-    occurredAt: timestamp({ withTimezone: true, mode: "date" })
+    occurredAt: timestamp({ withTimezone: true, mode: 'date' })
       .notNull()
       .defaultNow(),
   },
   (t) => [
-    index("domain_events_tenant_occurred_idx").on(t.tenantId, t.occurredAt),
-    index("domain_events_type_idx").on(t.eventType),
-    check(
-      "domain_events_type",
-      sql`${t.eventType} like 'points.%'`,
-    ),
+    index('domain_events_tenant_occurred_idx').on(t.tenantId, t.occurredAt),
+    index('domain_events_type_idx').on(t.eventType),
+    check('domain_events_type', sql`${t.eventType} like 'points.%'`),
   ],
 );
 
@@ -961,19 +1036,21 @@ export const domainEvents = pgTable(
  * report so drift is noticed without grepping logs.
  */
 export const systemChecks = pgTable(
-  "system_checks",
+  'system_checks',
   {
     id: id(),
     kind: text().notNull(),
-    tenantId: uuid().references(() => tenants.id, { onDelete: "cascade" }),
+    tenantId: uuid().references(() => tenants.id, { onDelete: 'cascade' }),
     ok: boolean().notNull(),
     details: jsonb().notNull(),
-    ranAt: timestamp({ withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    ranAt: timestamp({ withTimezone: true, mode: 'date' })
+      .notNull()
+      .defaultNow(),
   },
-  (t) => [index("system_checks_kind_ran_idx").on(t.kind, t.ranAt)],
+  (t) => [index('system_checks_kind_ran_idx').on(t.kind, t.ranAt)],
 );
 
-export const systemSettings = pgTable("system_settings", {
+export const systemSettings = pgTable('system_settings', {
   key: text().primaryKey(),
   value: jsonb().notNull(),
   description: text(),
@@ -981,14 +1058,14 @@ export const systemSettings = pgTable("system_settings", {
 });
 
 export const idempotencyKeys = pgTable(
-  "idempotency_keys",
+  'idempotency_keys',
   {
     key: text().primaryKey(),
     requestHash: text().notNull(),
     responseStatus: integer(),
     responseBody: jsonb(),
     createdAt: createdAt(),
-    expiresAt: timestamp({ withTimezone: true, mode: "date" }).notNull(),
+    expiresAt: timestamp({ withTimezone: true, mode: 'date' }).notNull(),
   },
-  (t) => [index("idempotency_keys_expires_idx").on(t.expiresAt)],
+  (t) => [index('idempotency_keys_expires_idx').on(t.expiresAt)],
 );

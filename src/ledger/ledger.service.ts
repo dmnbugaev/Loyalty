@@ -304,7 +304,11 @@ export class LedgerService {
         input.purchasedAt ?? new Date(),
         rejectedPromotions,
       );
-      await this.recordRejectedPromotionRules(tx, input.tenantId, rejectedPromotions);
+      await this.recordRejectedPromotionRules(
+        tx,
+        input.tenantId,
+        rejectedPromotions,
+      );
 
       let purchaseId: string | null = null;
       if (input.externalRef) {
@@ -481,7 +485,9 @@ export class LedgerService {
           .values(
             stackedPoints.map(({ promotion, points: promotionPoints }) => ({
               tenantId: input.tenantId,
-              actorType: input.employeeId ? ('employee' as const) : ('system' as const),
+              actorType: input.employeeId
+                ? ('employee' as const)
+                : ('system' as const),
               actorId: input.employeeId,
               action: 'promotion.accrual_applied',
               entityType: 'promotion',

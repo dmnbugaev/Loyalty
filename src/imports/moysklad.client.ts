@@ -1,8 +1,12 @@
-import { Inject, Injectable, ServiceUnavailableException } from "@nestjs/common";
-import { domainToASCII } from "node:url";
+import {
+  Inject,
+  Injectable,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { domainToASCII } from 'node:url';
 
 /** Injectable fetch so tests can stub the MoySklad API. */
-export const MOYSKLAD_FETCH = Symbol("MOYSKLAD_FETCH");
+export const MOYSKLAD_FETCH = Symbol('MOYSKLAD_FETCH');
 export type FetchLike = (
   url: string,
   init?: { method?: string; headers: Record<string, string>; body?: string },
@@ -88,11 +92,12 @@ export interface MsCounterpartyCreateInput {
  * "" when absent — the same normalization Loya applies to member phones.
  */
 export function counterpartyPhoneDigits(
-  row: Pick<MsCounterparty, "phone" | "actualMobilePhone">,
+  row: Pick<MsCounterparty, 'phone' | 'actualMobilePhone'>,
 ): string {
-  const raw = (row.actualMobilePhone ?? row.phone ?? "").trim();
-  const digits = raw.replace(/\D/g, "");
-  if (digits.length === 11 && digits.startsWith("8")) return `7${digits.slice(1)}`;
+  const raw = (row.actualMobilePhone ?? row.phone ?? '').trim();
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length === 11 && digits.startsWith('8'))
+    return `7${digits.slice(1)}`;
   if (digits.length === 10) return `7${digits}`;
   return digits;
 }
@@ -123,17 +128,19 @@ export function toCatalogProduct(row: MsProduct): {
 }
 
 function moyskladToken(slug: string): string {
-  const name = `MOYSKLAD_TOKEN_${slug.toUpperCase().replace(/-/g, "_")}`;
+  const name = `MOYSKLAD_TOKEN_${slug.toUpperCase().replace(/-/g, '_')}`;
   const token = process.env[name];
   if (!token || !token.trim()) {
-    throw new ServiceUnavailableException(`МойСклад token is not configured for ${slug}`);
+    throw new ServiceUnavailableException(
+      `МойСклад token is not configured for ${slug}`,
+    );
   }
   return token.trim();
 }
 
 /** True when the network has an API token — the push direction is possible. */
 export function hasMoyskladToken(slug: string): boolean {
-  const name = `MOYSKLAD_TOKEN_${slug.toUpperCase().replace(/-/g, "_")}`;
+  const name = `MOYSKLAD_TOKEN_${slug.toUpperCase().replace(/-/g, '_')}`;
   return Boolean(process.env[name]?.trim());
 }
 
@@ -146,12 +153,12 @@ export function toAsciiBaseUrl(baseUrl: string): string {
   const url = new URL(baseUrl);
   const ascii = domainToASCII(url.hostname);
   if (ascii) url.hostname = ascii;
-  return url.toString().replace(/\/$/, "");
+  return url.toString().replace(/\/$/, '');
 }
 
 /** The URL secret of the incoming webhook endpoint for this network. */
 export function moyskladWebhookSecret(slug: string): string {
-  const name = `MOYSKLAD_WEBHOOK_SECRET_${slug.toUpperCase().replace(/-/g, "_")}`;
+  const name = `MOYSKLAD_WEBHOOK_SECRET_${slug.toUpperCase().replace(/-/g, '_')}`;
   const secret = process.env[name];
   if (!secret || !secret.trim()) {
     throw new ServiceUnavailableException(
@@ -167,17 +174,17 @@ export function moyskladWebhookSecret(slug: string): string {
  * accounts, e.g. the Teyca webhooks still active on ProHook).
  */
 export const WEBHOOK_TARGETS: { entityType: string; action: string }[] = [
-  { entityType: "counterparty", action: "CREATE" },
-  { entityType: "counterparty", action: "UPDATE" },
-  { entityType: "product", action: "CREATE" },
-  { entityType: "product", action: "UPDATE" },
-  { entityType: "demand", action: "CREATE" },
-  { entityType: "retaildemand", action: "CREATE" },
+  { entityType: 'counterparty', action: 'CREATE' },
+  { entityType: 'counterparty', action: 'UPDATE' },
+  { entityType: 'product', action: 'CREATE' },
+  { entityType: 'product', action: 'UPDATE' },
+  { entityType: 'demand', action: 'CREATE' },
+  { entityType: 'retaildemand', action: 'CREATE' },
   // Sale edits (ADR 0016): the cashier may add positions after creation —
   // the discount patch recomputes on the update (recompute-and-diff guard
   // keeps repeated UPDATE events loop-free).
-  { entityType: "demand", action: "UPDATE" },
-  { entityType: "retaildemand", action: "UPDATE" },
+  { entityType: 'demand', action: 'UPDATE' },
+  { entityType: 'retaildemand', action: 'UPDATE' },
 ];
 
 /**
@@ -205,20 +212,26 @@ export class MoySkladClient {
     let networkAttempt = 0;
     let rateAttempt = 0;
     for (;;) {
-      let response: { ok: boolean; status: number; text: () => Promise<string> };
+      let response: {
+        ok: boolean;
+        status: number;
+        text: () => Promise<string>;
+      };
       try {
         response = await this.fetchImpl(url, {
           headers: {
             // МойСклад отклоняет запросы, у которых Accept-Encoding не
             // gzip/deflate (undici на Node 24 добавляет br/zstd) — пин gzip.
-            "Accept-Encoding": "gzip",
+            'Accept-Encoding': 'gzip',
             ...headers,
           },
         });
       } catch (error) {
         lastError = error;
         if (networkAttempt >= delaysMs.length) break;
-        await new Promise((resolve) => setTimeout(resolve, delaysMs[networkAttempt]));
+        await new Promise((resolve) =>
+          setTimeout(resolve, delaysMs[networkAttempt]),
+        );
         networkAttempt += 1;
         continue;
       }
@@ -229,7 +242,7 @@ export class MoySkladClient {
       await new Promise((resolve) => setTimeout(resolve, fallbackDelay));
     }
     throw new ServiceUnavailableException(
-      `МойСклад API недоступен: ${lastError instanceof Error ? lastError.message : "network error"}`,
+      `МойСклад API недоступен: ${lastError instanceof Error ? lastError.message : 'network error'}`,
     );
   }
 
@@ -251,22 +264,31 @@ export class MoySkladClient {
       const url =
         `https://api.moysklad.ru/api/remap/1.2/entity/counterparty` +
         `?limit=${limit}&offset=${offset}`;
-      const response = await this.fetchWithRetry(url, { Authorization: `Bearer ${token}` });
+      const response = await this.fetchWithRetry(url, {
+        Authorization: `Bearer ${token}`,
+      });
       if (!response.ok) {
-        throw new ServiceUnavailableException(`МойСклад API вернул HTTP ${response.status}`);
+        throw new ServiceUnavailableException(
+          `МойСклад API вернул HTTP ${response.status}`,
+        );
       }
-      const body = JSON.parse(await response.text()) as { rows?: MsCounterparty[] };
+      const body = JSON.parse(await response.text()) as {
+        rows?: MsCounterparty[];
+      };
       const rows = body.rows ?? [];
       if (rows.length === 0) break;
       for (const row of rows) {
-        const phone = row.actualMobilePhone ?? row.phone ?? "";
-        const balance = Math.max(0, Math.trunc(Number(row.bonusPoints ?? 0) || 0));
-        const [lastName, ...first] = (row.name ?? "").split(" ");
+        const phone = row.actualMobilePhone ?? row.phone ?? '';
+        const balance = Math.max(
+          0,
+          Math.trunc(Number(row.bonusPoints ?? 0) || 0),
+        );
+        const [lastName, ...first] = (row.name ?? '').split(' ');
         yield {
           phone: phone.trim(),
           balance,
           lastName: lastName || null,
-          firstName: first.join(" ") || null,
+          firstName: first.join(' ') || null,
           msCounterpartyId: row.id,
           raw: row as unknown as Record<string, unknown>,
         };
@@ -297,9 +319,13 @@ export class MoySkladClient {
         `?limit=${limit}&offset=${offset}` +
         `&expand=productFolder` +
         `&filter=archived=false`;
-      const response = await this.fetchWithRetry(url, { Authorization: `Bearer ${token}` });
+      const response = await this.fetchWithRetry(url, {
+        Authorization: `Bearer ${token}`,
+      });
       if (!response.ok) {
-        throw new ServiceUnavailableException(`МойСклад API вернул HTTP ${response.status}`);
+        throw new ServiceUnavailableException(
+          `МойСклад API вернул HTTP ${response.status}`,
+        );
       }
       const body = JSON.parse(await response.text()) as { rows?: MsProduct[] };
       const rows = body.rows ?? [];
@@ -324,7 +350,7 @@ export class MoySkladClient {
    */
   async *updatedSince<T extends { id: string; updated?: string }>(
     slug: string,
-    entity: "counterparty" | "demand" | "retaildemand" | "product" | "variant",
+    entity: 'counterparty' | 'demand' | 'retaildemand' | 'product' | 'variant',
     sinceMs: string,
   ): AsyncGenerator<T> {
     const token = moyskladToken(slug);
@@ -334,9 +360,13 @@ export class MoySkladClient {
         `https://api.moysklad.ru/api/remap/1.2/entity/${entity}` +
         `?limit=${limit}&offset=${offset}` +
         `&filter=${encodeURIComponent(`updated>=${sinceMs}`)}`;
-      const response = await this.fetchWithRetry(url, { Authorization: `Bearer ${token}` });
+      const response = await this.fetchWithRetry(url, {
+        Authorization: `Bearer ${token}`,
+      });
       if (!response.ok) {
-        throw new ServiceUnavailableException(`МойСклад API вернул HTTP ${response.status}`);
+        throw new ServiceUnavailableException(
+          `МойСклад API вернул HTTP ${response.status}`,
+        );
       }
       const body = JSON.parse(await response.text()) as { rows?: T[] };
       const rows = body.rows ?? [];
@@ -347,19 +377,22 @@ export class MoySkladClient {
   }
 
   /** Reads one counterparty by id (webhook follow-up pull). */
-  async counterpartyById(slug: string, id: string): Promise<MsCounterparty | null> {
-    return this.getById<MsCounterparty>(slug, "counterparty", id);
+  async counterpartyById(
+    slug: string,
+    id: string,
+  ): Promise<MsCounterparty | null> {
+    return this.getById<MsCounterparty>(slug, 'counterparty', id);
   }
 
   /** Reads one product by id (webhook follow-up pull). */
   async productById(slug: string, id: string): Promise<MsProduct | null> {
-    return this.getById<MsProduct>(slug, "product", id, "expand=productFolder");
+    return this.getById<MsProduct>(slug, 'product', id, 'expand=productFolder');
   }
 
   /** Reads one sales document by id; entity is "demand" or "retaildemand". */
   async saleDocumentById(
     slug: string,
-    entity: "demand" | "retaildemand",
+    entity: 'demand' | 'retaildemand',
     id: string,
     query?: string,
   ): Promise<MsSaleDocument | null> {
@@ -372,7 +405,7 @@ export class MoySkladClient {
    */
   async patchSalePosition(
     slug: string,
-    entity: "demand" | "retaildemand",
+    entity: 'demand' | 'retaildemand',
     docId: string,
     positionId: string,
     data: Record<string, unknown>,
@@ -381,7 +414,7 @@ export class MoySkladClient {
     const response = await this.fetchWithRetryBody(
       `https://api.moysklad.ru/api/remap/1.2/entity/${entity}/${docId}/positions/${positionId}`,
       token,
-      "PUT",
+      'PUT',
       data,
       true,
     );
@@ -401,11 +434,15 @@ export class MoySkladClient {
     const token = moyskladToken(slug);
     const url =
       `https://api.moysklad.ru/api/remap/1.2/entity/${entity}/${id}` +
-      (query ? `?${query}` : "");
-    const response = await this.fetchWithRetry(url, { Authorization: `Bearer ${token}` });
+      (query ? `?${query}` : '');
+    const response = await this.fetchWithRetry(url, {
+      Authorization: `Bearer ${token}`,
+    });
     if (response.status === 404) return null;
     if (!response.ok) {
-      throw new ServiceUnavailableException(`МойСклад API вернул HTTP ${response.status}`);
+      throw new ServiceUnavailableException(
+        `МойСклад API вернул HTTP ${response.status}`,
+      );
     }
     return JSON.parse(await response.text()) as T;
   }
@@ -433,13 +470,16 @@ export class MoySkladClient {
       { Authorization: `Bearer ${token}` },
     );
     if (!response.ok) {
-      throw new ServiceUnavailableException(`МойСклад API вернул HTTP ${response.status}`);
+      throw new ServiceUnavailableException(
+        `МойСклад API вернул HTTP ${response.status}`,
+      );
     }
     const body = JSON.parse(await response.text()) as {
       rows?: { id: string; archived?: boolean; meta?: { href?: string } }[];
     };
     const href =
-      (body.rows ?? []).find((row) => row.archived !== true && row.meta?.href)?.meta?.href ?? null;
+      (body.rows ?? []).find((row) => row.archived !== true && row.meta?.href)
+        ?.meta?.href ?? null;
     this.bonusProgramCache.set(slug, href);
     return href;
   }
@@ -451,7 +491,10 @@ export class MoySkladClient {
    * the query. Staff-entered formatted numbers that no exact filter matches
    * are picked up by the backfill walk instead.
    */
-  async searchCounterpartyByPhone(slug: string, phone: string): Promise<MsCounterparty | null> {
+  async searchCounterpartyByPhone(
+    slug: string,
+    phone: string,
+  ): Promise<MsCounterparty | null> {
     const token = moyskladToken(slug);
     const variants = [
       `filter=${encodeURIComponent(`phone=${phone}`)}`,
@@ -462,14 +505,22 @@ export class MoySkladClient {
       const url =
         `https://api.moysklad.ru/api/remap/1.2/entity/counterparty` +
         `?limit=10&${variant}`;
-      const response = await this.fetchWithRetry(url, { Authorization: `Bearer ${token}` });
+      const response = await this.fetchWithRetry(url, {
+        Authorization: `Bearer ${token}`,
+      });
       // A rejected filter field is an account quirk, not a failure — try the next form.
       if (response.status === 400) continue;
       if (!response.ok) {
-        throw new ServiceUnavailableException(`МойСклад API вернул HTTP ${response.status}`);
+        throw new ServiceUnavailableException(
+          `МойСклад API вернул HTTP ${response.status}`,
+        );
       }
-      const body = JSON.parse(await response.text()) as { rows?: MsCounterparty[] };
-      const hit = (body.rows ?? []).find((row) => counterpartyPhoneDigits(row) === phone);
+      const body = JSON.parse(await response.text()) as {
+        rows?: MsCounterparty[];
+      };
+      const hit = (body.rows ?? []).find(
+        (row) => counterpartyPhoneDigits(row) === phone,
+      );
       if (hit) return hit;
     }
     return null;
@@ -481,13 +532,16 @@ export class MoySkladClient {
     input: MsCounterpartyCreateInput,
   ): Promise<MsCounterparty> {
     const token = moyskladToken(slug);
-    const body: Record<string, unknown> = { name: input.name, phone: input.phone };
+    const body: Record<string, unknown> = {
+      name: input.name,
+      phone: input.phone,
+    };
     if (input.bonusProgramHref) {
       body.bonusProgram = {
         meta: {
           href: input.bonusProgramHref,
-          type: "bonusprogram",
-          mediaType: "application/json",
+          type: 'bonusprogram',
+          mediaType: 'application/json',
         },
       };
     }
@@ -514,7 +568,7 @@ export class MoySkladClient {
     const response = await this.fetchWithRetryBody(
       `https://api.moysklad.ru/api/remap/1.2/entity/counterparty/${id}`,
       token,
-      "PUT",
+      'PUT',
       data,
     );
     if (!response.ok) {
@@ -533,9 +587,13 @@ export class MoySkladClient {
       const url =
         `https://api.moysklad.ru/api/remap/1.2/entity/store` +
         `?limit=${limit}&offset=${offset}`;
-      const response = await this.fetchWithRetry(url, { Authorization: `Bearer ${token}` });
+      const response = await this.fetchWithRetry(url, {
+        Authorization: `Bearer ${token}`,
+      });
       if (!response.ok) {
-        throw new ServiceUnavailableException(`МойСклад API вернул HTTP ${response.status}`);
+        throw new ServiceUnavailableException(
+          `МойСклад API вернул HTTP ${response.status}`,
+        );
       }
       const body = JSON.parse(await response.text()) as { rows?: MsStore[] };
       const rows = body.rows ?? [];
@@ -558,7 +616,11 @@ export class MoySkladClient {
   async registerWebhooks(
     slug: string,
     baseUrl: string,
-  ): Promise<{ registered: number; skipped: number; webhooks: MsWebhookRow[] }> {
+  ): Promise<{
+    registered: number;
+    skipped: number;
+    webhooks: MsWebhookRow[];
+  }> {
     const token = moyskladToken(slug);
     const secret = moyskladWebhookSecret(slug);
     const target = `${toAsciiBaseUrl(baseUrl)}/v1/webhooks/moysklad/${secret}`;
@@ -600,7 +662,9 @@ export class MoySkladClient {
       { Authorization: `Bearer ${token}` },
     );
     if (!response.ok) {
-      throw new ServiceUnavailableException(`МойСклад API вернул HTTP ${response.status}`);
+      throw new ServiceUnavailableException(
+        `МойСклад API вернул HTTP ${response.status}`,
+      );
     }
     const body = JSON.parse(await response.text()) as { rows?: MsWebhookRow[] };
     return body.rows ?? [];
@@ -613,7 +677,9 @@ export class MoySkladClient {
       token,
     );
     if (!response.ok && response.status !== 404) {
-      throw new ServiceUnavailableException(`МойСклад API вернул HTTP ${response.status}`);
+      throw new ServiceUnavailableException(
+        `МойСклад API вернул HTTP ${response.status}`,
+      );
     }
   }
 
@@ -623,20 +689,20 @@ export class MoySkladClient {
     token: string,
     body: unknown,
   ): Promise<{ ok: boolean; status: number; text: () => Promise<string> }> {
-    return this.fetchWithRetryBody(url, token, "POST", body);
+    return this.fetchWithRetryBody(url, token, 'POST', body);
   }
 
   private async fetchWithRetryDelete(
     url: string,
     token: string,
   ): Promise<{ ok: boolean; status: number; text: () => Promise<string> }> {
-    return this.fetchWithRetryBody(url, token, "DELETE", undefined);
+    return this.fetchWithRetryBody(url, token, 'DELETE', undefined);
   }
 
   private async fetchWithRetryBody(
     url: string,
     token: string,
-    method: "POST" | "PUT" | "DELETE",
+    method: 'POST' | 'PUT' | 'DELETE',
     body: unknown,
     retryHttp = false,
   ): Promise<{ ok: boolean; status: number; text: () => Promise<string> }> {
@@ -648,7 +714,7 @@ export class MoySkladClient {
           method,
           headers: {
             Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
+            'Content-Type': 'application/json',
           },
           ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
         });
@@ -657,19 +723,23 @@ export class MoySkladClient {
           (response.status === 429 || response.status >= 500) &&
           attempt < delaysMs.length
         ) {
-          await new Promise((resolve) => setTimeout(resolve, delaysMs[attempt]));
+          await new Promise((resolve) =>
+            setTimeout(resolve, delaysMs[attempt]),
+          );
           continue;
         }
         return response;
       } catch (error) {
         lastError = error;
         if (attempt < delaysMs.length) {
-          await new Promise((resolve) => setTimeout(resolve, delaysMs[attempt]));
+          await new Promise((resolve) =>
+            setTimeout(resolve, delaysMs[attempt]),
+          );
         }
       }
     }
     throw new ServiceUnavailableException(
-      `МойСклад API недоступен: ${lastError instanceof Error ? lastError.message : "network error"}`,
+      `МойСклад API недоступен: ${lastError instanceof Error ? lastError.message : 'network error'}`,
     );
   }
 }

@@ -47,7 +47,10 @@ export class PromotionsController {
   ) {
     const targetTenant = resolveCreationTenant(actor, tenantId);
     await this.tenants.findById(targetTenant);
-    return this.promotionsService.create(dto, targetTenant, actor.id, { actor, ip });
+    return this.promotionsService.create(dto, targetTenant, actor.id, {
+      actor,
+      ip,
+    });
   }
 
   @Get('slots')

@@ -13,18 +13,21 @@ import {
   Max,
   Min,
   registerDecorator,
-} from "class-validator";
-import { Type } from "class-transformer";
-import { ValidateNested } from "class-validator";
-import { COMBINATION_MODES, type CombinationMode } from "../promotion-combination.js";
+} from 'class-validator';
+import { Type } from 'class-transformer';
+import { ValidateNested } from 'class-validator';
+import {
+  COMBINATION_MODES,
+  type CombinationMode,
+} from '../promotion-combination.js';
 
 export const PROMOTION_STATUSES = [
-  "draft",
-  "scheduled",
-  "active",
-  "suspended",
-  "finished",
-  "archived",
+  'draft',
+  'scheduled',
+  'active',
+  'suspended',
+  'finished',
+  'archived',
 ] as const;
 export type PromotionStatus = (typeof PROMOTION_STATUSES)[number];
 
@@ -39,15 +42,17 @@ const ISO_DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 const HAS_OFFSET = /(Z|[+-]\d{2}:?\d{2})$/i;
 
 function isAbsoluteInstant(value: unknown): boolean {
-  if (typeof value !== "string") return false;
+  if (typeof value !== 'string') return false;
   if (ISO_DATE_ONLY.test(value)) return true;
-  return HAS_OFFSET.test(value.trim()) && !Number.isNaN(new Date(value).getTime());
+  return (
+    HAS_OFFSET.test(value.trim()) && !Number.isNaN(new Date(value).getTime())
+  );
 }
 
-const IsPeriodInstant = (field: "startsAt" | "endsAt"): PropertyDecorator =>
+const IsPeriodInstant = (field: 'startsAt' | 'endsAt'): PropertyDecorator =>
   function (target: object, propertyKey: string | symbol): void {
     registerDecorator({
-      name: "isPeriodInstant",
+      name: 'isPeriodInstant',
       target: target.constructor,
       propertyName: String(propertyKey),
       constraints: [],
@@ -80,11 +85,11 @@ export class CreatePromotionDto {
 
   /** ISO 8601 (the admin UI and seed scripts send .toISOString() / date-only). */
   @IsOptional()
-  @IsPeriodInstant("startsAt")
+  @IsPeriodInstant('startsAt')
   startsAt?: string;
 
   @IsOptional()
-  @IsPeriodInstant("endsAt")
+  @IsPeriodInstant('endsAt')
   endsAt?: string;
 
   @IsOptional()
@@ -147,11 +152,11 @@ export class UpdatePromotionDto {
 
   /** ISO 8601; null clears the bound. */
   @IsOptional()
-  @IsPeriodInstant("startsAt")
+  @IsPeriodInstant('startsAt')
   startsAt?: string | null;
 
   @IsOptional()
-  @IsPeriodInstant("endsAt")
+  @IsPeriodInstant('endsAt')
   endsAt?: string | null;
 
   @IsOptional()
@@ -201,7 +206,6 @@ export class SetPromotionStatusDto {
   @IsIn(PROMOTION_STATUSES)
   status!: PromotionStatus;
 }
-
 
 export class PromotionListQueryDto {
   @IsOptional()

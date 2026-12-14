@@ -59,7 +59,10 @@ watch(
 );
 
 function fmtDate(value: string): string {
-  return new Date(value).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'medium' });
+  return new Date(value).toLocaleString('ru-RU', {
+    dateStyle: 'short',
+    timeStyle: 'medium',
+  });
 }
 
 function actor(row: AuditRow): string {
@@ -69,9 +72,11 @@ function actor(row: AuditRow): string {
 
 function summary(row: AuditRow): string {
   const d = row.details ?? {};
-  if (typeof d.from === 'string' && typeof d.to === 'string') return `${d.from} → ${d.to}`;
+  if (typeof d.from === 'string' && typeof d.to === 'string')
+    return `${d.from} → ${d.to}`;
   if (typeof d.documentId === 'string') {
-    const percent = typeof d.totalPercent === 'number' ? `${d.totalPercent}%` : '';
+    const percent =
+      typeof d.totalPercent === 'number' ? `${d.totalPercent}%` : '';
     return `${percent} · ${d.entity ?? 'продажа'} · ${d.documentId}`;
   }
   if (typeof d.points === 'number') return `${d.points} баллов`;
@@ -80,7 +85,9 @@ function summary(row: AuditRow): string {
   return '';
 }
 
-function changes(row: AuditRow): { field: string; before: unknown; after: unknown }[] {
+function changes(
+  row: AuditRow,
+): { field: string; before: unknown; after: unknown }[] {
   const d = row.details ?? {};
   if (!Array.isArray(d.changedFields)) return [];
   const before = (d.before ?? {}) as Record<string, unknown>;
@@ -104,7 +111,9 @@ function format(value: unknown): string {
 }
 
 function money(value: unknown): string {
-  return typeof value === 'number' ? `${(value / 100).toLocaleString('ru-RU')} ₽` : '—';
+  return typeof value === 'number'
+    ? `${(value / 100).toLocaleString('ru-RU')} ₽`
+    : '—';
 }
 </script>
 
@@ -133,7 +142,13 @@ function money(value: unknown): string {
         </div>
 
         <table v-if="changes(row).length" class="diff">
-          <thead><tr><th>Поле</th><th>Было</th><th>Стало</th></tr></thead>
+          <thead>
+            <tr>
+              <th>Поле</th>
+              <th>Было</th>
+              <th>Стало</th>
+            </tr>
+          </thead>
           <tbody>
             <tr v-for="change in changes(row)" :key="change.field">
               <td class="mono">{{ change.field }}</td>
@@ -144,9 +159,19 @@ function money(value: unknown): string {
         </table>
 
         <table v-if="positions(row).length" class="diff">
-          <thead><tr><th>Позиция</th><th>Было</th><th>Стало</th><th>Мин. цена</th></tr></thead>
+          <thead>
+            <tr>
+              <th>Позиция</th>
+              <th>Было</th>
+              <th>Стало</th>
+              <th>Мин. цена</th>
+            </tr>
+          </thead>
           <tbody>
-            <tr v-for="position in positions(row)" :key="String(position.positionId)">
+            <tr
+              v-for="position in positions(row)"
+              :key="String(position.positionId)"
+            >
               <td class="mono">{{ position.positionId }}</td>
               <td>{{ money(position.beforeMinor) }}</td>
               <td>{{ money(position.afterMinor) }}</td>
@@ -157,7 +182,9 @@ function money(value: unknown): string {
 
         <details>
           <summary class="btn link sm">Исходные данные события</summary>
-          <pre class="raw">{{ JSON.stringify(row.details ?? {}, null, 2) }}</pre>
+          <pre class="raw">{{
+            JSON.stringify(row.details ?? {}, null, 2)
+          }}</pre>
         </details>
       </article>
     </div>
@@ -165,13 +192,53 @@ function money(value: unknown): string {
 </template>
 
 <style scoped>
-.history { display: grid; gap: 12px; }
-.event { border: 1px solid var(--border); border-radius: var(--radius-md); padding: 14px; }
-.event-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
-.event-head time { white-space: nowrap; font-size: 12px; }
-.summary { margin-top: 4px; overflow-wrap: anywhere; }
-.meta { margin: 8px 0 12px; font-size: 12px; overflow-wrap: anywhere; }
-.diff { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 12px; }
-.diff th, .diff td { text-align: left; border-top: 1px solid var(--border); padding: 7px; vertical-align: top; overflow-wrap: anywhere; }
-.raw { max-height: 300px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; }
+.history {
+  display: grid;
+  gap: 12px;
+}
+.event {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 14px;
+}
+.event-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+}
+.event-head time {
+  white-space: nowrap;
+  font-size: 12px;
+}
+.summary {
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+.meta {
+  margin: 8px 0 12px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.diff {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 10px 0;
+  font-size: 12px;
+}
+.diff th,
+.diff td {
+  text-align: left;
+  border-top: 1px solid var(--border);
+  padding: 7px;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.raw {
+  max-height: 300px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+}
 </style>

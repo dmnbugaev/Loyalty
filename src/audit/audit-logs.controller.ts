@@ -28,7 +28,10 @@ function actionSubstring(action: string) {
   return sql`${auditLogs.action} ilike ${'%' + escaped + '%'} escape '\\'`;
 }
 
-function auditDate(value: string | undefined, field: "from" | "to"): Date | undefined {
+function auditDate(
+  value: string | undefined,
+  field: 'from' | 'to',
+): Date | undefined {
   if (value === undefined) return undefined;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) {

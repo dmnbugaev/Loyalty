@@ -6,10 +6,10 @@ import {
   Logger,
   NotFoundException,
   OnModuleInit,
-} from "@nestjs/common";
-import { and, eq, inArray, lte, sql } from "drizzle-orm";
-import { AuditService, type AuditActor } from "../audit/audit.service.js";
-import { DB, type Db } from "../database/database.module.js";
+} from '@nestjs/common';
+import { and, eq, inArray, lte, sql } from 'drizzle-orm';
+import { AuditService, type AuditActor } from '../audit/audit.service.js';
+import { DB, type Db } from '../database/database.module.js';
 import {
   promotionCombinations,
   promotions,
@@ -18,29 +18,29 @@ import {
   stores,
   systemSettings,
   tenants,
-} from "../database/schema.js";
-import type { CombinationMode } from "./promotion-combination.js";
+} from '../database/schema.js';
+import type { CombinationMode } from './promotion-combination.js';
 import type {
   CreatePromotionDto,
   PromotionStatus,
   UpdatePromotionDto,
-} from "./dto/promotion.dto.js";
+} from './dto/promotion.dto.js';
 
 export type PromotionRow = typeof promotions.$inferSelect;
 export type PromotionListItem = PromotionRow & {
   combinesWithCount: number;
   ruleType: string | null;
 };
-export const SLOT_SETTINGS_KEY = "promotions.max_active";
+export const SLOT_SETTINGS_KEY = 'promotions.max_active';
 const SLOT_DEFAULT = 20;
 const SYSTEM_ACTOR: AuditActor = { system: true };
 
 const TRANSITIONS: Record<PromotionStatus, PromotionStatus[]> = {
-  draft: ["scheduled", "active", "archived"],
-  scheduled: ["active", "archived"],
-  active: ["suspended", "finished"],
-  suspended: ["active", "finished", "archived"],
-  finished: ["archived"],
+  draft: ['scheduled', 'active', 'archived'],
+  scheduled: ['active', 'archived'],
+  active: ['suspended', 'finished'],
+  suspended: ['active', 'finished', 'archived'],
+  finished: ['archived'],
   archived: [],
 };
 
@@ -70,7 +70,7 @@ export class PromotionsService implements OnModuleInit {
       .values({
         key: SLOT_SETTINGS_KEY,
         value: { maxActive: SLOT_DEFAULT },
-        description: "Одновременный лимит активных акций на платформе",
+        description: 'Одновременный лимит активных акций на платформе',
       })
       .onConflictDoNothing();
   }
@@ -86,7 +86,7 @@ export class PromotionsService implements OnModuleInit {
       .where(eq(systemSettings.key, SLOT_SETTINGS_KEY))
       .limit(1);
     const value = (row?.value as { maxActive?: number } | null)?.maxActive;
-    return typeof value === "number" && value > 0 ? value : SLOT_DEFAULT;
+    return typeof value === 'number' && value > 0 ? value : SLOT_DEFAULT;
   }
 
   private async activateWithinSlotLimit(
@@ -94,16 +94,18 @@ export class PromotionsService implements OnModuleInit {
     promotionId: string,
     updatedAt: Date,
   ): Promise<boolean> {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${SLOT_SETTINGS_KEY}))`);
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtext(${SLOT_SETTINGS_KEY}))`,
+    );
     const max = await this.readMaxActiveSlots(tx);
     const [row] = await tx
       .select({ count: sql<number>`count(*)::int` })
       .from(promotions)
-      .where(eq(promotions.status, "active"));
+      .where(eq(promotions.status, 'active'));
     if ((row?.count ?? 0) >= max) return false;
     await tx
       .update(promotions)
-      .set({ status: "active", updatedAt })
+      .set({ status: 'active', updatedAt })
       .where(eq(promotions.id, promotionId));
     return true;
   }
@@ -111,7 +113,12 @@ export class PromotionsService implements OnModuleInit {
   async slotsReport(): Promise<{
     max: number;
     used: number;
-    byTenant: { tenantId: string; tenantName: string; active: number; scheduled: number }[];
+    byTenant: {
+      tenantId: string;
+      tenantName: string;
+      active: number;
+      scheduled: number;
+    }[];
   }> {
     const [rows, max] = await Promise.all([
       this.db
@@ -123,11 +130,19 @@ export class PromotionsService implements OnModuleInit {
         })
         .from(promotions)
         .innerJoin(tenants, eq(tenants.id, promotions.tenantId))
-        .where(inArray(promotions.status, ["active", "scheduled"]))
+        .where(inArray(promotions.status, ['active', 'scheduled']))
         .groupBy(promotions.tenantId, tenants.name, promotions.status),
       this.maxActiveSlots(),
     ]);
-    const map = new Map<string, { tenantId: string; tenantName: string; active: number; scheduled: number }>();
+    const map = new Map<
+      string,
+      {
+        tenantId: string;
+        tenantName: string;
+        active: number;
+        scheduled: number;
+      }
+    >();
     for (const row of rows) {
       const entry = map.get(row.tenantId) ?? {
         tenantId: row.tenantId,
@@ -135,12 +150,16 @@ export class PromotionsService implements OnModuleInit {
         active: 0,
         scheduled: 0,
       };
-      if (row.status === "active") entry.active = row.count;
-      if (row.status === "scheduled") entry.scheduled = row.count;
+      if (row.status === 'active') entry.active = row.count;
+      if (row.status === 'scheduled') entry.scheduled = row.count;
       map.set(row.tenantId, entry);
     }
     const byTenant = [...map.values()].sort((a, b) => b.active - a.active);
-    return { max, used: byTenant.reduce((sum, t) => sum + t.active, 0), byTenant };
+    return {
+      max,
+      used: byTenant.reduce((sum, t) => sum + t.active, 0),
+      byTenant,
+    };
   }
 
   async create(
@@ -159,10 +178,10 @@ export class PromotionsService implements OnModuleInit {
     context?: PromotionMutationContext,
     source?: PromotionDetail,
   ): Promise<PromotionDetail> {
-    const startsAt = this.parseDateBound(dto.startsAt, "startsAt");
-    const endsAt = this.parseDateBound(dto.endsAt, "endsAt");
+    const startsAt = this.parseDateBound(dto.startsAt, 'startsAt');
+    const endsAt = this.parseDateBound(dto.endsAt, 'endsAt');
     this.validatePeriod(startsAt, endsAt);
-    this.validateCombination(dto.combinationMode ?? "none", dto.combinesWith);
+    this.validateCombination(dto.combinationMode ?? 'none', dto.combinesWith);
     this.validateRules(dto.rules);
     return this.db.transaction(async (tx) => {
       const [row] = await tx
@@ -173,15 +192,21 @@ export class PromotionsService implements OnModuleInit {
           description: dto.description ?? null,
           startsAt,
           endsAt,
-          timezone: dto.timezone ?? "Europe/Moscow",
+          timezone: dto.timezone ?? 'Europe/Moscow',
           priority: dto.priority ?? 100,
-          combinationMode: dto.combinationMode ?? "none",
+          combinationMode: dto.combinationMode ?? 'none',
           limits: (dto.limits ?? {}) as Record<string, unknown>,
           audience: (dto.audience ?? {}) as Record<string, unknown>,
           createdBy: createdBy || null,
         })
         .returning();
-      await this.replaceStoresAndRules(tx, tenantId, row.id, dto.storeIds ?? [], dto.rules);
+      await this.replaceStoresAndRules(
+        tx,
+        tenantId,
+        row.id,
+        dto.storeIds ?? [],
+        dto.rules,
+      );
       if (dto.combinesWith !== undefined && dto.combinesWith.length > 0) {
         await this.replaceCombinations(tx, tenantId, row.id, dto.combinesWith);
       }
@@ -190,11 +215,15 @@ export class PromotionsService implements OnModuleInit {
       await this.audit.recordTx(tx, {
         actor,
         tenantId,
-        action: source ? "promotion.cloned" : "promotion.created",
-        entityType: "promotion",
+        action: source ? 'promotion.cloned' : 'promotion.created',
+        entityType: 'promotion',
         entityId: row.id,
         details: source
-          ? { sourceId: source.id, sourceTitle: source.title, after: this.snapshot(detail) }
+          ? {
+              sourceId: source.id,
+              sourceTitle: source.title,
+              after: this.snapshot(detail),
+            }
           : { after: this.snapshot(detail) },
         ip: context?.ip,
       });
@@ -206,22 +235,35 @@ export class PromotionsService implements OnModuleInit {
     return this.readById(this.db, id);
   }
 
-  private async readById(tx: Db, id: string, forUpdate = false): Promise<PromotionDetail> {
-    const query = tx.select().from(promotions).where(eq(promotions.id, id)).limit(1);
-    const [row] = forUpdate ? await query.for("update") : await query;
-    if (!row) throw new NotFoundException("Promotion not found");
+  private async readById(
+    tx: Db,
+    id: string,
+    forUpdate = false,
+  ): Promise<PromotionDetail> {
+    const query = tx
+      .select()
+      .from(promotions)
+      .where(eq(promotions.id, id))
+      .limit(1);
+    const [row] = forUpdate ? await query.for('update') : await query;
+    if (!row) throw new NotFoundException('Promotion not found');
     const [storeRows, ruleRows, partnerRows] = await Promise.all([
       tx
         .select({ storeId: promotionStores.storeId })
         .from(promotionStores)
         .where(eq(promotionStores.promotionId, id)),
       tx
-        .select({ ruleType: promotionRules.ruleType, parameters: promotionRules.parameters })
+        .select({
+          ruleType: promotionRules.ruleType,
+          parameters: promotionRules.parameters,
+        })
         .from(promotionRules)
         .where(eq(promotionRules.promotionId, id))
         .orderBy(promotionRules.id),
       tx
-        .select({ allowedPromotionId: promotionCombinations.allowedPromotionId })
+        .select({
+          allowedPromotionId: promotionCombinations.allowedPromotionId,
+        })
         .from(promotionCombinations)
         .where(eq(promotionCombinations.promotionId, id)),
     ]);
@@ -236,7 +278,10 @@ export class PromotionsService implements OnModuleInit {
     };
   }
 
-  async list(tenantId: string | null, status?: string): Promise<PromotionListItem[]> {
+  async list(
+    tenantId: string | null,
+    status?: string,
+  ): Promise<PromotionListItem[]> {
     const rows = await this.db
       .select()
       .from(promotions)
@@ -245,21 +290,28 @@ export class PromotionsService implements OnModuleInit {
     const combinationRows = await this.db
       .select({ promotionId: promotionCombinations.promotionId })
       .from(promotionCombinations)
-      .innerJoin(promotions, eq(promotions.id, promotionCombinations.promotionId))
+      .innerJoin(
+        promotions,
+        eq(promotions.id, promotionCombinations.promotionId),
+      )
       .where(tenantId ? eq(promotions.tenantId, tenantId) : undefined);
     const counts = new Map<string, number>();
     for (const row of combinationRows) {
       counts.set(row.promotionId, (counts.get(row.promotionId) ?? 0) + 1);
     }
     const ruleRows = await this.db
-      .select({ promotionId: promotionRules.promotionId, ruleType: promotionRules.ruleType })
+      .select({
+        promotionId: promotionRules.promotionId,
+        ruleType: promotionRules.ruleType,
+      })
       .from(promotionRules)
       .innerJoin(promotions, eq(promotions.id, promotionRules.promotionId))
       .where(tenantId ? eq(promotions.tenantId, tenantId) : undefined)
       .orderBy(promotionRules.id);
     const ruleTypes = new Map<string, string>();
     for (const row of ruleRows) {
-      if (!ruleTypes.has(row.promotionId)) ruleTypes.set(row.promotionId, row.ruleType);
+      if (!ruleTypes.has(row.promotionId))
+        ruleTypes.set(row.promotionId, row.ruleType);
     }
     const items: PromotionListItem[] = rows.map((row) => ({
       ...row,
@@ -276,22 +328,26 @@ export class PromotionsService implements OnModuleInit {
   ): Promise<PromotionDetail> {
     return this.db.transaction(async (tx) => {
       const current = await this.readById(tx, id, true);
-      if (current.status === "archived") {
-        throw new ConflictException("Archived promotions cannot be edited");
+      if (current.status === 'archived') {
+        throw new ConflictException('Archived promotions cannot be edited');
       }
       const startsAt =
         dto.startsAt !== undefined
-          ? this.parseDateBound(dto.startsAt, "startsAt")
+          ? this.parseDateBound(dto.startsAt, 'startsAt')
           : current.startsAt;
       const endsAt =
-        dto.endsAt !== undefined ? this.parseDateBound(dto.endsAt, "endsAt") : current.endsAt;
+        dto.endsAt !== undefined
+          ? this.parseDateBound(dto.endsAt, 'endsAt')
+          : current.endsAt;
       this.validatePeriod(startsAt, endsAt);
-      const mode = (dto.combinationMode ?? current.combinationMode) as CombinationMode;
+      const mode = (dto.combinationMode ??
+        current.combinationMode) as CombinationMode;
       let partners: string[] | undefined;
       if (dto.combinesWith !== undefined) {
         partners = dto.combinesWith;
       } else if (dto.combinationMode !== undefined) {
-        partners = dto.combinationMode === "selected" ? current.combinesWith : [];
+        partners =
+          dto.combinationMode === 'selected' ? current.combinesWith : [];
       }
       this.validateCombination(mode, partners);
       if (dto.rules !== undefined) this.validateRules(dto.rules);
@@ -299,7 +355,8 @@ export class PromotionsService implements OnModuleInit {
       const candidate: PromotionDetail = {
         ...current,
         title: dto.title ?? current.title,
-        description: dto.description !== undefined ? dto.description : current.description,
+        description:
+          dto.description !== undefined ? dto.description : current.description,
         startsAt,
         endsAt,
         priority: dto.priority ?? current.priority,
@@ -327,9 +384,12 @@ export class PromotionsService implements OnModuleInit {
           version: current.version + 1,
           updatedAt: new Date(),
         })
-        .where(and(eq(promotions.id, id), eq(promotions.version, current.version)))
+        .where(
+          and(eq(promotions.id, id), eq(promotions.version, current.version)),
+        )
         .returning({ id: promotions.id });
-      if (!updated) throw new ConflictException("Promotion was changed concurrently");
+      if (!updated)
+        throw new ConflictException('Promotion was changed concurrently');
 
       if (dto.storeIds !== undefined || dto.rules !== undefined) {
         await this.replaceStoresAndRules(
@@ -341,15 +401,20 @@ export class PromotionsService implements OnModuleInit {
         );
       }
       if (partners !== undefined) {
-        await this.replaceCombinations(tx, current.tenantId, id, candidate.combinesWith);
+        await this.replaceCombinations(
+          tx,
+          current.tenantId,
+          id,
+          candidate.combinesWith,
+        );
       }
       const after = await this.readById(tx, id);
       const actor = context?.actor ?? SYSTEM_ACTOR;
       await this.audit.recordTx(tx, {
         actor,
         tenantId: current.tenantId,
-        action: "promotion.updated",
-        entityType: "promotion",
+        action: 'promotion.updated',
+        entityType: 'promotion',
         entityId: id,
         details: {
           before: this.snapshot(current),
@@ -371,16 +436,22 @@ export class PromotionsService implements OnModuleInit {
       const current = await this.readById(tx, id, true);
       if (current.status === status) return current;
       if (!TRANSITIONS[current.status as PromotionStatus].includes(status)) {
-        throw new ConflictException(`Transition ${current.status} → ${status} is not allowed`);
+        throw new ConflictException(
+          `Transition ${current.status} → ${status} is not allowed`,
+        );
       }
-      if (status === "scheduled" && !current.startsAt) {
-        throw new ConflictException("Scheduled promotions need a start date");
+      if (status === 'scheduled' && !current.startsAt) {
+        throw new ConflictException('Scheduled promotions need a start date');
       }
-      if (status === "active") {
-        const activated = await this.activateWithinSlotLimit(tx, id, new Date());
+      if (status === 'active') {
+        const activated = await this.activateWithinSlotLimit(
+          tx,
+          id,
+          new Date(),
+        );
         if (!activated) {
           throw new ConflictException(
-            "Лимит одновременно активных акций исчерпан (освободите слот)",
+            'Лимит одновременно активных акций исчерпан (освободите слот)',
           );
         }
       } else {
@@ -394,13 +465,16 @@ export class PromotionsService implements OnModuleInit {
       await this.audit.recordTx(tx, {
         actor,
         tenantId: current.tenantId,
-        action: status === "archived" ? "promotion.archived" : "promotion.status_changed",
-        entityType: "promotion",
+        action:
+          status === 'archived'
+            ? 'promotion.archived'
+            : 'promotion.status_changed',
+        entityType: 'promotion',
         entityId: id,
         details: {
           from: current.status,
           to: status,
-          reason: "manual",
+          reason: 'manual',
           version: after.version,
         },
         ip: context?.ip,
@@ -409,7 +483,10 @@ export class PromotionsService implements OnModuleInit {
     });
   }
 
-  async clone(id: string, context?: PromotionMutationContext): Promise<PromotionDetail> {
+  async clone(
+    id: string,
+    context?: PromotionMutationContext,
+  ): Promise<PromotionDetail> {
     const source = await this.findById(id);
     const actor = context?.actor ?? SYSTEM_ACTOR;
     return this.createInternal(
@@ -427,13 +504,17 @@ export class PromotionsService implements OnModuleInit {
         rules: source.rules,
       },
       source.tenantId,
-      "system" in actor ? (source.createdBy ?? "") : actor.id,
+      'system' in actor ? (source.createdBy ?? '') : actor.id,
       context,
       source,
     );
   }
 
-  async runLifecycleSweep(): Promise<{ activated: number; finished: number; blocked: number }> {
+  async runLifecycleSweep(): Promise<{
+    activated: number;
+    finished: number;
+    blocked: number;
+  }> {
     const now = new Date();
     let activated = 0;
     let finished = 0;
@@ -442,49 +523,55 @@ export class PromotionsService implements OnModuleInit {
     const toActivate = await this.db
       .select({ id: promotions.id })
       .from(promotions)
-      .where(and(eq(promotions.status, "scheduled"), lte(promotions.startsAt, now)));
+      .where(
+        and(eq(promotions.status, 'scheduled'), lte(promotions.startsAt, now)),
+      );
     for (const candidate of toActivate) {
       const outcome = await this.db.transaction(async (tx) => {
         const current = await this.readById(tx, candidate.id, true);
-        if (current.status !== "scheduled" || !current.startsAt || current.startsAt > now) {
-          return "unchanged" as const;
+        if (
+          current.status !== 'scheduled' ||
+          !current.startsAt ||
+          current.startsAt > now
+        ) {
+          return 'unchanged' as const;
         }
         const hasSlot = await this.activateWithinSlotLimit(tx, current.id, now);
         if (!hasSlot) {
           await this.audit.recordTx(tx, {
             actor: SYSTEM_ACTOR,
             tenantId: current.tenantId,
-            action: "promotion.activation_blocked",
-            entityType: "promotion",
+            action: 'promotion.activation_blocked',
+            entityType: 'promotion',
             entityId: current.id,
             eventKey: `promotion.activation_blocked:${current.id}:${current.updatedAt.toISOString()}`,
             details: {
               from: current.status,
-              to: "active",
-              reason: "active_slot_limit",
+              to: 'active',
+              reason: 'active_slot_limit',
               version: current.version,
             },
           });
-          return "blocked" as const;
+          return 'blocked' as const;
         }
         const after = await this.readById(tx, current.id);
         await this.audit.recordTx(tx, {
           actor: SYSTEM_ACTOR,
           tenantId: current.tenantId,
-          action: "promotion.status_changed",
-          entityType: "promotion",
+          action: 'promotion.status_changed',
+          entityType: 'promotion',
           entityId: current.id,
           details: {
             from: current.status,
-            to: "active",
-            reason: "start_date_reached",
+            to: 'active',
+            reason: 'start_date_reached',
             version: after.version,
           },
         });
-        return "activated" as const;
+        return 'activated' as const;
       });
-      if (outcome === "activated") activated += 1;
-      if (outcome === "blocked") blocked += 1;
+      if (outcome === 'activated') activated += 1;
+      if (outcome === 'blocked') blocked += 1;
     }
 
     const toFinish = await this.db
@@ -492,28 +579,33 @@ export class PromotionsService implements OnModuleInit {
       .from(promotions)
       .where(
         and(
-          eq(promotions.status, "active"),
+          eq(promotions.status, 'active'),
           sql`${promotions.endsAt} is not null and ${promotions.endsAt} <= now()`,
         ),
       );
     for (const candidate of toFinish) {
       const didFinish = await this.db.transaction(async (tx) => {
         const current = await this.readById(tx, candidate.id, true);
-        if (current.status !== "active" || !current.endsAt || current.endsAt > now) return false;
+        if (
+          current.status !== 'active' ||
+          !current.endsAt ||
+          current.endsAt > now
+        )
+          return false;
         await tx
           .update(promotions)
-          .set({ status: "finished", updatedAt: now })
+          .set({ status: 'finished', updatedAt: now })
           .where(eq(promotions.id, current.id));
         await this.audit.recordTx(tx, {
           actor: SYSTEM_ACTOR,
           tenantId: current.tenantId,
-          action: "promotion.status_changed",
-          entityType: "promotion",
+          action: 'promotion.status_changed',
+          entityType: 'promotion',
           entityId: current.id,
           details: {
             from: current.status,
-            to: "finished",
-            reason: "end_date_reached",
+            to: 'finished',
+            reason: 'end_date_reached',
             version: current.version,
           },
         });
@@ -554,28 +646,33 @@ export class PromotionsService implements OnModuleInit {
     };
   }
 
-  private changedFields(before: PromotionDetail, after: PromotionDetail): string[] {
+  private changedFields(
+    before: PromotionDetail,
+    after: PromotionDetail,
+  ): string[] {
     const left = this.snapshot(before) as unknown as Record<string, unknown>;
     const right = this.snapshot(after) as unknown as Record<string, unknown>;
     return [
-      "title",
-      "description",
-      "startsAt",
-      "endsAt",
-      "timezone",
-      "priority",
-      "combinationMode",
-      "limits",
-      "audience",
-      "storeIds",
-      "rules",
-      "combinesWith",
-    ].filter((field) => JSON.stringify(left[field]) !== JSON.stringify(right[field]));
+      'title',
+      'description',
+      'startsAt',
+      'endsAt',
+      'timezone',
+      'priority',
+      'combinationMode',
+      'limits',
+      'audience',
+      'storeIds',
+      'rules',
+      'combinesWith',
+    ].filter(
+      (field) => JSON.stringify(left[field]) !== JSON.stringify(right[field]),
+    );
   }
 
   private parseDateBound(
     value: string | null | undefined,
-    field: "startsAt" | "endsAt",
+    field: 'startsAt' | 'endsAt',
   ): Date | null {
     if (value === null || value === undefined) return null;
     const date = new Date(value);
@@ -594,67 +691,91 @@ export class PromotionsService implements OnModuleInit {
 
   private validatePeriod(startsAt: Date | null, endsAt: Date | null): void {
     if (startsAt && endsAt && endsAt.getTime() <= startsAt.getTime()) {
-      throw new ConflictException("endsAt must be after startsAt");
+      throw new ConflictException('endsAt must be after startsAt');
     }
   }
 
-  private validateRules(rules: { ruleType: string; parameters: Record<string, unknown> }[]): void {
+  private validateRules(
+    rules: { ruleType: string; parameters: Record<string, unknown> }[],
+  ): void {
     for (const rule of rules) {
-      if (rule.ruleType === "accrual_percent") {
+      if (rule.ruleType === 'accrual_percent') {
         this.validateAccrualPercentParameters(rule.parameters ?? {});
         continue;
       }
-      if (rule.ruleType === "discount_percent") {
+      if (rule.ruleType === 'discount_percent') {
         this.validateDiscountPercentParameters(rule.parameters ?? {});
         continue;
       }
-      throw new BadRequestException(`Unknown promotion rule type: ${rule.ruleType}`);
+      throw new BadRequestException(
+        `Unknown promotion rule type: ${rule.ruleType}`,
+      );
     }
   }
 
   private integer(value: unknown): number | undefined {
-    return typeof value === "number" && Number.isInteger(value) ? value : undefined;
+    return typeof value === 'number' && Number.isInteger(value)
+      ? value
+      : undefined;
   }
 
-  private validateAccrualPercentParameters(params: Record<string, unknown>): void {
+  private validateAccrualPercentParameters(
+    params: Record<string, unknown>,
+  ): void {
     const percent = this.integer(params.percent);
     if (percent === undefined || percent < 0 || percent > 100) {
       throw new BadRequestException(
-        "accrual_percent: параметр percent должен быть целым числом от 0 до 100",
+        'accrual_percent: параметр percent должен быть целым числом от 0 до 100',
       );
     }
     if (
       params.rounding !== undefined &&
-      (typeof params.rounding !== "string" ||
-        !["floor", "round", "ceil"].includes(params.rounding))
+      (typeof params.rounding !== 'string' ||
+        !['floor', 'round', 'ceil'].includes(params.rounding))
     ) {
       throw new BadRequestException(
-        "accrual_percent: параметр rounding должен быть floor, round или ceil",
+        'accrual_percent: параметр rounding должен быть floor, round или ceil',
       );
     }
     const cap = this.integer(params.maxPointsPerPurchase);
     if (cap !== undefined && cap < 0) {
       throw new BadRequestException(
-        "accrual_percent: параметр maxPointsPerPurchase должен быть целым числом не меньше 0",
+        'accrual_percent: параметр maxPointsPerPurchase должен быть целым числом не меньше 0',
       );
     }
   }
 
-  private validateDiscountPercentParameters(params: Record<string, unknown>): void {
+  private validateDiscountPercentParameters(
+    params: Record<string, unknown>,
+  ): void {
     const percent = this.integer(params.percent);
     if (percent === undefined || percent < 1 || percent > 100) {
       throw new BadRequestException(
-        "discount_percent: параметр percent должен быть целым числом от 1 до 100",
+        'discount_percent: параметр percent должен быть целым числом от 1 до 100',
       );
     }
   }
 
-  private validateCombination(mode: CombinationMode, partnerIds?: string[]): void {
-    if (partnerIds !== undefined && partnerIds.length > 0 && mode !== "selected") {
-      throw new BadRequestException("combinesWith requires combinationMode 'selected'");
+  private validateCombination(
+    mode: CombinationMode,
+    partnerIds?: string[],
+  ): void {
+    if (
+      partnerIds !== undefined &&
+      partnerIds.length > 0 &&
+      mode !== 'selected'
+    ) {
+      throw new BadRequestException(
+        "combinesWith requires combinationMode 'selected'",
+      );
     }
-    if (mode === "selected" && (partnerIds === undefined || partnerIds.length === 0)) {
-      throw new BadRequestException("combinationMode 'selected' needs at least one partner");
+    if (
+      mode === 'selected' &&
+      (partnerIds === undefined || partnerIds.length === 0)
+    ) {
+      throw new BadRequestException(
+        "combinationMode 'selected' needs at least one partner",
+      );
     }
   }
 
@@ -665,7 +786,7 @@ export class PromotionsService implements OnModuleInit {
     partnerIds: string[],
   ): Promise<void> {
     if (partnerIds.includes(promotionId)) {
-      throw new BadRequestException("A promotion cannot combine with itself");
+      throw new BadRequestException('A promotion cannot combine with itself');
     }
     await tx
       .delete(promotionCombinations)
@@ -674,13 +795,25 @@ export class PromotionsService implements OnModuleInit {
     const known = await tx
       .select({ id: promotions.id })
       .from(promotions)
-      .where(and(eq(promotions.tenantId, tenantId), inArray(promotions.id, partnerIds)));
+      .where(
+        and(
+          eq(promotions.tenantId, tenantId),
+          inArray(promotions.id, partnerIds),
+        ),
+      );
     if (known.length !== partnerIds.length) {
-      throw new BadRequestException("Some combination partners do not exist in this network");
+      throw new BadRequestException(
+        'Some combination partners do not exist in this network',
+      );
     }
     await tx
       .insert(promotionCombinations)
-      .values(partnerIds.map((allowedPromotionId) => ({ promotionId, allowedPromotionId })));
+      .values(
+        partnerIds.map((allowedPromotionId) => ({
+          promotionId,
+          allowedPromotionId,
+        })),
+      );
   }
 
   private async replaceStoresAndRules(
@@ -694,18 +827,24 @@ export class PromotionsService implements OnModuleInit {
       const known = await tx
         .select({ id: stores.id })
         .from(stores)
-        .where(and(eq(stores.tenantId, tenantId), inArray(stores.id, storeIds)));
+        .where(
+          and(eq(stores.tenantId, tenantId), inArray(stores.id, storeIds)),
+        );
       if (known.length !== storeIds.length) {
-        throw new NotFoundException("Some stores do not exist");
+        throw new NotFoundException('Some stores do not exist');
       }
     }
-    await tx.delete(promotionStores).where(eq(promotionStores.promotionId, promotionId));
+    await tx
+      .delete(promotionStores)
+      .where(eq(promotionStores.promotionId, promotionId));
     if (storeIds.length > 0) {
       await tx
         .insert(promotionStores)
         .values(storeIds.map((storeId) => ({ promotionId, storeId })));
     }
-    await tx.delete(promotionRules).where(eq(promotionRules.promotionId, promotionId));
+    await tx
+      .delete(promotionRules)
+      .where(eq(promotionRules.promotionId, promotionId));
     if (rules.length > 0) {
       await tx.insert(promotionRules).values(
         rules.map((rule) => ({

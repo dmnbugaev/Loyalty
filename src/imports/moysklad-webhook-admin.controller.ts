@@ -292,7 +292,6 @@ export class MoyskladStoreSyncAdminController {
   }
 }
 
-
 class DiscountDeliveriesQueryDto {
   @IsOptional()
   @IsUUID()
@@ -351,7 +350,12 @@ export class MoyskladDiscountDeliveryAdminController {
     const [event] = await this.db
       .select()
       .from(outboxEvents)
-      .where(and(eq(outboxEvents.id, id), eq(outboxEvents.eventType, MOYSKLAD_DISCOUNT_APPLY_EVENT)))
+      .where(
+        and(
+          eq(outboxEvents.id, id),
+          eq(outboxEvents.eventType, MOYSKLAD_DISCOUNT_APPLY_EVENT),
+        ),
+      )
       .limit(1);
     if (!event) throw new NotFoundException('Discount delivery not found');
     const payload = event.payload as {
@@ -360,7 +364,8 @@ export class MoyskladDiscountDeliveryAdminController {
       docId?: string;
       promotionIds?: string[];
     };
-    if (!payload.tenantId) throw new NotFoundException('Discount delivery tenant is missing');
+    if (!payload.tenantId)
+      throw new NotFoundException('Discount delivery tenant is missing');
     assertTenantAccess(actor, payload.tenantId);
     if (event.status === 'processing') {
       throw new ConflictException('Discount delivery is already running');
@@ -395,7 +400,12 @@ export class MoyskladDiscountDeliveryAdminController {
           action: 'promotion.discount_retry_requested',
           entityType: 'promotion',
           entityId: promotionId,
-          details: { outboxId: id, entity: payload.entity, documentId: payload.docId, previousStatus },
+          details: {
+            outboxId: id,
+            entity: payload.entity,
+            documentId: payload.docId,
+            previousStatus,
+          },
           ip,
         });
       }

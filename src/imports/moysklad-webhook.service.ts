@@ -1,23 +1,34 @@
-import { Inject, Injectable, Logger, NotFoundException, OnModuleInit } from "@nestjs/common";
-import { timingSafeEqual } from "node:crypto";
-import { and, eq, sql } from "drizzle-orm";
-import { DB, type Db } from "../database/database.module.js";
-import { accounts, members, stores, tenants } from "../database/schema.js";
-import { LedgerService } from "../ledger/ledger.service.js";
-import { ImportService } from "./import.service.js";
-import { MoyskladCatalogService } from "./moysklad-catalog.service.js";
+import {
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+  OnModuleInit,
+} from '@nestjs/common';
+import { timingSafeEqual } from 'node:crypto';
+import { and, eq, sql } from 'drizzle-orm';
+import { DB, type Db } from '../database/database.module.js';
+import { accounts, members, stores, tenants } from '../database/schema.js';
+import { LedgerService } from '../ledger/ledger.service.js';
+import { ImportService } from './import.service.js';
+import { MoyskladCatalogService } from './moysklad-catalog.service.js';
 import {
   DiscountApplyError,
   MOYSKLAD_DISCOUNT_APPLY_EVENT,
   MoyskladDiscountService,
-} from "./moysklad-discount.service.js";
-import { OutboxService } from "../outbox/outbox.service.js";
-import { MoySkladClient, toCatalogProduct, type MsCounterparty, type MsSaleDocument } from "./moysklad.client.js";
+} from './moysklad-discount.service.js';
+import { OutboxService } from '../outbox/outbox.service.js';
+import {
+  MoySkladClient,
+  toCatalogProduct,
+  type MsCounterparty,
+  type MsSaleDocument,
+} from './moysklad.client.js';
 
 interface WebhookEvent {
   entity: string;
   id: string;
-  action: "CREATE" | "UPDATE" | "DELETE";
+  action: 'CREATE' | 'UPDATE' | 'DELETE';
 }
 
 export interface WebhookReport {
@@ -47,7 +58,7 @@ export class RetryableSyncError extends Error {}
 type DiscountRetryPayload = {
   tenantId: string;
   slug: string;
-  entity: "demand" | "retaildemand";
+  entity: 'demand' | 'retaildemand';
   docId: string;
   storeId: string;
   promotionIds: string[];
@@ -68,13 +79,25 @@ export class MoyskladWebhookService implements OnModuleInit {
   ) {}
 
   onModuleInit(): void {
-    this.outbox.registerHandler(MOYSKLAD_DISCOUNT_APPLY_EVENT, (payload, context) =>
-      this.retryDiscount(payload as unknown as DiscountRetryPayload, context.attempt),
+    this.outbox.registerHandler(
+      MOYSKLAD_DISCOUNT_APPLY_EVENT,
+      (payload, context) =>
+        this.retryDiscount(
+          payload as unknown as DiscountRetryPayload,
+          context.attempt,
+        ),
     );
   }
 
-  private async retryDiscount(payload: DiscountRetryPayload, attempt: number): Promise<void> {
-    const doc = await this.moysklad.saleDocumentById(payload.slug, payload.entity, payload.docId);
+  private async retryDiscount(
+    payload: DiscountRetryPayload,
+    attempt: number,
+  ): Promise<void> {
+    const doc = await this.moysklad.saleDocumentById(
+      payload.slug,
+      payload.entity,
+      payload.docId,
+    );
     if (!doc) return;
     await this.syncSaleDoc(
       { id: payload.tenantId, slug: payload.slug },
@@ -89,13 +112,13 @@ export class MoyskladWebhookService implements OnModuleInit {
     const active = await this.db
       .select({ id: tenants.id, slug: tenants.slug })
       .from(tenants)
-      .where(eq(tenants.status, "active"));
+      .where(eq(tenants.status, 'active'));
     for (const tenant of active) {
-      const name = `MOYSKLAD_WEBHOOK_SECRET_${tenant.slug.toUpperCase().replace(/-/g, "_")}`;
+      const name = `MOYSKLAD_WEBHOOK_SECRET_${tenant.slug.toUpperCase().replace(/-/g, '_')}`;
       const expected = process.env[name];
       if (expected && secretsEqual(secret, expected)) return tenant;
     }
-    throw new NotFoundException("Unknown webhook target");
+    throw new NotFoundException('Unknown webhook target');
   }
 
   /**
@@ -108,7 +131,7 @@ export class MoyskladWebhookService implements OnModuleInit {
       Array.isArray(body)
         ? body
         : Array.isArray((body as { events?: unknown[] })?.events)
-          ? ((body as { events: unknown[] }).events)
+          ? (body as { events: unknown[] }).events
           : []
     ) as { meta?: { type?: string; href?: string }; action?: string }[];
 
@@ -121,7 +144,12 @@ export class MoyskladWebhookService implements OnModuleInit {
       events.push({
         entity,
         id,
-        action: action === "CREATE" ? "CREATE" : action === "DELETE" ? "DELETE" : "UPDATE",
+        action:
+          action === 'CREATE'
+            ? 'CREATE'
+            : action === 'DELETE'
+              ? 'DELETE'
+              : 'UPDATE',
       });
     }
     return events;
@@ -141,7 +169,7 @@ export class MoyskladWebhookService implements OnModuleInit {
     for (const event of events) {
       try {
         const outcome = await this.dispatch(tenant, event);
-        if (outcome.startsWith("skipped")) {
+        if (outcome.startsWith('skipped')) {
           report.skipped += 1;
         } else {
           report.processed += 1;
@@ -149,9 +177,13 @@ export class MoyskladWebhookService implements OnModuleInit {
         report.details.push(`${event.entity}/${event.action}: ${outcome}`);
       } catch (error) {
         report.errors += 1;
-        const message = error instanceof Error ? error.message : "unknown";
-        report.details.push(`${event.entity}/${event.action}: error: ${message}`);
-        this.logger.warn(`webhook ${tenant.slug} ${event.entity} ${event.id}: ${message}`);
+        const message = error instanceof Error ? error.message : 'unknown';
+        report.details.push(
+          `${event.entity}/${event.action}: error: ${message}`,
+        );
+        this.logger.warn(
+          `webhook ${tenant.slug} ${event.entity} ${event.id}: ${message}`,
+        );
       }
     }
     return report;
@@ -161,22 +193,27 @@ export class MoyskladWebhookService implements OnModuleInit {
     tenant: { id: string; slug: string },
     event: WebhookEvent,
   ): Promise<string> {
-    if (event.action === "DELETE") return "skipped (deletions are archived on sync)";
+    if (event.action === 'DELETE')
+      return 'skipped (deletions are archived on sync)';
 
-    if (event.entity === "counterparty") return this.onCounterparty(tenant, event.id);
-    if (event.entity === "product" || event.entity === "variant") {
+    if (event.entity === 'counterparty')
+      return this.onCounterparty(tenant, event.id);
+    if (event.entity === 'product' || event.entity === 'variant') {
       return this.onProduct(tenant, event.id);
     }
-    if (event.entity === "demand" || event.entity === "retaildemand") {
+    if (event.entity === 'demand' || event.entity === 'retaildemand') {
       return this.onSale(tenant, event.entity, event.id);
     }
     return `skipped (unsupported entity ${event.entity})`;
   }
 
   /** Counterparty in the bonus program → a Loya member, once (ADR 0008). */
-  async onCounterparty(tenant: { id: string; slug: string }, id: string): Promise<string> {
+  async onCounterparty(
+    tenant: { id: string; slug: string },
+    id: string,
+  ): Promise<string> {
     const row = await this.moysklad.counterpartyById(tenant.slug, id);
-    if (!row) return "skipped (counterparty disappeared)";
+    if (!row) return 'skipped (counterparty disappeared)';
     return this.syncCounterpartyRow(tenant, row);
   }
 
@@ -188,21 +225,21 @@ export class MoyskladWebhookService implements OnModuleInit {
     tenant: { id: string; slug: string },
     row: MsCounterparty,
   ): Promise<string> {
-    if (!row.bonusProgram) return "skipped (not in the bonus program)";
+    if (!row.bonusProgram) return 'skipped (not in the bonus program)';
 
-    const phone = (row.actualMobilePhone ?? row.phone ?? "").trim();
-    if (!phone) return "skipped (no phone)";
-    const [lastName, ...first] = (row.name ?? "").split(" ");
+    const phone = (row.actualMobilePhone ?? row.phone ?? '').trim();
+    if (!phone) return 'skipped (no phone)';
+    const [lastName, ...first] = (row.name ?? '').split(' ');
     const result = await this.imports.importOneCounterparty(tenant.id, {
       phone,
       balance: 0,
       lastName: lastName || null,
-      firstName: first.join(" ") || null,
+      firstName: first.join(' ') || null,
       middleName: null,
       externalRefs: { msCounterpartyId: row.id },
       raw: row as unknown as Record<string, unknown>,
     });
-    if (result.outcome === "conflict") {
+    if (result.outcome === 'conflict') {
       // Телефон/msCounterpartyId уже принадлежит другой записи — ручное
       // разрешение (дубль контрагента/участника). Ретраибельно: poller
       // держит курсор, вебхук считает в errors — никогда не clean skip.
@@ -210,13 +247,21 @@ export class MoyskladWebhookService implements OnModuleInit {
         `sync ${tenant.slug}: counterparty ${row.id} conflicts with member ${result.memberId} (manual resolution needed)`,
       );
     }
-    return result.outcome === "imported" ? `member ${result.memberId} registered` : "skipped (exists)";
+    return result.outcome === 'imported'
+      ? `member ${result.memberId} registered`
+      : 'skipped (exists)';
   }
 
-  async onProduct(tenant: { id: string; slug: string }, id: string): Promise<string> {
+  async onProduct(
+    tenant: { id: string; slug: string },
+    id: string,
+  ): Promise<string> {
     const row = await this.moysklad.productById(tenant.slug, id);
-    if (!row) return "skipped (product disappeared)";
-    const outcome = await this.catalog.upsertOne(tenant.id, toCatalogProduct(row));
+    if (!row) return 'skipped (product disappeared)';
+    const outcome = await this.catalog.upsertOne(
+      tenant.id,
+      toCatalogProduct(row),
+    );
     return `product ${outcome}`;
   }
 
@@ -228,11 +273,11 @@ export class MoyskladWebhookService implements OnModuleInit {
    */
   async onSale(
     tenant: { id: string; slug: string },
-    entity: "demand" | "retaildemand",
+    entity: 'demand' | 'retaildemand',
     id: string,
   ): Promise<string> {
     const doc = await this.moysklad.saleDocumentById(tenant.slug, entity, id);
-    if (!doc) return "skipped (document disappeared)";
+    if (!doc) return 'skipped (document disappeared)';
     return this.syncSaleDoc(tenant, entity, doc);
   }
 
@@ -244,30 +289,34 @@ export class MoyskladWebhookService implements OnModuleInit {
    */
   async syncSaleDoc(
     tenant: { id: string; slug: string },
-    entity: "demand" | "retaildemand",
+    entity: 'demand' | 'retaildemand',
     doc: MsSaleDocument,
     attempt = 0,
   ): Promise<string> {
     const id = doc.id || uuidFromHref(doc.meta?.href);
-    if (!id) return "skipped (no document id)";
+    if (!id) return 'skipped (no document id)';
     const sum = Math.round(Number(doc.sum ?? 0));
-    if (sum <= 0) return "skipped (zero sum)";
+    if (sum <= 0) return 'skipped (zero sum)';
 
     const storeUuid = uuidFromHref(doc.store?.meta?.href);
-    if (!storeUuid) return "skipped (no store on the document)";
+    if (!storeUuid) return 'skipped (no store on the document)';
     const [store] = await this.db
       .select({ id: stores.id })
       .from(stores)
-      .where(and(eq(stores.tenantId, tenant.id), eq(stores.externalId, storeUuid)))
+      .where(
+        and(eq(stores.tenantId, tenant.id), eq(stores.externalId, storeUuid)),
+      )
       .limit(1);
     if (!store) {
       // Маппинг складов — конфигурация, её чинят (stores/sync, ручная
       // привязка): документ обязан дождаться ретрая, а не потеряться skip'ом.
-      throw new RetryableSyncError(`sync ${tenant.slug}: store ${storeUuid} not mapped to Loya`);
+      throw new RetryableSyncError(
+        `sync ${tenant.slug}: store ${storeUuid} not mapped to Loya`,
+      );
     }
 
     const agentUuid = uuidFromHref(doc.agent?.meta?.href);
-    if (!agentUuid) return "skipped (no counterparty on the document)";
+    if (!agentUuid) return 'skipped (no counterparty on the document)';
     let member = await this.findMemberByCounterparty(tenant.id, agentUuid);
     if (!member) {
       // Продажа пришла раньше своего контрагента (переупорядочивание вебхуков
@@ -277,9 +326,11 @@ export class MoyskladWebhookService implements OnModuleInit {
       // терминальный skip; валидный контрагент, не резолвящийся в участника
       // (гонка связи, дубль), — ретраибельная ошибка, окно должно повториться.
       const row = await this.moysklad.counterpartyById(tenant.slug, agentUuid);
-      const hasPhone = Boolean((row?.actualMobilePhone ?? row?.phone ?? "").trim());
+      const hasPhone = Boolean(
+        (row?.actualMobilePhone ?? row?.phone ?? '').trim(),
+      );
       if (!row || !row.bonusProgram || !hasPhone) {
-        return "skipped (counterparty is not a member)";
+        return 'skipped (counterparty is not a member)';
       }
       await this.syncCounterpartyRow(tenant, row);
       member = await this.findMemberByCounterparty(tenant.id, agentUuid);
@@ -298,25 +349,37 @@ export class MoyskladWebhookService implements OnModuleInit {
     if (!account) {
       // Аккаунт заводится вместе с участником; его отсутствие — чинимый
       // рассинхрон (незавершённый backfill), не повод терять продажу.
-      throw new RetryableSyncError(`sync ${tenant.slug}: member ${member.id} has no account`);
+      throw new RetryableSyncError(
+        `sync ${tenant.slug}: member ${member.id} has no account`,
+      );
     }
 
     const parsedSaleAt = doc.moment ? new Date(doc.moment) : null;
-    const saleAt = parsedSaleAt && !Number.isNaN(parsedSaleAt.getTime()) ? parsedSaleAt : new Date();
+    const saleAt =
+      parsedSaleAt && !Number.isNaN(parsedSaleAt.getTime())
+        ? parsedSaleAt
+        : new Date();
     let effectiveSum = sum;
     try {
-      const patch = await this.discount.applyForSaleDoc(tenant, entity, id, store.id, {
-        saleAt,
-        attempt,
-        memberId: member.id,
-      });
+      const patch = await this.discount.applyForSaleDoc(
+        tenant,
+        entity,
+        id,
+        store.id,
+        {
+          saleAt,
+          attempt,
+          memberId: member.id,
+        },
+      );
       if (patch.updatedSumMinor && patch.updatedSumMinor > 0) {
         effectiveSum = patch.updatedSumMinor;
       }
     } catch (error) {
-      const promotionIds = error instanceof DiscountApplyError
-        ? error.promotions.map((promotion) => promotion.id)
-        : [];
+      const promotionIds =
+        error instanceof DiscountApplyError
+          ? error.promotions.map((promotion) => promotion.id)
+          : [];
       await this.outbox.enqueue({
         eventType: MOYSKLAD_DISCOUNT_APPLY_EVENT,
         payload: {
@@ -330,9 +393,13 @@ export class MoyskladWebhookService implements OnModuleInit {
         dedupeKey: `moysklad.discount:${tenant.id}:${entity}:${id}`,
       });
       void this.outbox.kick();
-      const message = error instanceof Error ? error.message : "unknown";
-      this.logger.warn(`discount patch ${tenant.slug} ${entity}/${id} scheduled for retry: ${message}`);
-      throw new RetryableSyncError(`discount ${tenant.slug} ${entity}/${id} requires retry: ${message}`);
+      const message = error instanceof Error ? error.message : 'unknown';
+      this.logger.warn(
+        `discount patch ${tenant.slug} ${entity}/${id} scheduled for retry: ${message}`,
+      );
+      throw new RetryableSyncError(
+        `discount ${tenant.slug} ${entity}/${id} requires retry: ${message}`,
+      );
     }
 
     const result = await this.ledger.accrue({
@@ -345,9 +412,9 @@ export class MoyskladWebhookService implements OnModuleInit {
       externalRef: `ms:${entity}:${id}`,
       purchasedAt: saleAt,
       idempotencyKey: `moysklad:${entity}:${id}`,
-      source: "system",
+      source: 'system',
     });
-    if (result.replay) return "skipped (already accrued)";
+    if (result.replay) return 'skipped (already accrued)';
     return `accrued ${result.points}`;
   }
 
@@ -373,7 +440,8 @@ export class MoyskladWebhookService implements OnModuleInit {
 /** Extracts the trailing UUID from a MoySklad meta.href. */
 function uuidFromHref(href: string | undefined): string | null {
   if (!href) return null;
-  const match = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.exec(href);
+  const match =
+    /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.exec(href);
   return match ? match[0] : null;
 }
 

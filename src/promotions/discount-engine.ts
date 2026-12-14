@@ -7,14 +7,17 @@
  * Pure math here; the DB selection lives in selectActiveDiscount.
  */
 
-import { and, eq, inArray, isNull, lte, gte, or, sql } from "drizzle-orm";
-import { type Db } from "../database/database.module.js";
+import { and, eq, inArray, isNull, lte, gte, or, sql } from 'drizzle-orm';
+import { type Db } from '../database/database.module.js';
 import {
   promotionCombinations,
   promotions,
   promotionRules,
-} from "../database/schema.js";
-import { selectStackablePromotions, type StackCandidate } from "./promotion-combination.js";
+} from '../database/schema.js';
+import {
+  selectStackablePromotions,
+  type StackCandidate,
+} from './promotion-combination.js';
 
 /** Parameters of a promotion_rules row with ruleType "discount_percent". */
 export interface DiscountPercentParams {
@@ -46,7 +49,10 @@ export const DISCOUNT_PERCENT_MAX = 100;
 
 export function validDiscountPercent(parameters: unknown): number | null {
   const percent = (parameters as DiscountPercentParams | null)?.percent;
-  return typeof percent === "number" && Number.isInteger(percent) && percent >= 1 && percent <= 100
+  return typeof percent === 'number' &&
+    Number.isInteger(percent) &&
+    percent >= 1 &&
+    percent <= 100
     ? percent
     : null;
 }
@@ -91,7 +97,8 @@ export function targetPositionPriceMinor(
   if (priceMinor <= 0) return null;
   const capped = Math.min(Math.max(discountPercent, 0), DISCOUNT_PERCENT_MAX);
   const target = Math.floor((priceMinor * (100 - capped)) / 100);
-  const clamped = minPriceMinor !== null ? Math.max(target, minPriceMinor) : target;
+  const clamped =
+    minPriceMinor !== null ? Math.max(target, minPriceMinor) : target;
   const final = Math.min(currentMinor, clamped);
   return final < currentMinor ? final : null;
 }
@@ -120,8 +127,8 @@ export async function selectActiveDiscount(
     .where(
       and(
         eq(promotions.tenantId, tenantId),
-        eq(promotions.status, "active"),
-        eq(promotionRules.ruleType, "discount_percent"),
+        eq(promotions.status, 'active'),
+        eq(promotionRules.ruleType, 'discount_percent'),
         or(isNull(promotions.startsAt), lte(promotions.startsAt, at)),
         or(isNull(promotions.endsAt), gte(promotions.endsAt, at)),
         sql`(
@@ -178,7 +185,7 @@ export async function selectActiveDiscount(
   const stacked = selectStackablePromotions(
     rows.map((row) => ({
       ...row,
-      combinationMode: row.combinationMode as StackCandidate["combinationMode"],
+      combinationMode: row.combinationMode as StackCandidate['combinationMode'],
     })),
     (id) => partners.get(id) ?? new Set<string>(),
   );

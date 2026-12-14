@@ -335,7 +335,13 @@ function formatDetail(key: string, value: unknown): string {
           {{ busy ? 'Загружаем…' : 'Найти' }}
         </button>
         <button
-          v-if="actionFilter || entityIdFilter || actorIdFilter || fromFilter || toFilter"
+          v-if="
+            actionFilter ||
+            entityIdFilter ||
+            actorIdFilter ||
+            fromFilter ||
+            toFilter
+          "
           type="button"
           class="link"
           @click="resetFilters"

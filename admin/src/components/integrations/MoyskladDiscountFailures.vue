@@ -32,7 +32,9 @@ async function load(): Promise<void> {
   error.value = '';
   try {
     const query = props.tenantId ? `?tenantId=${props.tenantId}` : '';
-    const result = await api.get<{ items: Delivery[] }>(`/v1/moysklad/discount-deliveries${query}`);
+    const result = await api.get<{ items: Delivery[] }>(
+      `/v1/moysklad/discount-deliveries${query}`,
+    );
     items.value = result.items;
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Ошибка загрузки доставок';
@@ -57,7 +59,10 @@ async function retry(item: Delivery): Promise<void> {
 }
 
 function fmtDate(value: string): string {
-  return new Date(value).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' });
+  return new Date(value).toLocaleString('ru-RU', {
+    dateStyle: 'short',
+    timeStyle: 'short',
+  });
 }
 
 const statusLabel: Record<Delivery['status'], string> = {
@@ -86,9 +91,12 @@ const statusLabel: Record<Delivery['status'], string> = {
           <span class="chip">{{ statusLabel[item.status] }}</span>
           <div class="mono doc">{{ item.payload.docId }}</div>
           <small class="muted">
-            попыток: {{ item.attempts }} · следующая: {{ fmtDate(item.nextAttemptAt) }}
+            попыток: {{ item.attempts }} · следующая:
+            {{ fmtDate(item.nextAttemptAt) }}
           </small>
-          <small v-if="item.lastError" class="error-text">{{ item.lastError }}</small>
+          <small v-if="item.lastError" class="error-text">{{
+            item.lastError
+          }}</small>
         </div>
         <button
           v-if="item.status !== 'processing'"
@@ -105,11 +113,34 @@ const statusLabel: Record<Delivery['status'], string> = {
 </template>
 
 <style scoped>
-.delivery-list { display: grid; gap: 8px; }
-.delivery { display: flex; justify-content: space-between; align-items: center; gap: 12px; border-top: 1px solid var(--border); padding-top: 10px; }
-.delivery > div { min-width: 0; }
-.delivery .chip { margin-left: 8px; }
-.doc { margin: 4px 0; overflow-wrap: anywhere; font-size: 11px; }
-.delivery small { display: block; }
-.error-text { color: var(--danger); overflow-wrap: anywhere; }
+.delivery-list {
+  display: grid;
+  gap: 8px;
+}
+.delivery {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+.delivery > div {
+  min-width: 0;
+}
+.delivery .chip {
+  margin-left: 8px;
+}
+.doc {
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+}
+.delivery small {
+  display: block;
+}
+.error-text {
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
 </style>

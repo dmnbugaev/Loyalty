@@ -85,7 +85,9 @@ const canManage = computed(
   () => auth.user?.role === 'super_admin' || auth.user?.role === 'tenant_admin',
 );
 const currentTenantName = computed(
-  () => tenants.value.find((tenant) => tenant.id === selectedTenantId.value)?.name ?? '',
+  () =>
+    tenants.value.find((tenant) => tenant.id === selectedTenantId.value)
+      ?.name ?? '',
 );
 const filterStatus = ref('');
 const error = ref('');
@@ -117,7 +119,9 @@ function withTenant(path: string): string {
 
 async function loadStores(): Promise<void> {
   try {
-    stores.value = await api.get<Store[]>(withTenant('/v1/stores?includeClosed=true'));
+    stores.value = await api.get<Store[]>(
+      withTenant('/v1/stores?includeClosed=true'),
+    );
   } catch {
     stores.value = [];
   }
@@ -248,14 +252,18 @@ async function submitPromotion(): Promise<void> {
   try {
     const dates = editingId.value
       ? {
-          startsAt: startsAt.value ? new Date(startsAt.value).toISOString() : null,
+          startsAt: startsAt.value
+            ? new Date(startsAt.value).toISOString()
+            : null,
           endsAt: endsAt.value ? new Date(endsAt.value).toISOString() : null,
         }
       : {
           ...(startsAt.value
             ? { startsAt: new Date(startsAt.value).toISOString() }
             : {}),
-          ...(endsAt.value ? { endsAt: new Date(endsAt.value).toISOString() } : {}),
+          ...(endsAt.value
+            ? { endsAt: new Date(endsAt.value).toISOString() }
+            : {}),
         };
     if (editingId.value) {
       await api.patch(`/v1/promotions/${editingId.value}`, {
@@ -356,7 +364,9 @@ function menuItems(promotion: Promotion): RowActionItem[] {
     items.push({ key: 'finished', label: 'Завершить' });
   if (promotion.status !== 'archived')
     items.push({ key: 'clone', label: 'Создать копию' });
-  if (['draft', 'scheduled', 'suspended', 'finished'].includes(promotion.status))
+  if (
+    ['draft', 'scheduled', 'suspended', 'finished'].includes(promotion.status)
+  )
     items.push({ key: 'archived', label: 'Архивировать' });
   return items.map((item) => ({ ...item, disabled: busy.value }));
 }
@@ -548,7 +558,8 @@ const filtered = computed(() =>
                   title="Понизить приоритет"
                   :aria-label="`Понизить приоритет акции «${promotion.title}»`"
                   :disabled="
-                    busy || promotion.id === promotions[promotions.length - 1]?.id
+                    busy ||
+                    promotion.id === promotions[promotions.length - 1]?.id
                   "
                   @click="shift(promotion.id, 1)"
                 >
@@ -643,7 +654,8 @@ const filtered = computed(() =>
           >
             <label class="check">
               <input type="radio" value="accrual_percent" v-model="promoKind" />
-              Начисляет баллы — её процент заменяет базовый, а не прибавляется к нему
+              Начисляет баллы — её процент заменяет базовый, а не прибавляется к
+              нему
             </label>
             <label class="check">
               <input
@@ -777,7 +789,8 @@ const filtered = computed(() =>
           </div>
         </div>
         <div v-if="percentInvalid" class="error-note" role="alert">
-          Введите целый процент от {{ promoKind === 'discount_percent' ? 1 : 0 }} до 100.
+          Введите целый процент от
+          {{ promoKind === 'discount_percent' ? 1 : 0 }} до 100.
         </div>
         <div v-if="periodInvalid" class="error-note" role="alert">
           Окончание акции должно быть позже начала.
@@ -790,11 +803,7 @@ const filtered = computed(() =>
         <button type="button" class="ghost" @click="drawerOpen = false">
           Отмена
         </button>
-        <button
-          type="submit"
-          form="promo-form"
-          :disabled="formInvalid"
-        >
+        <button type="submit" form="promo-form" :disabled="formInvalid">
           {{
             busy ? 'Сохраняем…' : editingId ? 'Сохранить' : 'Создать черновик'
           }}

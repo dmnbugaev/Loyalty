@@ -4,17 +4,17 @@
  */
 
 export interface AccrualParams {
-  ruleType: "accrual_percent";
+  ruleType: 'accrual_percent';
   /** Percent of the purchase amount, integer 0..100. */
   percent: number;
   /** 'floor' by default. */
-  rounding?: "floor" | "round" | "ceil";
+  rounding?: 'floor' | 'round' | 'ceil';
   /** Optional cap per single accrual. */
   maxPointsPerPurchase?: number;
 }
 
 export interface RedemptionCapParams {
-  ruleType: "redemption_cap";
+  ruleType: 'redemption_cap';
   /** Max share of the purchase payable with points, percent 1..100. */
   maxPercentOfPurchase?: number;
   /** Optional absolute cap per single redemption. */
@@ -31,7 +31,7 @@ export interface TierDefinition {
 }
 
 export interface TieredCashbackParams {
-  ruleType: "tiered_cashback";
+  ruleType: 'tiered_cashback';
   /** Percent at zero monthly spend, integer 0..100 (Loya default: 3). */
   basePercent: number;
   /** Spend that grants +stepPercent, kopecks (Loya default: 3000 ₽ = 300000). */
@@ -41,7 +41,7 @@ export interface TieredCashbackParams {
   /** Optional total percent cap. */
   maxPercent?: number;
   /** 'floor' by default. */
-  rounding?: "floor" | "round" | "ceil";
+  rounding?: 'floor' | 'round' | 'ceil';
   /** Optional cap per single accrual. */
   maxPointsPerPurchase?: number;
   /** Tiers ordered by threshold ascending; the first one must be 0. */
@@ -49,7 +49,7 @@ export interface TieredCashbackParams {
 }
 
 export interface WelcomeBonusParams {
-  ruleType: "welcome_bonus";
+  ruleType: 'welcome_bonus';
   /** Points granted once when a member is created manually, integer >= 1. */
   points: number;
 }
@@ -63,7 +63,7 @@ export type LoyaltyRuleParameters =
 export class InvalidRuleError extends Error {
   constructor(message: string) {
     super(message);
-    this.name = "InvalidRuleError";
+    this.name = 'InvalidRuleError';
   }
 }
 
@@ -71,12 +71,14 @@ export function isValidAccrualParams(params: AccrualParams): boolean {
   const percent = params?.percent;
   const cap = params?.maxPointsPerPurchase;
   return (
-    typeof percent === "number" &&
+    typeof percent === 'number' &&
     Number.isInteger(percent) &&
     percent >= 0 &&
     percent <= 100 &&
-    (params.rounding === undefined || ["floor", "round", "ceil"].includes(params.rounding)) &&
-    (cap === undefined || (typeof cap === "number" && Number.isInteger(cap) && cap >= 0))
+    (params.rounding === undefined ||
+      ['floor', 'round', 'ceil'].includes(params.rounding)) &&
+    (cap === undefined ||
+      (typeof cap === 'number' && Number.isInteger(cap) && cap >= 0))
   );
 }
 
@@ -84,28 +86,34 @@ export function computeAccrualPoints(
   amountMinor: bigint | number,
   params: AccrualParams,
 ): number {
-  const amount = typeof amountMinor === "bigint" ? amountMinor : BigInt(amountMinor);
+  const amount =
+    typeof amountMinor === 'bigint' ? amountMinor : BigInt(amountMinor);
   if (!isValidAccrualParams(params)) {
-    throw new InvalidRuleError(`Invalid accrual percent or parameters: ${String(params?.percent)}`);
+    throw new InvalidRuleError(
+      `Invalid accrual percent or parameters: ${String(params?.percent)}`,
+    );
   }
   // points = amount_minor * percent / 100 / 100 — pure integer math in bigint.
   const percent = BigInt(params.percent);
   const numerator = amount * percent; // in kopeck-percent
   const hundredths = numerator / 100n; // now in kopeck-percent/100
   let points: bigint;
-  switch (params.rounding ?? "floor") {
-    case "ceil":
+  switch (params.rounding ?? 'floor') {
+    case 'ceil':
       points = (hundredths + 99n) / 100n;
       break;
-    case "round":
+    case 'round':
       points = (hundredths + 50n) / 100n;
       break;
-    case "floor":
+    case 'floor':
     default:
       points = hundredths / 100n;
       break;
   }
-  if (params.maxPointsPerPurchase !== undefined && params.maxPointsPerPurchase >= 0) {
+  if (
+    params.maxPointsPerPurchase !== undefined &&
+    params.maxPointsPerPurchase >= 0
+  ) {
     const cap = BigInt(params.maxPointsPerPurchase);
     if (points > cap) points = cap;
   }
@@ -113,10 +121,10 @@ export function computeAccrualPoints(
 }
 
 export type RedemptionLimitViolation =
-  | "over_purchase_share"
-  | "over_purchase_cap"
-  | "over_balance"
-  | "below_min_price";
+  | 'over_purchase_share'
+  | 'over_purchase_cap'
+  | 'over_balance'
+  | 'below_min_price';
 
 /** A basket line as entered by the cashier for a redemption. */
 export interface BasketLine {
@@ -160,26 +168,27 @@ export function checkRedemptionLimits(input: {
   minPriceCap?: number | null;
 }): RedemptionLimitViolation | null {
   const { pointsRequested, balance } = input;
-  if (pointsRequested > balance) return "over_balance";
+  if (pointsRequested > balance) return 'over_balance';
   if (input.minPriceCap !== undefined && input.minPriceCap !== null) {
-    if (pointsRequested > input.minPriceCap) return "below_min_price";
+    if (pointsRequested > input.minPriceCap) return 'below_min_price';
   }
   const params = input.params;
   if (!params) return null;
 
   if (params.maxPercentOfPurchase !== undefined) {
     const amount =
-      typeof input.purchaseAmountMinor === "bigint"
+      typeof input.purchaseAmountMinor === 'bigint'
         ? input.purchaseAmountMinor
         : BigInt(input.purchaseAmountMinor);
-    const maxPoints = (amount * BigInt(params.maxPercentOfPurchase)) / 100n / 100n;
-    if (BigInt(pointsRequested) > maxPoints) return "over_purchase_share";
+    const maxPoints =
+      (amount * BigInt(params.maxPercentOfPurchase)) / 100n / 100n;
+    if (BigInt(pointsRequested) > maxPoints) return 'over_purchase_share';
   }
   if (
     params.maxPointsPerPurchase !== undefined &&
     pointsRequested > params.maxPointsPerPurchase
   ) {
-    return "over_purchase_cap";
+    return 'over_purchase_cap';
   }
   return null;
 }
@@ -196,11 +205,15 @@ export function computeCashbackPercent(
   spendMinor: bigint | number,
   params: TieredCashbackParams,
 ): number {
-  const spend = typeof spendMinor === "bigint" ? spendMinor : BigInt(Math.max(0, spendMinor));
+  const spend =
+    typeof spendMinor === 'bigint'
+      ? spendMinor
+      : BigInt(Math.max(0, spendMinor));
   const step = BigInt(Math.max(1, params.stepMinor));
   const steps = spend / step; // full steps only
   let percent = params.basePercent + Number(steps) * params.stepPercent;
-  if (params.maxPercent !== undefined) percent = Math.min(percent, params.maxPercent);
+  if (params.maxPercent !== undefined)
+    percent = Math.min(percent, params.maxPercent);
   return Math.max(0, Math.min(100, percent));
 }
 
@@ -211,7 +224,9 @@ export function tierFromSpend(
 ): TierDefinition | null {
   if (tiers.length === 0) return null;
   const spend =
-    typeof spendMinor === "bigint" ? spendMinor : BigInt(Math.max(0, spendMinor));
+    typeof spendMinor === 'bigint'
+      ? spendMinor
+      : BigInt(Math.max(0, spendMinor));
   let current: TierDefinition | null = null;
   for (const tier of tiers) {
     if (spend >= BigInt(Math.max(0, tier.thresholdMinor))) current = tier;
@@ -228,7 +243,10 @@ export function cashbackStepProgress(
   spendMinor: bigint | number,
   params: TieredCashbackParams,
 ): number | null {
-  const spend = typeof spendMinor === "bigint" ? spendMinor : BigInt(Math.max(0, spendMinor));
+  const spend =
+    typeof spendMinor === 'bigint'
+      ? spendMinor
+      : BigInt(Math.max(0, spendMinor));
   const step = BigInt(Math.max(1, params.stepMinor));
   if (
     params.maxPercent !== undefined &&
