@@ -51,6 +51,7 @@ const maybeServeAdmin = existsSync(join(adminDist, "index.html"))
     ...maybeServeAdmin,
     ConfigModule.forRoot({
       isGlobal: true,
+      ignoreEnvFile: process.env.NODE_ENV === "test",
       load: [
         appConfig,
         databaseConfig,

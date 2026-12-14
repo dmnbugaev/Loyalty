@@ -7,6 +7,18 @@ export type AppAndModule = {
   moduleRef: TestingModule;
 };
 
+type BlockedRequest = { method: string; url: string };
+type GuardState = { __E2E_BLOCKED_OUTBOUND__?: BlockedRequest[] };
+
+/** Outbound requests refused by the e2e network guard (see setup-e2e.ts). */
+export function blockedOutboundRequests(): BlockedRequest[] {
+  return (globalThis as GuardState).__E2E_BLOCKED_OUTBOUND__ ?? [];
+}
+
+export function clearBlockedOutboundRequests(): void {
+  (globalThis as GuardState).__E2E_BLOCKED_OUTBOUND__ = [];
+}
+
 /** Mirrors main.ts bootstrap so tests exercise the real request pipeline. */
 export async function bootApp(moduleRef: TestingModule): Promise<INestApplication> {
   const app = moduleRef.createNestApplication();
@@ -27,6 +39,7 @@ export async function bootApp(moduleRef: TestingModule): Promise<INestApplicatio
 export async function truncateAll(): Promise<void> {
   const client = postgres(process.env.DATABASE_URL!, { max: 1 });
   try {
+    await client.unsafe("SET client_min_messages = warning");
     await client.unsafe(
       `DO $$ DECLARE t record; BEGIN
         FOR t IN SELECT tablename FROM pg_tables
