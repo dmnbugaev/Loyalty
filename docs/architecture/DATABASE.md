@@ -104,10 +104,10 @@ erDiagram
 
 | Таблица | Назначение |
 | --- | --- |
-| `audit_logs` | журнал действий сотрудников/системы: actor, action, entity, details jsonb, ip |
+| `audit_logs` | журнал действий сотрудников/системы: actor, action, entity, details jsonb, ip, `event_key` (nullable unique для идемпотентных событий). Акции: before/after, lifecycle, применения баллов/скидок, ошибки и retry. Индекс `(entity_type, entity_id, created_at)` |
 | `moysklad_products` | снапшост каталога МойСклад (ADR 0008): uniq (tenant, `external_id`), `min_price_minor` («минимальная цена» — потолок списания по позиции), `sale_price_minor`, `data_hash` (пропуск неизменённых при sync), `archived_at` (исчезнувшие не удаляются — на них ссылаются корзины) |
 | `import_batches` / `imported_records` | миграция из Тейки/МойСклад: источник, dry_run, статистика; каждая строка с исходными данными, исходом и ссылкой на созданного member/проводку |
-| `outbox_events` | транзакционный outbox: событие фиксируется в БД в той же транзакции, воркер доставляет (otp.send и др.) с ретраями |
+| `outbox_events` | транзакционный outbox: событие фиксируется в БД в той же транзакции, воркер доставляет (otp.send, `moysklad.discount_apply` и др.) с ретраями. `dedupe_key` nullable с частичным unique для pending/processing/failed |
 | `idempotency_keys` | идемпотентность HTTP API: ключ, хеш запроса, снапшот ответа, TTL |
 
 ## Ключевые транзакции

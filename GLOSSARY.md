@@ -138,6 +138,14 @@ _Avoid_: combining, merge, sum (как синонимы-жаргон)
 Настройка акции: `none` — не соединяется ни с какой, `all` — со всеми, `selected` — только с перечисленными (`promotion_combinations`). Пара соединяется, только если каждая акция разрешает другую (ADR 0011).
 _Avoid_: stackable flag, compatibility flag
 
+**Audit Event** (событие аудита):
+Неизменяемая запись `audit_logs` о действии сотрудника или системы. Для акции включает before/after, статусы, применения к покупкам и ошибки; nullable `event_key` предотвращает дубли системных результатов (ADR 0018).
+_Avoid_: mutable history, application log
+
+**Discount Delivery** (доставка скидки):
+Процесс применения Discount Promotion к Sale Document в МойСклад: вычисление цен, идемпотентный PUT позиций, подтверждение суммы и запись результата. Ошибка создаёт `moysklad.discount_apply` в outbox и не разрешает Accrual до восстановления (ADR 0018).
+_Avoid_: fire-and-forget discount, silent patch
+
 **Eligibility Policy** (политика допустимости):
 Правила, определяющие допустимость товара или операции для участия в программе с учётом законодательных ограничений.
 _Avoid_: restrictions, filter

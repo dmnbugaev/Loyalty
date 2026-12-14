@@ -140,7 +140,7 @@ POST /v1/integrations/bot/identity-requests
 | Операции (журнал) | `GET /v1/admin/operations?from&to&storeId&action&q&page`, `GET /v1/admin/operations/export` | tenant_admin+ (manager тоже) |
 | RFM | `GET /v1/admin/rfm`, `GET /v1/admin/rfm/members?segment`, `GET/POST /v1/admin/rfm/settings` | чтение tenant_admin+ (manager тоже), настройки tenant_admin+ |
 | Сверка | `GET /v1/admin/reconciliation` | tenant_admin+ |
-| Аудит | `GET /v1/audit-logs?action&entityType&page` (`action` — по части имени; строки включают `actor` с логином и ФИО сотрудника) | tenant_admin+ |
+| Аудит | `GET /v1/audit-logs?action&entityType&entityId&actorId&from&to&page&limit` (`action` — по части имени; строки включают `actor` с логином и ФИО сотрудника) | tenant_admin+ |
 | Здоровье | `GET /health` (без префикса, public) | — |
 
 ## Сценарий списания (главный)
@@ -193,6 +193,13 @@ POST /v1/integrations/bot/identity-requests
   Начисления соединённых акций складываются (по каждой своё округление и
   cap), сумма не превышает 100% суммы чека; в проводке — массив
   `promotions` снапшота и строка в `promotion_applications` на каждую.
+- Параметры акций строго валидируются: `accrual_percent` — integer 0–100,
+  `discount_percent` — integer 1–100. Даты — ISO 8601 с явным offset;
+  магазины и партнёры — только своей сети. No-op PATCH не меняет версию,
+  конкурентный PATCH возвращает 409.
+- Период акции применяется на дату продажи (`doc.moment` для МойСклад).
+  Применения видны в аудите как `promotion.accrual_applied` и
+  `promotion.discount_applied`, изменения конфигурации — с `before/after`.
 - Нет активного правила — начисление невозможно (422): баллы не
   начисляются «по умолчанию».
 
@@ -408,6 +415,27 @@ POST /v1/moysklad/poll
 
 Супер-админ/tenant_admin; прогон идемпотентен, вызывать можно в любой
 момент (например, для ручного догоняния после простоя).
+
+### Доставка скидок и восстановление (ADR 0018)
+
+При активной `discount_percent` скидка применяется до начисления. Ошибка
+изменения позиции, получения свежей суммы или записи аудита создаёт durable
+outbox `moysklad.discount_apply`; начисление по исходной сумме запрещено.
+Повторы используют recompute-and-diff и прежний ledger idempotency key.
+
+```
+GET /v1/moysklad/discount-deliveries?status=pending|processing|failed&tenantId=
+→ 200 { "items": [ { "id", "payload", "status", "attempts", "nextAttemptAt",
+                     "lastError", "createdAt", "sentAt" } ] }
+
+POST /v1/moysklad/discount-deliveries/:id/retry
+→ 200 { "id", "status": "pending" }
+```
+
+Супер-админ/tenant_admin с изоляцией сети. Retry разрешён для pending/failed
+(409 при processing), сбрасывает attempts/nextAttemptAt, записывает действие
+сотрудника в аудит и немедленно запускает outbox. Ошибки и успешное применение
+остаются в истории акции после завершения доставки.
 
 ### Пуш участников → контрагенты МойСклад (ADR 0014)
 
