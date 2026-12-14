@@ -31,6 +31,15 @@ const ACTION_LABELS: Record<string, string> = {
   'promotion.updated': 'Изменена акция',
   'promotion.status_changed': 'Изменён статус акции',
   'promotion.cloned': 'Создана копия акции',
+  'promotion.archived': 'Архивирована акция',
+  'promotion.activation_blocked': 'Запуск акции отложен',
+  'promotion.rule_rejected': 'Правило акции отклонено',
+  'promotion.accrual_applied': 'Начисление по акции',
+  'promotion.discount_applied': 'Скидка по акции применена',
+  'promotion.discount_failed': 'Ошибка скидки по акции',
+  'promotion.discount_retry_requested': 'Повтор скидки по акции',
+  'moysklad.discount_failed': 'Ошибка скидки в МойСклад',
+  'moysklad.discount_retry_requested': 'Повтор скидки в МойСклад',
   'member.created': 'Зарегистрирован покупатель',
   'member.updated': 'Изменён покупатель',
   'member.status_changed': 'Изменён статус покупателя',
@@ -91,12 +100,32 @@ const DETAIL_LABELS: Record<string, string> = {
   unchanged: 'Без изменений',
   dryRun: 'Проверка без записи',
   tenantId: 'ID сети',
+  before: 'Было',
+  after: 'Стало',
+  changedFields: 'Изменённые поля',
+  promotionVersion: 'Версия акции',
+  ledgerEntryId: 'ID проводки',
+  documentId: 'ID документа МойСклад',
+  totalPercent: 'Общий процент',
+  percent: 'Процент',
+  positions: 'Позиции',
+  patchedCount: 'Изменено позиций',
+  updatedSumMinor: 'Итог после скидки',
+  error: 'Ошибка',
+  attempt: 'Попытка',
+  retryScheduled: 'Запланирован повтор',
+  previousStatus: 'Прежний статус доставки',
+  outboxId: 'ID доставки',
 };
 
 const items = ref<AuditRow[]>([]);
 const total = shallowRef(0);
 const page = shallowRef(1);
 const actionFilter = shallowRef('');
+const entityIdFilter = shallowRef('');
+const actorIdFilter = shallowRef('');
+const fromFilter = shallowRef('');
+const toFilter = shallowRef('');
 const error = shallowRef('');
 const busy = shallowRef(false);
 const expanded = ref<Set<string>>(new Set());
@@ -114,6 +143,14 @@ async function load(): Promise<void> {
     });
     if (actionFilter.value.trim())
       params.set('action', actionFilter.value.trim());
+    if (entityIdFilter.value.trim())
+      params.set('entityId', entityIdFilter.value.trim());
+    if (actorIdFilter.value.trim())
+      params.set('actorId', actorIdFilter.value.trim());
+    if (fromFilter.value)
+      params.set('from', new Date(fromFilter.value).toISOString());
+    if (toFilter.value)
+      params.set('to', new Date(toFilter.value).toISOString());
     const result = await api.get<{ items: AuditRow[]; total: number }>(
       `/v1/audit-logs?${params.toString()}`,
     );
@@ -183,7 +220,9 @@ function actorInitials(row: AuditRow): string {
 function summary(row: AuditRow): string {
   const d = row.details ?? {};
   const parts: string[] = [];
+  const after = d.after as Record<string, unknown> | undefined;
   if (typeof d.title === 'string') parts.push(`«${d.title}»`);
+  else if (typeof after?.title === 'string') parts.push(`«${after.title}»`);
   if (typeof d.phone === 'string') parts.push(d.phone);
   if (typeof d.cardNumber === 'string' || typeof d.cardNumber === 'number')
     parts.push(`карта ${d.cardNumber}`);
@@ -198,6 +237,16 @@ function summary(row: AuditRow): string {
     parts.push(`${d.from} → ${d.to}`);
   if (typeof d.reason === 'string') parts.push(d.reason);
   return parts.join(' · ') || 'Дополнительные сведения доступны в подробностях';
+}
+
+function resetFilters(): void {
+  actionFilter.value = '';
+  entityIdFilter.value = '';
+  actorIdFilter.value = '';
+  fromFilter.value = '';
+  toFilter.value = '';
+  page.value = 1;
+  void load();
 }
 
 function toggleDetails(id: string): void {
@@ -264,20 +313,32 @@ function formatDetail(key: string, value: unknown): string {
           autocomplete="off"
         />
       </label>
+      <label class="filter-field">
+        <span>UUID объекта</span>
+        <input v-model="entityIdFilter" class="mono" placeholder="entityId" />
+      </label>
+      <label class="filter-field">
+        <span>UUID сотрудника</span>
+        <input v-model="actorIdFilter" class="mono" placeholder="actorId" />
+      </label>
+      <label class="filter-field">
+        <span>С даты</span>
+        <input v-model="fromFilter" type="datetime-local" />
+      </label>
+      <label class="filter-field">
+        <span>По дату</span>
+        <input v-model="toFilter" type="datetime-local" />
+      </label>
       <div class="filter-actions">
         <button type="submit" class="ghost" :disabled="busy">
           <AppIcon name="search" :size="17" />
           {{ busy ? 'Загружаем…' : 'Найти' }}
         </button>
         <button
-          v-if="actionFilter"
+          v-if="actionFilter || entityIdFilter || actorIdFilter || fromFilter || toFilter"
           type="button"
           class="link"
-          @click="
-            actionFilter = '';
-            page = 1;
-            load();
-          "
+          @click="resetFilters"
         >
           Сбросить
         </button>

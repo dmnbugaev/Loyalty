@@ -21,6 +21,7 @@ interface NavLink {
 }
 
 const OFFICE_ROLES = ['super_admin', 'tenant_admin', 'manager'];
+const ADMIN_ROLES = ['super_admin', 'tenant_admin'];
 
 const links: NavLink[] = [
   { to: '/', label: 'Обзор', icon: 'dashboard', group: '' },
@@ -64,7 +65,7 @@ const links: NavLink[] = [
     label: 'Журнал действий',
     icon: 'audit',
     group: 'Аналитика',
-    roles: OFFICE_ROLES,
+    roles: ADMIN_ROLES,
   },
   {
     to: '/rfm',
@@ -99,7 +100,7 @@ const links: NavLink[] = [
     label: 'МойСклад',
     icon: 'plug',
     group: 'Интеграция',
-    roles: OFFICE_ROLES,
+    roles: ADMIN_ROLES,
   },
   {
     to: '/stores',

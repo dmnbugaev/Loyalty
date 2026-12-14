@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import AppLayout from "../components/AppLayout.vue";
 import AppIcon from "../components/AppIcon.vue";
+import MoyskladDiscountFailures from "../components/integrations/MoyskladDiscountFailures.vue";
 import { api } from "../api.js";
 import { auth } from "../auth.js";
 
@@ -220,5 +221,10 @@ async function removeWebhook(id: string): Promise<void> {
         </div>
       </section>
     </div>
+
+    <MoyskladDiscountFailures
+      :tenant-id="isSuper ? tenantId : undefined"
+      style="margin-top: 20px"
+    />
   </AppLayout>
 </template>

@@ -4,7 +4,9 @@ import AppLayout from '../components/AppLayout.vue';
 import AppIcon from '../components/AppIcon.vue';
 import Drawer from '../components/ui/Drawer.vue';
 import RowActionsMenu from '../components/pages/RowActionsMenu.vue';
+import PromotionHistoryDrawer from '../components/promotions/PromotionHistoryDrawer.vue';
 import { api } from '../api.js';
+import { auth } from '../auth.js';
 
 type RowActionItem = { key: string; label: string; disabled?: boolean };
 
@@ -52,6 +54,12 @@ interface Store {
   city: string;
 }
 
+interface Tenant {
+  id: string;
+  slug: string;
+  name: string;
+}
+
 const statusLabel: Record<string, string> = {
   draft: 'черновик',
   scheduled: 'запланирована',
@@ -70,6 +78,15 @@ const combinationLabel: Record<string, string> = {
 const promotions = ref<Promotion[]>([]);
 const slots = ref<SlotsReport | null>(null);
 const stores = ref<Store[]>([]);
+const tenants = ref<Tenant[]>([]);
+const selectedTenantId = ref(auth.user?.tenantId ?? '');
+const isSuper = computed(() => auth.user?.role === 'super_admin');
+const canManage = computed(
+  () => auth.user?.role === 'super_admin' || auth.user?.role === 'tenant_admin',
+);
+const currentTenantName = computed(
+  () => tenants.value.find((tenant) => tenant.id === selectedTenantId.value)?.name ?? '',
+);
 const filterStatus = ref('');
 const error = ref('');
 const actionError = ref('');
@@ -77,6 +94,7 @@ const drawerOpen = ref(false);
 const editingId = ref<string | null>(null);
 
 const title = ref('');
+const description = ref('');
 const promoKind = ref<'accrual_percent' | 'discount_percent'>(
   'accrual_percent',
 );
@@ -88,12 +106,28 @@ const priority = ref('100');
 const combinationMode = ref('none');
 const selectedPartners = ref<string[]>([]);
 const busy = ref(false);
+const historyOpen = ref(false);
+const historyId = ref<string | null>(null);
+const historyTitle = ref('');
+
+function withTenant(path: string): string {
+  if (!isSuper.value || !selectedTenantId.value) return path;
+  return `${path}${path.includes('?') ? '&' : '?'}tenantId=${selectedTenantId.value}`;
+}
+
+async function loadStores(): Promise<void> {
+  try {
+    stores.value = await api.get<Store[]>(withTenant('/v1/stores?includeClosed=true'));
+  } catch {
+    stores.value = [];
+  }
+}
 
 async function load(): Promise<void> {
   try {
     const params = filterStatus.value ? `?status=${filterStatus.value}` : '';
     [promotions.value, slots.value] = await Promise.all([
-      api.get<Promotion[]>(`/v1/promotions${params}`),
+      api.get<Promotion[]>(withTenant(`/v1/promotions${params}`)),
       api.get<SlotsReport>('/v1/promotions/slots'),
     ]);
   } catch (e) {
@@ -102,13 +136,24 @@ async function load(): Promise<void> {
 }
 
 onMounted(async () => {
-  await load();
   try {
-    stores.value = await api.get<Store[]>('/v1/stores?includeClosed=true');
-  } catch {
-    // Stores list is only needed for the form.
+    if (isSuper.value) {
+      tenants.value = await api.get<Tenant[]>('/v1/tenants');
+      if (!selectedTenantId.value && tenants.value.length > 0) {
+        selectedTenantId.value = tenants.value[0].id;
+      }
+    }
+    await Promise.all([load(), loadStores()]);
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'Ошибка загрузки';
   }
 });
+
+async function changeTenant(): Promise<void> {
+  selectedPartners.value = [];
+  selectedStores.value = [];
+  await Promise.all([load(), loadStores()]);
+}
 
 function toLocalInput(iso: string | null): string {
   if (!iso) return '';
@@ -118,9 +163,11 @@ function toLocalInput(iso: string | null): string {
 }
 
 function openCreate(): void {
+  if (!canManage.value) return;
   actionError.value = '';
   editingId.value = null;
   title.value = '';
+  description.value = '';
   promoKind.value = 'accrual_percent';
   percent.value = '10';
   startsAt.value = '';
@@ -140,6 +187,7 @@ async function openEdit(promotion: Promotion): Promise<void> {
     );
     editingId.value = detail.id;
     title.value = detail.title;
+    description.value = detail.description ?? '';
     const rule = detail.rules.find(
       (r) =>
         r.ruleType === 'accrual_percent' || r.ruleType === 'discount_percent',
@@ -174,20 +222,45 @@ const combinationInvalid = computed(
   () =>
     combinationMode.value === 'selected' && selectedPartners.value.length === 0,
 );
+const percentInvalid = computed(() => {
+  const value = Number(percent.value);
+  const min = promoKind.value === 'discount_percent' ? 1 : 0;
+  return !Number.isInteger(value) || value < min || value > 100;
+});
+const periodInvalid = computed(
+  () =>
+    Boolean(startsAt.value && endsAt.value) &&
+    new Date(endsAt.value).getTime() <= new Date(startsAt.value).getTime(),
+);
+const formInvalid = computed(
+  () =>
+    busy.value ||
+    !title.value.trim() ||
+    combinationInvalid.value ||
+    percentInvalid.value ||
+    periodInvalid.value,
+);
 
 async function submitPromotion(): Promise<void> {
+  if (!canManage.value || formInvalid.value) return;
   actionError.value = '';
   busy.value = true;
   try {
-    const dates = {
-      ...(startsAt.value
-        ? { startsAt: new Date(startsAt.value).toISOString() }
-        : {}),
-      ...(endsAt.value ? { endsAt: new Date(endsAt.value).toISOString() } : {}),
-    };
+    const dates = editingId.value
+      ? {
+          startsAt: startsAt.value ? new Date(startsAt.value).toISOString() : null,
+          endsAt: endsAt.value ? new Date(endsAt.value).toISOString() : null,
+        }
+      : {
+          ...(startsAt.value
+            ? { startsAt: new Date(startsAt.value).toISOString() }
+            : {}),
+          ...(endsAt.value ? { endsAt: new Date(endsAt.value).toISOString() } : {}),
+        };
     if (editingId.value) {
       await api.patch(`/v1/promotions/${editingId.value}`, {
-        title: title.value,
+        title: title.value.trim(),
+        description: description.value.trim() || null,
         ...(percent.value !== ''
           ? {
               rules: [
@@ -207,8 +280,9 @@ async function submitPromotion(): Promise<void> {
           : {}),
       });
     } else {
-      await api.post('/v1/promotions', {
-        title: title.value,
+      await api.post(withTenant('/v1/promotions'), {
+        title: title.value.trim(),
+        description: description.value.trim() || undefined,
         ...dates,
         storeIds: selectedStores.value,
         priority: Number(priority.value) || 100,
@@ -234,27 +308,43 @@ async function submitPromotion(): Promise<void> {
 }
 
 async function setStatus(id: string, status: string): Promise<void> {
+  if (!canManage.value || busy.value) return;
   actionError.value = '';
+  busy.value = true;
   try {
     await api.patch(`/v1/promotions/${id}/status`, { status });
     await load();
   } catch (e) {
     actionError.value = e instanceof Error ? e.message : 'Ошибка';
+  } finally {
+    busy.value = false;
   }
 }
 
 async function clone(id: string): Promise<void> {
+  if (!canManage.value || busy.value) return;
   actionError.value = '';
+  busy.value = true;
   try {
     await api.post(`/v1/promotions/${id}/clone`);
     await load();
   } catch (e) {
     actionError.value = e instanceof Error ? e.message : 'Ошибка копирования';
+  } finally {
+    busy.value = false;
   }
+}
+
+function openHistory(promotion: Promotion): void {
+  if (!canManage.value) return;
+  historyId.value = promotion.id;
+  historyTitle.value = promotion.title;
+  historyOpen.value = true;
 }
 
 /** Secondary row actions, folded into the «…» menu to keep rows compact. */
 function menuItems(promotion: Promotion): RowActionItem[] {
+  if (!canManage.value) return [];
   const items: RowActionItem[] = [];
   if (promotion.status === 'draft' || promotion.status === 'suspended')
     items.push({ key: 'active', label: 'Активировать' });
@@ -266,10 +356,18 @@ function menuItems(promotion: Promotion): RowActionItem[] {
     items.push({ key: 'finished', label: 'Завершить' });
   if (promotion.status !== 'archived')
     items.push({ key: 'clone', label: 'Создать копию' });
-  return items;
+  if (['draft', 'scheduled', 'suspended', 'finished'].includes(promotion.status))
+    items.push({ key: 'archived', label: 'Архивировать' });
+  return items.map((item) => ({ ...item, disabled: busy.value }));
 }
 
 function runAction(promotion: Promotion, key: string): void {
+  if (key === 'archived') {
+    const confirmed = window.confirm(
+      `Архивировать акцию «${promotion.title}»? Действие нельзя отменить, история сохранится.`,
+    );
+    if (!confirmed) return;
+  }
   if (key === 'clone') void clone(promotion.id);
   else void setStatus(promotion.id, key);
 }
@@ -279,7 +377,9 @@ function runAction(promotion: Promotion, key: string): void {
  * taking the neighbour's priority ± 1. Works even when priorities are tied.
  */
 async function shift(id: string, dir: -1 | 1): Promise<void> {
+  if (!canManage.value || busy.value) return;
   actionError.value = '';
+  busy.value = true;
   const list = promotions.value; // already sorted by priority asc
   const idx = list.findIndex((p) => p.id === id);
   const neighbour = list[idx + dir];
@@ -294,6 +394,8 @@ async function shift(id: string, dir: -1 | 1): Promise<void> {
     await load();
   } catch (e) {
     actionError.value = e instanceof Error ? e.message : 'Ошибка';
+  } finally {
+    busy.value = false;
   }
 }
 
@@ -320,9 +422,19 @@ const filtered = computed(() =>
     <div class="page-head">
       <div class="titles">
         <h1>Акции</h1>
-        <p>временные повышенные начисления поверх базового правила</p>
+        <p>баллы и скидки; акция начисления заменяет базовый процент</p>
       </div>
       <div class="actions">
+        <select
+          v-if="isSuper"
+          v-model="selectedTenantId"
+          aria-label="Сеть акций"
+          @change="changeTenant"
+        >
+          <option v-for="tenant in tenants" :key="tenant.id" :value="tenant.id">
+            {{ tenant.name }} ({{ tenant.slug }})
+          </option>
+        </select>
         <template v-if="slots">
           <span class="muted" style="font-size: 13px"
             >слоты <b class="num">{{ slots.used }}</b> / {{ slots.max }}</span
@@ -335,7 +447,12 @@ const filtered = computed(() =>
             />
           </div>
         </template>
-        <button type="button" @click="openCreate">
+        <button
+          v-if="canManage"
+          type="button"
+          :disabled="isSuper && !selectedTenantId"
+          @click="openCreate"
+        >
           <AppIcon name="plus" :size="16" />
           Новая акция
         </button>
@@ -393,6 +510,7 @@ const filtered = computed(() =>
             <td>
               <b>{{ promotion.title }}</b>
               <div class="faint meta-line">
+                <template v-if="isSuper">{{ currentTenantName }} · </template>
                 версия {{ promotion.version }}
                 <template v-if="promotion.ruleType">
                   ·
@@ -408,7 +526,7 @@ const filtered = computed(() =>
               }}</span>
             </td>
             <td>
-              <span class="priority">
+              <span class="priority" v-if="canManage">
                 <button
                   type="button"
                   class="sq-btn"
@@ -418,7 +536,7 @@ const filtered = computed(() =>
                       : 'Поднять приоритет'
                   "
                   :aria-label="`Поднять приоритет акции «${promotion.title}»`"
-                  :disabled="promotion.id === promotions[0]?.id"
+                  :disabled="busy || promotion.id === promotions[0]?.id"
                   @click="shift(promotion.id, -1)"
                 >
                   <AppIcon name="trendingUp" :size="14" />
@@ -430,13 +548,14 @@ const filtered = computed(() =>
                   title="Понизить приоритет"
                   :aria-label="`Понизить приоритет акции «${promotion.title}»`"
                   :disabled="
-                    promotion.id === promotions[promotions.length - 1]?.id
+                    busy || promotion.id === promotions[promotions.length - 1]?.id
                   "
                   @click="shift(promotion.id, 1)"
                 >
                   <AppIcon name="trendingDown" :size="14" />
                 </button>
               </span>
+              <span v-else class="num">{{ promotion.priority }}</span>
             </td>
             <td class="muted">{{ combinationText(promotion) }}</td>
             <td class="muted period-cell">
@@ -446,12 +565,21 @@ const filtered = computed(() =>
             <td class="actions-cell">
               <div class="row-actions row-actions--table">
                 <button
-                  v-if="promotion.status !== 'archived'"
+                  v-if="canManage && promotion.status !== 'archived'"
                   type="button"
                   class="ghost row-btn"
+                  :disabled="busy"
                   @click="openEdit(promotion)"
                 >
                   Изменить
+                </button>
+                <button
+                  v-if="canManage"
+                  type="button"
+                  class="ghost row-btn"
+                  @click="openHistory(promotion)"
+                >
+                  История
                 </button>
                 <RowActionsMenu
                   v-if="menuItems(promotion).length"
@@ -475,8 +603,8 @@ const filtered = computed(() =>
       :title="editingId ? 'Изменение акции' : 'Новая акция'"
       :subtitle="
         editingId
-          ? 'изменения создают новую версию истории'
-          : 'создаётся черновиком, активируете сами'
+          ? `изменения создают новую версию истории${currentTenantName ? ` · ${currentTenantName}` : ''}`
+          : `создаётся черновиком, активируете сами${currentTenantName ? ` · ${currentTenantName}` : ''}`
       "
       @close="drawerOpen = false"
     >
@@ -488,6 +616,16 @@ const filtered = computed(() =>
             v-model="title"
             placeholder="Например: Двойные баллы на выходных"
             required
+          />
+        </div>
+        <div class="field">
+          <label for="p-description">Описание</label>
+          <textarea
+            id="p-description"
+            v-model="description"
+            rows="3"
+            maxlength="2000"
+            placeholder="Для чего акция и как её проверять"
           />
         </div>
         <div class="field">
@@ -505,7 +643,7 @@ const filtered = computed(() =>
           >
             <label class="check">
               <input type="radio" value="accrual_percent" v-model="promoKind" />
-              Начисляет баллы — покупатель получает больше баллов за покупку
+              Начисляет баллы — её процент заменяет базовый, а не прибавляется к нему
             </label>
             <label class="check">
               <input
@@ -528,8 +666,12 @@ const filtered = computed(() =>
             <input
               id="p-percent"
               v-model="percent"
+              type="number"
               inputmode="numeric"
               required
+              step="1"
+              :min="promoKind === 'discount_percent' ? 1 : 0"
+              max="100"
               class="num"
             />
           </div>
@@ -634,6 +776,12 @@ const filtered = computed(() =>
             </label>
           </div>
         </div>
+        <div v-if="percentInvalid" class="error-note" role="alert">
+          Введите целый процент от {{ promoKind === 'discount_percent' ? 1 : 0 }} до 100.
+        </div>
+        <div v-if="periodInvalid" class="error-note" role="alert">
+          Окончание акции должно быть позже начала.
+        </div>
         <div v-if="actionError" class="error-note" role="alert">
           {{ actionError }}
         </div>
@@ -645,7 +793,7 @@ const filtered = computed(() =>
         <button
           type="submit"
           form="promo-form"
-          :disabled="busy || !title || combinationInvalid || !percent"
+          :disabled="formInvalid"
         >
           {{
             busy ? 'Сохраняем…' : editingId ? 'Сохранить' : 'Создать черновик'
@@ -653,6 +801,13 @@ const filtered = computed(() =>
         </button>
       </template>
     </Drawer>
+
+    <PromotionHistoryDrawer
+      :open="historyOpen"
+      :promotion-id="historyId"
+      :promotion-title="historyTitle"
+      @close="historyOpen = false"
+    />
   </AppLayout>
 </template>
 
