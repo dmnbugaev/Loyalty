@@ -268,13 +268,11 @@ export class MoyskladWebhookService {
       throw new RetryableSyncError(`sync ${tenant.slug}: member ${member.id} has no account`);
     }
 
-    // Automatic receipt discount (ADR 0016) runs BEFORE the accrual, so
-    // points are earned on the price the customer actually pays. A failed
-    // patch never blocks the accrual — it just over-pays points on the
-    // undiscounted sum this pass.
+    const parsedSaleAt = doc.moment ? new Date(doc.moment) : null;
+    const saleAt = parsedSaleAt && !Number.isNaN(parsedSaleAt.getTime()) ? parsedSaleAt : new Date();
     let effectiveSum = sum;
     try {
-      const patch = await this.discount.applyForSaleDoc(tenant, entity, id, store.id);
+      const patch = await this.discount.applyForSaleDoc(tenant, entity, id, store.id, saleAt);
       if (patch.patchedCount > 0 && patch.updatedSumMinor && patch.updatedSumMinor > 0) {
         effectiveSum = patch.updatedSumMinor;
       }
@@ -291,7 +289,7 @@ export class MoyskladWebhookService {
       employeeId: null,
       amountMinor: effectiveSum,
       externalRef: `ms:${entity}:${id}`,
-      purchasedAt: doc.moment ? new Date(doc.moment) : undefined,
+      purchasedAt: saleAt,
       idempotencyKey: `moysklad:${entity}:${id}`,
       source: "system",
     });

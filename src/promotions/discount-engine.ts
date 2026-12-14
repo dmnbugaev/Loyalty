@@ -22,6 +22,26 @@ export interface DiscountPercentParams {
   percent: number;
 }
 
+export interface DiscountPromotionSelection {
+  id: string;
+  title: string;
+  version: number;
+  percent: number;
+}
+
+export interface RejectedDiscountPromotion {
+  id: string;
+  title: string;
+  version: number;
+  ruleParameters: unknown;
+}
+
+export interface DiscountSelection {
+  percent: number;
+  promotions: DiscountPromotionSelection[];
+  rejected: RejectedDiscountPromotion[];
+}
+
 export const DISCOUNT_PERCENT_MAX = 100;
 
 export function validDiscountPercent(parameters: unknown): number | null {
@@ -85,11 +105,13 @@ export async function selectActiveDiscount(
   db: Db,
   tenantId: string,
   storeId: string,
-): Promise<{ percent: number; promotions: { id: string; title: string }[] }> {
+  at = new Date(),
+): Promise<DiscountSelection> {
   const candidateRows = await db
     .select({
       id: promotions.id,
       title: promotions.title,
+      version: promotions.version,
       combinationMode: promotions.combinationMode,
       ruleParameters: promotionRules.parameters,
     })
@@ -100,8 +122,8 @@ export async function selectActiveDiscount(
         eq(promotions.tenantId, tenantId),
         eq(promotions.status, "active"),
         eq(promotionRules.ruleType, "discount_percent"),
-        or(isNull(promotions.startsAt), lte(promotions.startsAt, new Date())),
-        or(isNull(promotions.endsAt), gte(promotions.endsAt, new Date())),
+        or(isNull(promotions.startsAt), lte(promotions.startsAt, at)),
+        or(isNull(promotions.endsAt), gte(promotions.endsAt, at)),
         sql`(
           not exists (select 1 from promotion_stores ps where ps.promotion_id = ${promotions.id})
           or exists (
@@ -115,15 +137,24 @@ export async function selectActiveDiscount(
 
   // A promotion may carry several rules; keep only its first discount row.
   const rows: (typeof candidateRows)[number][] = [];
+  const rejected: RejectedDiscountPromotion[] = [];
   const seen = new Set<string>();
   for (const row of candidateRows) {
-    if (validDiscountPercent(row.ruleParameters) === null) continue;
+    if (validDiscountPercent(row.ruleParameters) === null) {
+      rejected.push({
+        id: row.id,
+        title: row.title,
+        version: row.version,
+        ruleParameters: row.ruleParameters,
+      });
+      continue;
+    }
     if (!seen.has(row.id)) {
       seen.add(row.id);
       rows.push(row);
     }
   }
-  if (rows.length === 0) return { percent: 0, promotions: [] };
+  if (rows.length === 0) return { percent: 0, promotions: [], rejected };
 
   const ids = rows.map((row) => row.id);
   const partnerRows = await db
@@ -154,6 +185,12 @@ export async function selectActiveDiscount(
 
   return {
     percent: stackDiscountPercent(stacked),
-    promotions: stacked.map((row) => ({ id: row.id, title: row.title })),
+    promotions: stacked.map((row) => ({
+      id: row.id,
+      title: row.title,
+      version: row.version,
+      percent: validDiscountPercent(row.ruleParameters)!,
+    })),
+    rejected,
   };
 }

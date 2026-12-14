@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { DB, type Db } from "../database/database.module.js";
+import { AuditService } from "../audit/audit.service.js";
 import { moyskladProducts } from "../database/schema.js";
 import {
   MoySkladClient,
@@ -9,6 +10,7 @@ import {
 import {
   selectActiveDiscount,
   targetPositionPriceMinor,
+  type RejectedDiscountPromotion,
 } from "../promotions/discount-engine.js";
 
 /** Extracts the trailing UUID from a MoySklad meta.href. */
@@ -46,6 +48,7 @@ export class MoyskladDiscountService {
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly moysklad: MoySkladClient,
+    private readonly audit: AuditService,
   ) {}
 
   /**
@@ -59,13 +62,15 @@ export class MoyskladDiscountService {
     entity: "demand" | "retaildemand",
     docId: string,
     loyaStoreId: string,
+    saleAt = new Date(),
   ): Promise<DiscountPatchResult> {
     const disabled = process.env.MOYSKLAD_DISCOUNT_ENABLED === "false";
     if (disabled) {
       return { patchedCount: 0, updatedSumMinor: null, percent: 0, note: "discount patch disabled" };
     }
 
-    const discount = await selectActiveDiscount(this.db, tenant.id, loyaStoreId);
+    const discount = await selectActiveDiscount(this.db, tenant.id, loyaStoreId, saleAt);
+    await this.recordRejected(tenant.id, discount.rejected);
     if (discount.percent <= 0) {
       return { patchedCount: 0, updatedSumMinor: null, percent: 0, note: "no active discount promotions" };
     }
@@ -126,6 +131,27 @@ export class MoyskladDiscountService {
       percent: discount.percent,
       note: `${discount.percent}% on ${changes.length} positions`,
     };
+  }
+
+  private async recordRejected(
+    tenantId: string,
+    rejected: RejectedDiscountPromotion[],
+  ): Promise<void> {
+    for (const promotion of rejected) {
+      await this.audit.recordAsync({
+        actor: { system: true },
+        tenantId,
+        action: "promotion.rule_rejected",
+        entityType: "promotion",
+        entityId: promotion.id,
+        eventKey: `promotion.rule_rejected:${promotion.id}:${promotion.version}`,
+        details: {
+          promotionVersion: promotion.version,
+          reason: "invalid_rule_parameters",
+          parameters: promotion.ruleParameters,
+        },
+      });
+    }
   }
 
   /** Минимальные цены of the sold goods, keyed by the MoySklad product id. */

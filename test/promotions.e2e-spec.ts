@@ -7,6 +7,7 @@ import { AppModule } from "../src/app.module.js";
 import { RateLimitService } from "../src/auth/rate-limit.service.js";
 import { EmployeesService } from "../src/employees/employees.service.js";
 import { PromotionsService } from "../src/promotions/promotions.service.js";
+import { LedgerService } from "../src/ledger/ledger.service.js";
 import { TenantsService } from "../src/tenants/tenants.service.js";
 import { bootApp, truncateAll } from "./helpers.js";
 
@@ -245,8 +246,20 @@ describe("Promotions: 20 slots, lifecycle, accrual override (e2e)", () => {
     // Promotion application recorded with its version.
     const client = postgres(process.env.DATABASE_URL!, { max: 1 });
     const applications = await client`select promotion_id, promotion_version, member_id from promotion_applications`;
+    const audit = await client`select action, actor_type, details, event_key from audit_logs where action = 'promotion.accrual_applied'`;
     await client.end();
     expect(applications).toHaveLength(1);
+    expect(audit).toHaveLength(1);
+    expect(audit[0].details).toMatchObject({
+      promotionVersion: 1,
+      ledgerEntryId: atPromo.body.entry.id,
+      memberId,
+      storeId: storeA,
+      amountMinor: 100_000,
+      points: 100,
+      totalEntryPoints: 100,
+    });
+    expect(audit[0].event_key).toBe(`promotion.accrual_applied:${atPromo.body.entry.id}:${promotion.body.id}`);
   });
 
   it("lifecycle: scheduled auto-activates while slots last, expires by end date", async () => {
@@ -353,6 +366,59 @@ describe("Promotions: 20 slots, lifecycle, accrual override (e2e)", () => {
       .send({ memberId, storeId: storeA, amountMinor: 100_000, externalRef: "LEGACY-1" })
       .expect(201);
     expect(accrual.body.points).toBe(50);
+    const rejectedClient = postgres(process.env.DATABASE_URL!, { max: 1 });
+    const rejected = await rejectedClient`select action, actor_type, details from audit_logs where action = 'promotion.rule_rejected'`;
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0].actor_type).toBe("system");
+    await rejectedClient.end();
+  });
+
+  it("selects accrual promotions at the purchase date rather than processing time", async () => {
+    const startsAt = new Date(Date.now() + 24 * 3600 * 1000);
+    const endsAt = new Date(Date.now() + 48 * 3600 * 1000);
+    const promotion = await request(app.getHttpServer())
+      .post("/v1/promotions")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        ...promotionBody("Будущая акция", 10),
+        startsAt: startsAt.toISOString(),
+        endsAt: endsAt.toISOString(),
+      })
+      .expect(201);
+    await request(app.getHttpServer())
+      .patch(`/v1/promotions/${promotion.body.id}/status`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "active" })
+      .expect(200);
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    const [account] = await client`select id from accounts where member_id = ${memberId}`;
+    await client.end();
+
+    const ledger = app.get(LedgerService);
+    const during = await ledger.accrue({
+      tenantId: prohookId,
+      accountId: account.id,
+      memberId,
+      storeId: storeA,
+      employeeId: null,
+      amountMinor: 100_000,
+      externalRef: "DATE-DURING",
+      purchasedAt: new Date(startsAt.getTime() + 60_000),
+      source: "system",
+    });
+    expect(during.points).toBe(100);
+    const outside = await ledger.accrue({
+      tenantId: prohookId,
+      accountId: account.id,
+      memberId,
+      storeId: storeA,
+      employeeId: null,
+      amountMinor: 100_000,
+      externalRef: "DATE-OUTSIDE",
+      purchasedAt: new Date(),
+      source: "system",
+    });
+    expect(outside.points).toBe(50);
   });
 });
 

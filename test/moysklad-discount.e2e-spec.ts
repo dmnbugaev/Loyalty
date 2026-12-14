@@ -347,4 +347,39 @@ describe("MoySklad automatic receipt discounts (e2e, ADR 0016)", () => {
     expect(sale.body.details[0]).toContain("accrued 50");
     expect(positionPuts).toHaveLength(0);
   });
+
+  it("applies a discount using the sale moment when processing happens later", async () => {
+    const cpId = "11111111-1111-7000-8000-111111111111";
+    const storeUuid = "33333333-3333-7000-8000-333333333333";
+    const saleId = "44444444-4444-7000-8000-444444444448";
+    const positionId = "45454545-4545-7000-8000-454545454545";
+    await registerMember(cpId, "+7 927 100-20-30");
+    await createMappedStore(storeUuid);
+    const created = await request(app.getHttpServer())
+      .post("/v1/promotions")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        title: "Акция на дату чека",
+        startsAt: new Date(Date.now() - 10 * 24 * 3600 * 1000).toISOString(),
+        endsAt: new Date(Date.now() - 5 * 24 * 3600 * 1000).toISOString(),
+        rules: [{ ruleType: "discount_percent", parameters: { percent: 10 } }],
+      })
+      .expect(201);
+    await request(app.getHttpServer())
+      .patch(`/v1/promotions/${created.body.id}/status`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "active" })
+      .expect(200);
+    putSale(saleId, cpId, storeUuid, positionId, 100_000);
+    const doc = entityStore.get(`retaildemand/${saleId}`)!;
+    doc.moment = "2026-12-07 12:00:00";
+
+    const sale = await request(app.getHttpServer())
+      .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
+      .send(notify("retaildemand", saleId))
+      .expect(200);
+    expect(sale.body.details[0]).toContain("accrued 45");
+    expect(positionPuts).toHaveLength(1);
+    expect(positionPuts[0].body.discountedPrice).toBe(90_000);
+  });
 });

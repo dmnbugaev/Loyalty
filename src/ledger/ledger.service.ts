@@ -57,6 +57,12 @@ import {
 
 export type LedgerEntryRow = typeof ledgerEntries.$inferSelect;
 export type RedemptionRequestRow = typeof redemptionRequests.$inferSelect;
+type RejectedPromotionRule = {
+  id: string;
+  title: string;
+  version: number;
+  ruleParameters: unknown;
+};
 
 export interface AccrualInput {
   tenantId: string;
@@ -290,11 +296,15 @@ export class LedgerService {
       // Active promotions for this store override the base rule. They apply
       // in priority order and stack only per their combination modes
       // (ADR 0011); the applied versions are snapshotted.
+      const rejectedPromotions: RejectedPromotionRule[] = [];
       const stacked = await this.applicableAccrualPromotions(
         tx,
         input.tenantId,
         input.storeId,
+        input.purchasedAt ?? new Date(),
+        rejectedPromotions,
       );
+      await this.recordRejectedPromotionRules(tx, input.tenantId, rejectedPromotions);
 
       let purchaseId: string | null = null;
       if (input.externalRef) {
@@ -466,6 +476,34 @@ export class LedgerService {
             memberId: input.memberId,
           })),
         );
+        await tx
+          .insert(auditLogs)
+          .values(
+            stackedPoints.map(({ promotion, points: promotionPoints }) => ({
+              tenantId: input.tenantId,
+              actorType: input.employeeId ? ('employee' as const) : ('system' as const),
+              actorId: input.employeeId,
+              action: 'promotion.accrual_applied',
+              entityType: 'promotion',
+              entityId: promotion.id,
+              eventKey: `promotion.accrual_applied:${entry.id}:${promotion.id}`,
+              details: {
+                promotionVersion: promotion.version,
+                ledgerEntryId: entry.id,
+                purchaseId,
+                memberId: input.memberId,
+                storeId: input.storeId,
+                amountMinor: input.amountMinor,
+                points: promotionPoints,
+                totalEntryPoints: points,
+                parameters: promotion.ruleParameters,
+              } as Record<string, unknown>,
+            })),
+          )
+          .onConflictDoNothing({
+            target: auditLogs.eventKey,
+            where: sql`${auditLogs.eventKey} is not null`,
+          });
       }
 
       return { replay: false, points, entry: toEntryDto(entry) };
@@ -1923,6 +1961,8 @@ export class LedgerService {
     tx: Db,
     tenantId: string,
     storeId: string,
+    at = new Date(),
+    rejected?: RejectedPromotionRule[],
   ) {
     const candidateRows = await tx
       .select({
@@ -1939,8 +1979,8 @@ export class LedgerService {
           eq(promotions.tenantId, tenantId),
           eq(promotions.status, 'active'),
           eq(promotionRules.ruleType, 'accrual_percent'),
-          or(isNull(promotions.startsAt), lte(promotions.startsAt, new Date())),
-          or(isNull(promotions.endsAt), gte(promotions.endsAt, new Date())),
+          or(isNull(promotions.startsAt), lte(promotions.startsAt, at)),
+          or(isNull(promotions.endsAt), gte(promotions.endsAt, at)),
           sql`(
             not exists (select 1 from promotion_stores ps where ps.promotion_id = ${promotions.id})
             or exists (
@@ -1956,7 +1996,15 @@ export class LedgerService {
     const rows: (typeof candidateRows)[number][] = [];
     const seen = new Set<string>();
     for (const row of candidateRows) {
-      if (!isValidAccrualParams(row.ruleParameters as AccrualParams)) continue;
+      if (!isValidAccrualParams(row.ruleParameters as AccrualParams)) {
+        rejected?.push({
+          id: row.id,
+          title: row.title,
+          version: row.version,
+          ruleParameters: row.ruleParameters,
+        });
+        continue;
+      }
       if (!seen.has(row.id)) {
         seen.add(row.id);
         rows.push(row);
@@ -1991,6 +2039,35 @@ export class LedgerService {
       })),
       (id) => partners.get(id) ?? new Set<string>(),
     );
+  }
+
+  private async recordRejectedPromotionRules(
+    tx: Db,
+    tenantId: string,
+    rejected: RejectedPromotionRule[],
+  ): Promise<void> {
+    for (const promotion of rejected) {
+      await tx
+        .insert(auditLogs)
+        .values({
+          tenantId,
+          actorType: 'system',
+          actorId: null,
+          action: 'promotion.rule_rejected',
+          entityType: 'promotion',
+          entityId: promotion.id,
+          eventKey: `promotion.rule_rejected:${promotion.id}:${promotion.version}`,
+          details: {
+            promotionVersion: promotion.version,
+            reason: 'invalid_rule_parameters',
+            parameters: promotion.ruleParameters,
+          } as Record<string, unknown>,
+        })
+        .onConflictDoNothing({
+          target: auditLogs.eventKey,
+          where: sql`${auditLogs.eventKey} is not null`,
+        });
+    }
   }
 
   private async activeRedemptionCap(tx: Db, tenantId: string) {
