@@ -18,6 +18,8 @@ const entityStore = new Map<string, Record<string, unknown>>();
 
 /** Every position PUT the stub accepted — the discount patch trail. */
 let positionPuts: { entity: string; docId: string; positionId: string; body: Record<string, unknown> }[] = [];
+let positionPutFailures = 0;
+let positionPutFailureStatus = 500;
 
 function href(type: string, id: string): string {
   return `https://api.moysklad.ru/api/remap/1.2/entity/${type}/${id}`;
@@ -56,6 +58,10 @@ describe("MoySklad automatic receipt discounts (e2e, ADR 0016)", () => {
         // recompute the document total like MoySklad does.
         const position = /\/entity\/(retaildemand|demand)\/([0-9a-f-]+)\/positions\/([0-9a-f-]+)\/?$/i.exec(url);
         if (position && init?.method === "PUT") {
+          if (positionPutFailures > 0) {
+            positionPutFailures -= 1;
+            return { ok: false, status: positionPutFailureStatus, text: async () => "forced position failure" };
+          }
           const [, entity, docId, positionId] = position;
           const doc = entityStore.get(`${entity}/${docId}`) as {
             sum: number;
@@ -94,6 +100,8 @@ describe("MoySklad automatic receipt discounts (e2e, ADR 0016)", () => {
     await app.close();
     delete process.env.MOYSKLAD_TOKEN_BUNKER;
     delete process.env.MOYSKLAD_WEBHOOK_SECRET_BUNKER;
+    delete process.env.MOYSKLAD_TOKEN_PROHOOK;
+    delete process.env.MOYSKLAD_WEBHOOK_SECRET_PROHOOK;
   });
 
   beforeEach(async () => {
@@ -101,6 +109,8 @@ describe("MoySklad automatic receipt discounts (e2e, ADR 0016)", () => {
     app.get(RateLimitService).reset();
     entityStore.clear();
     positionPuts = [];
+    positionPutFailures = 0;
+    positionPutFailureStatus = 500;
 
     process.env.MOYSKLAD_TOKEN_BUNKER = "ms-token";
     process.env.MOYSKLAD_WEBHOOK_SECRET_BUNKER = WEBHOOK_SECRET;
@@ -227,12 +237,28 @@ describe("MoySklad automatic receipt discounts (e2e, ADR 0016)", () => {
     const client = postgres(process.env.DATABASE_URL!, { max: 1 });
     const entries = (await client`select points from ledger_entries`) as { points: number }[];
     const applications = (await client`select count(*)::int as n from promotion_applications`) as { n: number }[];
-    await client.end();
     expect(entries).toHaveLength(1);
     expect(entries[0].points).toBe(45);
     // Discount promotions change the price, not the points — they never
     // appear in promotion_applications.
     expect(applications[0].n).toBe(0);
+    const discountAudit = (await client`select action, entity_id, details, event_key from audit_logs where action = 'promotion.discount_applied'`) as {
+      action: string;
+      entity_id: string;
+      details: Record<string, unknown>;
+      event_key: string;
+    }[];
+    expect(discountAudit).toHaveLength(1);
+    expect(discountAudit[0].details).toMatchObject({
+      promotionVersion: 1,
+      percent: 10,
+      totalPercent: 10,
+      entity: "retaildemand",
+      documentId: saleId,
+      patchedCount: 1,
+      updatedSumMinor: 90_000,
+    });
+    await client.end();
   });
 
   it("replayed and updated notifications do not patch or accrue again", async () => {
@@ -376,6 +402,166 @@ describe("MoySklad automatic receipt discounts (e2e, ADR 0016)", () => {
 
     const sale = await request(app.getHttpServer())
       .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
+      .send(notify("retaildemand", saleId))
+      .expect(200);
+    expect(sale.body.details[0]).toContain("accrued 45");
+    expect(positionPuts).toHaveLength(1);
+    expect(positionPuts[0].body.discountedPrice).toBe(90_000);
+  });
+
+  it("retries a failed discount without accruing until the price is corrected", async () => {
+    const cpId = "11111111-1111-7000-8000-111111111111";
+    const storeUuid = "33333333-3333-7000-8000-333333333333";
+    const saleId = "44444444-4444-7000-8000-444444444449";
+    const positionId = "45454545-4545-7000-8000-454545454545";
+    await registerMember(cpId, "+7 927 100-20-30");
+    await createMappedStore(storeUuid);
+    const promotionId = await createDiscountPromotion("Скидка с retry", 10);
+    putSale(saleId, cpId, storeUuid, positionId, 100_000);
+    positionPutFailures = 6;
+
+    const failed = await request(app.getHttpServer())
+      .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
+      .send(notify("retaildemand", saleId))
+      .expect(200);
+    expect(failed.body.errors).toBe(1);
+
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    expect((await client`select count(*)::int as n from ledger_entries`)[0].n).toBe(0);
+    const deliveries = await client`select id, status, attempts, dedupe_key from outbox_events where event_type = 'moysklad.discount_apply'`;
+    expect(deliveries).toHaveLength(1);
+    expect(deliveries[0].dedupe_key).toContain(saleId);
+
+    for (let attempt = 0; attempt < 80 && deliveries[0].attempts === 0; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const current = await client`select attempts from outbox_events where id = ${deliveries[0].id}`;
+      deliveries[0].attempts = current[0]?.attempts ?? 0;
+    }
+    expect(deliveries[0].attempts).toBeGreaterThan(0);
+    const prohookId = (await tenants.create({ slug: "prohook", name: "ProHook" })).id;
+    await employees.create({
+      login: "ph-admin",
+      password: PASSWORD,
+      fullName: "ProHook Admin",
+      role: "tenant_admin",
+      tenantId: prohookId,
+    });
+    const otherToken = await login(app, "ph-admin");
+    await request(app.getHttpServer())
+      .post(`/v1/moysklad/discount-deliveries/${deliveries[0].id}/retry`)
+      .set("Authorization", `Bearer ${otherToken}`)
+      .expect(404);
+    positionPutFailures = 0;
+    await request(app.getHttpServer())
+      .post(`/v1/moysklad/discount-deliveries/${deliveries[0].id}/retry`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .expect(200);
+
+    let entries: { points: number }[] = [];
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      entries = (await client`select points from ledger_entries`) as { points: number }[];
+      if (entries.length === 1) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    expect(entries).toHaveLength(1);
+    expect(entries[0].points).toBe(45);
+    const applied = await client`select count(*)::int as n from audit_logs where action = 'promotion.discount_applied' and entity_id = ${promotionId}`;
+    const failedAudit = await client`select count(*)::int as n from audit_logs where action = 'promotion.discount_failed' and entity_id = ${promotionId}`;
+    expect(applied[0].n).toBe(1);
+    expect(failedAudit[0].n).toBeGreaterThanOrEqual(1);
+    await client.end();
+  });
+
+  it("finishes a partially patched document without double-discounting the first position", async () => {
+    const cpId = "11111111-1111-7000-8000-111111111111";
+    const storeUuid = "33333333-3333-7000-8000-333333333333";
+    const saleId = "44444444-4444-7000-8000-444444444450";
+    const firstPosition = "45454545-4545-7000-8000-454545454545";
+    const secondPosition = "45454545-4545-7000-8000-454545454546";
+    await registerMember(cpId, "+7 927 100-20-30");
+    await createMappedStore(storeUuid);
+    await createDiscountPromotion("Частичный патч", 10);
+    putSale(saleId, cpId, storeUuid, firstPosition, 100_000);
+    const doc = entityStore.get(`retaildemand/${saleId}`) as {
+      sum: number;
+      positions: { rows: Record<string, unknown>[] };
+    };
+    doc.positions.rows.push({
+      id: secondPosition,
+      quantity: 1,
+      price: 100_000,
+      assortment: { meta: { href: href("product", "77777777-7777-7000-8000-777777777777") } },
+    });
+    doc.sum = 200_000;
+    positionPutFailures = 3;
+
+    const failed = await request(app.getHttpServer())
+      .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
+      .send(notify("retaildemand", saleId))
+      .expect(200);
+    expect(failed.body.errors).toBe(1);
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    expect((await client`select count(*)::int as n from ledger_entries`)[0].n).toBe(0);
+    let entries: { points: number }[] = [];
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      entries = (await client`select points from ledger_entries`) as { points: number }[];
+      if (entries.length === 1) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    expect(entries).toHaveLength(1);
+    expect(entries[0].points).toBe(90);
+    expect(positionPuts).toHaveLength(2);
+    const finalDoc = entityStore.get(`retaildemand/${saleId}`) as {
+      positions: { rows: { discountedPrice?: number }[] };
+    };
+    expect(finalDoc.positions.rows.map((row) => row.discountedPrice)).toEqual([90_000, 90_000]);
+    await client.end();
+  });
+
+  it("uses the same complete discount flow for ProHook", async () => {
+    const prohookSecret = "wh-prohook-discount-secret";
+    process.env.MOYSKLAD_TOKEN_PROHOOK = "ms-token";
+    process.env.MOYSKLAD_WEBHOOK_SECRET_PROHOOK = prohookSecret;
+    const prohookId = (await tenants.create({ slug: "prohook", name: "ProHook" })).id;
+    await employees.create({
+      login: "ph-discount-admin",
+      password: PASSWORD,
+      fullName: "ProHook Admin",
+      role: "tenant_admin",
+      tenantId: prohookId,
+    });
+    adminToken = await login(app, "ph-discount-admin");
+    bunkerId = prohookId;
+    const baseRule = await request(app.getHttpServer())
+      .post("/v1/loyalty-rules")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ name: "ProHook Base 5%", ruleType: "accrual_percent", parameters: { percent: 5 } })
+      .expect(201);
+    await request(app.getHttpServer())
+      .patch(`/v1/loyalty-rules/${baseRule.body.id}/status`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "active" })
+      .expect(200);
+    const cpId = "11111111-1111-7000-8000-111111111111";
+    const storeUuid = "33333333-3333-7000-8000-333333333333";
+    const saleId = "44444444-4444-7000-8000-444444444451";
+    const positionId = "45454545-4545-7000-8000-454545454545";
+    entityStore.set(`counterparty/${cpId}`, {
+      id: cpId,
+      name: "ProHook Member",
+      actualMobilePhone: "+7 927 100-20-30",
+      bonusProgram: { meta: { href: "x" } },
+    });
+    await request(app.getHttpServer())
+      .post(`/v1/webhooks/moysklad/${prohookSecret}`)
+      .send(notify("counterparty", cpId))
+      .expect(200);
+    await createMappedStore(storeUuid);
+    await createDiscountPromotion("ProHook скидка", 10);
+    putSale(saleId, cpId, storeUuid, positionId, 100_000);
+
+    const sale = await request(app.getHttpServer())
+      .post(`/v1/webhooks/moysklad/${prohookSecret}`)
       .send(notify("retaildemand", saleId))
       .expect(200);
     expect(sale.body.details[0]).toContain("accrued 45");

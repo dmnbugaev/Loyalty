@@ -1,10 +1,13 @@
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import { Interval } from "@nestjs/schedule";
-import { and, asc, eq, lte, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, lte, sql } from "drizzle-orm";
 import { DB, type Db } from "../database/database.module.js";
 import { outboxEvents } from "../database/schema.js";
 
-export type OutboxHandler = (payload: Record<string, unknown>) => Promise<void>;
+export type OutboxHandler = (
+  payload: Record<string, unknown>,
+  context: { attempt: number },
+) => Promise<void>;
 
 const BATCH = 10;
 const MAX_ATTEMPTS = 5;
@@ -26,6 +29,40 @@ export class OutboxService {
 
   registerHandler(eventType: string, handler: OutboxHandler): void {
     this.handlers.set(eventType, handler);
+  }
+
+  async enqueue(input: {
+    eventType: string;
+    payload: Record<string, unknown>;
+    dedupeKey?: string;
+  }) {
+    const query = this.db
+      .insert(outboxEvents)
+      .values({
+        eventType: input.eventType,
+        payload: input.payload,
+        dedupeKey: input.dedupeKey ?? null,
+      })
+      .returning();
+    const [inserted] = input.dedupeKey
+      ? await query.onConflictDoNothing({
+          target: outboxEvents.dedupeKey,
+          where: sql`${outboxEvents.dedupeKey} is not null and ${outboxEvents.status} in ('pending', 'processing', 'failed')`,
+        })
+      : await query;
+    if (inserted) return inserted;
+    const [existing] = await this.db
+      .select()
+      .from(outboxEvents)
+      .where(
+        and(
+          eq(outboxEvents.dedupeKey, input.dedupeKey!),
+          inArray(outboxEvents.status, ["pending", "processing", "failed"]),
+        ),
+      )
+      .limit(1);
+    if (!existing) throw new Error(`Outbox dedupe conflict without an active row: ${input.dedupeKey}`);
+    return existing;
   }
 
   /** Processes pending events now (called by the interval job and after enqueue). */
@@ -83,7 +120,7 @@ export class OutboxService {
         // stage E attaches real consumers.
         this.logger.debug(`no handler for ${eventType}, marking sent`);
       } else {
-        await handler(payload);
+        await handler(payload, { attempt: attempts + 1 });
       }
       await this.db
         .update(outboxEvents)

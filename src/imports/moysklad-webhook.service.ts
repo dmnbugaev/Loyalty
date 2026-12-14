@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger, NotFoundException } from "@nestjs/common";
+import { Inject, Injectable, Logger, NotFoundException, OnModuleInit } from "@nestjs/common";
 import { timingSafeEqual } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { DB, type Db } from "../database/database.module.js";
@@ -6,7 +6,12 @@ import { accounts, members, stores, tenants } from "../database/schema.js";
 import { LedgerService } from "../ledger/ledger.service.js";
 import { ImportService } from "./import.service.js";
 import { MoyskladCatalogService } from "./moysklad-catalog.service.js";
-import { MoyskladDiscountService } from "./moysklad-discount.service.js";
+import {
+  DiscountApplyError,
+  MOYSKLAD_DISCOUNT_APPLY_EVENT,
+  MoyskladDiscountService,
+} from "./moysklad-discount.service.js";
+import { OutboxService } from "../outbox/outbox.service.js";
 import { MoySkladClient, toCatalogProduct, type MsCounterparty, type MsSaleDocument } from "./moysklad.client.js";
 
 interface WebhookEvent {
@@ -39,8 +44,17 @@ export class RetryableSyncError extends Error {}
  * sales accrue points with the receipt id as the idempotency anchor —
  * replayed notifications never double-accrue.
  */
+type DiscountRetryPayload = {
+  tenantId: string;
+  slug: string;
+  entity: "demand" | "retaildemand";
+  docId: string;
+  storeId: string;
+  promotionIds: string[];
+};
+
 @Injectable()
-export class MoyskladWebhookService {
+export class MoyskladWebhookService implements OnModuleInit {
   private readonly logger = new Logger(MoyskladWebhookService.name);
 
   constructor(
@@ -50,7 +64,25 @@ export class MoyskladWebhookService {
     private readonly catalog: MoyskladCatalogService,
     private readonly ledger: LedgerService,
     private readonly discount: MoyskladDiscountService,
+    private readonly outbox: OutboxService,
   ) {}
+
+  onModuleInit(): void {
+    this.outbox.registerHandler(MOYSKLAD_DISCOUNT_APPLY_EVENT, (payload, context) =>
+      this.retryDiscount(payload as unknown as DiscountRetryPayload, context.attempt),
+    );
+  }
+
+  private async retryDiscount(payload: DiscountRetryPayload, attempt: number): Promise<void> {
+    const doc = await this.moysklad.saleDocumentById(payload.slug, payload.entity, payload.docId);
+    if (!doc) return;
+    await this.syncSaleDoc(
+      { id: payload.tenantId, slug: payload.slug },
+      payload.entity,
+      doc,
+      attempt,
+    );
+  }
 
   /** Resolves the network by the URL secret (constant-time per candidate). */
   async resolveTenant(secret: string): Promise<{ id: string; slug: string }> {
@@ -214,6 +246,7 @@ export class MoyskladWebhookService {
     tenant: { id: string; slug: string },
     entity: "demand" | "retaildemand",
     doc: MsSaleDocument,
+    attempt = 0,
   ): Promise<string> {
     const id = doc.id || uuidFromHref(doc.meta?.href);
     if (!id) return "skipped (no document id)";
@@ -272,13 +305,34 @@ export class MoyskladWebhookService {
     const saleAt = parsedSaleAt && !Number.isNaN(parsedSaleAt.getTime()) ? parsedSaleAt : new Date();
     let effectiveSum = sum;
     try {
-      const patch = await this.discount.applyForSaleDoc(tenant, entity, id, store.id, saleAt);
-      if (patch.patchedCount > 0 && patch.updatedSumMinor && patch.updatedSumMinor > 0) {
+      const patch = await this.discount.applyForSaleDoc(tenant, entity, id, store.id, {
+        saleAt,
+        attempt,
+        memberId: member.id,
+      });
+      if (patch.updatedSumMinor && patch.updatedSumMinor > 0) {
         effectiveSum = patch.updatedSumMinor;
       }
     } catch (error) {
+      const promotionIds = error instanceof DiscountApplyError
+        ? error.promotions.map((promotion) => promotion.id)
+        : [];
+      await this.outbox.enqueue({
+        eventType: MOYSKLAD_DISCOUNT_APPLY_EVENT,
+        payload: {
+          tenantId: tenant.id,
+          slug: tenant.slug,
+          entity,
+          docId: id,
+          storeId: store.id,
+          promotionIds,
+        },
+        dedupeKey: `moysklad.discount:${tenant.id}:${entity}:${id}`,
+      });
+      void this.outbox.kick();
       const message = error instanceof Error ? error.message : "unknown";
-      this.logger.warn(`discount patch ${tenant.slug} ${entity}/${id} failed: ${message}`);
+      this.logger.warn(`discount patch ${tenant.slug} ${entity}/${id} scheduled for retry: ${message}`);
+      throw new RetryableSyncError(`discount ${tenant.slug} ${entity}/${id} requires retry: ${message}`);
     }
 
     const result = await this.ledger.accrue({

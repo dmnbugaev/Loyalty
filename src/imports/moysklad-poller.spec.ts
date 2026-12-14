@@ -250,6 +250,7 @@ function webhookDeps(
         note: "no active discount promotions",
       })),
     },
+    outbox: { registerHandler: vi.fn(), enqueue: vi.fn(), kick: vi.fn() },
   };
 }
 
@@ -261,6 +262,7 @@ function makeWebhookService(db: unknown, deps: ReturnType<typeof webhookDeps>) {
     {} as never,
     deps.ledger as never,
     deps.discount as never,
+    deps.outbox as never,
   );
 }
 

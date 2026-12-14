@@ -383,6 +383,7 @@ export class MoySkladClient {
       token,
       "PUT",
       data,
+      true,
     );
     if (!response.ok) {
       throw new ServiceUnavailableException(
@@ -637,12 +638,13 @@ export class MoySkladClient {
     token: string,
     method: "POST" | "PUT" | "DELETE",
     body: unknown,
+    retryHttp = false,
   ): Promise<{ ok: boolean; status: number; text: () => Promise<string> }> {
     const delaysMs = [1_000, 4_000];
     let lastError: unknown;
     for (let attempt = 0; attempt <= delaysMs.length; attempt++) {
       try {
-        return await this.fetchImpl(url, {
+        const response = await this.fetchImpl(url, {
           method,
           headers: {
             Authorization: `Bearer ${token}`,
@@ -650,6 +652,15 @@ export class MoySkladClient {
           },
           ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
         });
+        if (
+          retryHttp &&
+          (response.status === 429 || response.status >= 500) &&
+          attempt < delaysMs.length
+        ) {
+          await new Promise((resolve) => setTimeout(resolve, delaysMs[attempt]));
+          continue;
+        }
+        return response;
       } catch (error) {
         lastError = error;
         if (attempt < delaysMs.length) {

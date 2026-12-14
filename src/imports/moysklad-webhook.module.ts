@@ -10,6 +10,7 @@ import { MoyskladPollerService } from "./moysklad-poller.service.js";
 import { MoyskladStoreSyncService } from "./moysklad-store-sync.service.js";
 import {
   MoyskladCounterpartyAdminController,
+  MoyskladDiscountDeliveryAdminController,
   MoyskladPollAdminController,
   MoyskladStoreSyncAdminController,
 } from "./moysklad-webhook-admin.controller.js";
@@ -20,6 +21,7 @@ import { MoyskladWebhookService } from "./moysklad-webhook.service.js";
   imports: [AuthModule, LedgerModule, TenantsModule, MoyskladCatalogModule, ImportsModule],
   controllers: [
     MoyskladWebhookController,
+    MoyskladDiscountDeliveryAdminController,
     MoyskladPollAdminController,
     MoyskladCounterpartyAdminController,
     MoyskladStoreSyncAdminController,

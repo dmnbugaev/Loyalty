@@ -1,8 +1,13 @@
 import {
   Body,
+  ConflictException,
   Controller,
   Delete,
   Get,
+  HttpCode,
+  HttpStatus,
+  Inject,
+  Ip,
   NotFoundException,
   Param,
   ParseUUIDPipe,
@@ -11,6 +16,7 @@ import {
 } from '@nestjs/common';
 import {
   IsBoolean,
+  IsIn,
   IsInt,
   IsOptional,
   IsString,
@@ -25,7 +31,16 @@ import {
   type AuthenticatedEmployee,
 } from '../auth/decorators/current-employee.decorator.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
-import { resolveCreationTenant } from '../common/tenant-scope.js';
+import { and, desc, eq, sql } from 'drizzle-orm';
+import { DB, type Db } from '../database/database.module.js';
+import { outboxEvents } from '../database/schema.js';
+import { OutboxService } from '../outbox/outbox.service.js';
+import {
+  assertTenantAccess,
+  listTenantFilter,
+  resolveCreationTenant,
+} from '../common/tenant-scope.js';
+import { MOYSKLAD_DISCOUNT_APPLY_EVENT } from './moysklad-discount.service.js';
 import { TenantsService } from '../tenants/tenants.service.js';
 import { MoyskladCounterpartySyncService } from './moysklad-counterparty-sync.service.js';
 import { MoySkladClient } from './moysklad.client.js';
@@ -275,4 +290,121 @@ export class MoyskladStoreSyncAdminController {
     });
     return report;
   }
+}
+
+
+class DiscountDeliveriesQueryDto {
+  @IsOptional()
+  @IsUUID()
+  tenantId?: string;
+
+  @IsOptional()
+  @IsIn(['pending', 'processing', 'failed'])
+  status?: 'pending' | 'processing' | 'failed';
+}
+
+@Controller('moysklad/discount-deliveries')
+@Roles('super_admin', 'tenant_admin')
+export class MoyskladDiscountDeliveryAdminController {
+  constructor(
+    @Inject(DB) private readonly db: Db,
+    private readonly outbox: OutboxService,
+    private readonly audit: AuditService,
+  ) {}
+
+  @Get()
+  async list(
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+    @Query() query: DiscountDeliveriesQueryDto,
+  ) {
+    const tenant = listTenantFilter(actor, query.tenantId);
+    const conditions = [
+      eq(outboxEvents.eventType, MOYSKLAD_DISCOUNT_APPLY_EVENT),
+      ...(query.status ? [eq(outboxEvents.status, query.status)] : []),
+      ...(tenant ? [sqlTenant(tenant)] : []),
+    ];
+    const items = await this.db
+      .select({
+        id: outboxEvents.id,
+        payload: outboxEvents.payload,
+        status: outboxEvents.status,
+        attempts: outboxEvents.attempts,
+        nextAttemptAt: outboxEvents.nextAttemptAt,
+        lastError: outboxEvents.lastError,
+        sentAt: outboxEvents.sentAt,
+        createdAt: outboxEvents.createdAt,
+      })
+      .from(outboxEvents)
+      .where(and(...conditions))
+      .orderBy(desc(outboxEvents.createdAt))
+      .limit(100);
+    return { items };
+  }
+
+  @Post(':id/retry')
+  @HttpCode(HttpStatus.OK)
+  async retry(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+    @Ip() ip: string,
+  ) {
+    const [event] = await this.db
+      .select()
+      .from(outboxEvents)
+      .where(and(eq(outboxEvents.id, id), eq(outboxEvents.eventType, MOYSKLAD_DISCOUNT_APPLY_EVENT)))
+      .limit(1);
+    if (!event) throw new NotFoundException('Discount delivery not found');
+    const payload = event.payload as {
+      tenantId?: string;
+      entity?: string;
+      docId?: string;
+      promotionIds?: string[];
+    };
+    if (!payload.tenantId) throw new NotFoundException('Discount delivery tenant is missing');
+    assertTenantAccess(actor, payload.tenantId);
+    if (event.status === 'processing') {
+      throw new ConflictException('Discount delivery is already running');
+    }
+    const previousStatus = event.status;
+    await this.db
+      .update(outboxEvents)
+      .set({
+        status: 'pending',
+        attempts: 0,
+        nextAttemptAt: new Date(),
+        lastError: null,
+        sentAt: null,
+      })
+      .where(eq(outboxEvents.id, id));
+    const promotionIds = payload.promotionIds ?? [];
+    if (promotionIds.length === 0) {
+      await this.audit.recordAsync({
+        actor,
+        tenantId: payload.tenantId,
+        action: 'moysklad.discount_retry_requested',
+        entityType: 'moysklad_sale',
+        entityId: payload.docId ?? null,
+        details: { outboxId: id, entity: payload.entity, previousStatus },
+        ip,
+      });
+    } else {
+      for (const promotionId of promotionIds) {
+        await this.audit.recordAsync({
+          actor,
+          tenantId: payload.tenantId,
+          action: 'promotion.discount_retry_requested',
+          entityType: 'promotion',
+          entityId: promotionId,
+          details: { outboxId: id, entity: payload.entity, documentId: payload.docId, previousStatus },
+          ip,
+        });
+      }
+    }
+    void this.outbox.kick();
+    return { id, status: 'pending' };
+  }
+}
+
+function sqlTenant(tenantId: string) {
+  return sql`${outboxEvents.payload}->>'tenantId' = ${tenantId}`;
 }

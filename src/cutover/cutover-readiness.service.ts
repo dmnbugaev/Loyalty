@@ -15,6 +15,7 @@ import {
   MoySkladClient,
 } from '../imports/moysklad.client.js';
 import { MEMBER_MOYSKLAD_SYNC_EVENT } from '../imports/moysklad-counterparty-sync.service.js';
+import { MOYSKLAD_DISCOUNT_APPLY_EVENT } from '../imports/moysklad-discount.service.js';
 import {
   TEYCA_LAST_SYNC_KEY,
   TeycaSyncService,
@@ -35,6 +36,8 @@ export interface MembersReadiness {
   duplicateMsCounterparty: number;
   /** Окончательно failed события member.sync_moysklad этой сети. */
   failedMoyskladSync: number;
+  /** Скидки, которые не удалось применить после всех автоматических попыток. */
+  failedDiscountSync: number;
 }
 
 export interface StoresReadiness {
@@ -268,6 +271,22 @@ export class CutoverReadinessService {
         `Есть failed outbox-события member.sync_moysklad: ${failedMoyskladSync} — контрагенты не синхронизированы`,
       );
     }
+    const [failedDiscount] = await this.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(outboxEvents)
+      .where(
+        and(
+          eq(outboxEvents.eventType, MOYSKLAD_DISCOUNT_APPLY_EVENT),
+          eq(outboxEvents.status, 'failed'),
+          sql`${outboxEvents.payload}->>'tenantId' = ${tenant.id}`,
+        ),
+      );
+    const failedDiscountSync = failedDiscount?.count ?? 0;
+    if (failedDiscountSync > 0) {
+      blockers.push(
+        `Есть failed доставки скидок: ${failedDiscountSync} — чеки ждут ручного повтора`,
+      );
+    }
     const samples = await this.db
       .select({ phone: members.phone })
       .from(members)
@@ -285,6 +304,7 @@ export class CutoverReadinessService {
       withoutSamples: samples.map((s) => s.phone),
       duplicateMsCounterparty,
       failedMoyskladSync,
+      failedDiscountSync,
     };
   }
 
