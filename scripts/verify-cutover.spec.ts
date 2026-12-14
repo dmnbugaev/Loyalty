@@ -542,8 +542,9 @@ describe("retryDelayMs", () => {
 describe("fetchWithRetries", () => {
   it("succeeds after transient 502s and only ever issues GET requests", async () => {
     const queue = [fakeResponse(502), fakeResponse(502), fakeResponse(200, "{}")];
-    const fetchImpl = vi.fn((_url: string, _init?: { method?: string }) =>
-      Promise.resolve(queue.shift() ?? fakeResponse(500)),
+    const fetchImpl = vi.fn(
+      (_url: string, _init?: { headers?: Record<string, string> }) =>
+        Promise.resolve(queue.shift() ?? fakeResponse(500)),
     );
     const sleeps: number[] = [];
     const response = await fetchWithRetries(
