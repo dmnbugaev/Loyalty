@@ -1,0 +1,233 @@
+/** Types for the pure, testable core of verify-cutover.mjs. */
+
+/** Exit code when the snapshot has issues or was taken unstably. */
+export const EXIT_ISSUES: number;
+
+/* ------------------------------ helpers ------------------------------ */
+
+/** normalizePhone variant that returns null instead of throwing. */
+export function normalizePhoneSafe(
+  input: string | null | undefined,
+): string | null;
+
+/**
+ * Strict source-bonus classification: the verifier must flag what the
+ * mirror silently clamps (Math.trunc / Math.max(0, …)).
+ */
+export function classifyBonus(
+  raw: unknown,
+):
+  | { ok: true; value: number }
+  | { ok: false; kind: "nonInteger" | "negative" | "invalid" };
+
+/** PII-safe phone rendering for the aggregate JSON: keeps the edges only. */
+export function maskPhone(phone: string | null): string;
+
+/* ------------------------------ fixtures ------------------------------ */
+
+/** Raw Teyca pass as read from the API — bonus is NOT pre-sanitized. */
+export interface TeycaPassRow {
+  userId: string;
+  phone: string;
+  bonusRaw: unknown;
+  firstName: string | null;
+  lastName: string | null;
+}
+
+/** Raw MoySklad counterparty — bonusPoints is NOT pre-sanitized. */
+export interface MsCounterpartyRow {
+  id: string;
+  name: string;
+  phone: string;
+  bonusRaw: unknown;
+}
+
+export interface MsStoreRow {
+  id: string;
+  name: string;
+  archived: boolean;
+}
+
+/** Loya member joined with its account, decoded for comparison. */
+export interface MemberSnapshotRow {
+  memberId: string;
+  phone: string;
+  firstName: string | null;
+  lastName: string | null;
+  balancePoints: number;
+  /** external_refs->'teycaBalances': teyca userId → mirrored bonus. */
+  teycaBalances: Record<string, number>;
+  legacyTeycaUserId: string | null;
+  legacyTeycaBalance: number | null;
+  msCounterpartyId: string | null;
+}
+
+export type ExceptionSection =
+  | "invalid_phone"
+  | "invalid_bonus"
+  | "duplicate_source"
+  | "missing_card"
+  | "extra_card"
+  | "duplicate_owner"
+  | "owner_mismatch"
+  | "balance_mismatch"
+  | "duplicate_ms_link"
+  | "unlinked_member"
+  | "unlinked_counterparty";
+
+/** One finding; PII fields are present here but never in the default JSON. */
+export interface VerifyException {
+  section: ExceptionSection;
+  tenant: string;
+  memberId: string | null;
+  phone: string | null;
+  name: string | null;
+  /** Teyca userId or MoySklad counterparty id. */
+  sourceId: string | null;
+  /** Source-side value (bonus / bonusPoints), when applicable. */
+  sourceValue: number | null;
+  /** Loya-side value (account balance), when applicable. */
+  loyValue: number | null;
+  delta: number | null;
+  details: string;
+}
+
+/* --------------------------- Teyca compare --------------------------- */
+
+export interface TeycaTotals {
+  sourceCards: number;
+  /** Unique source cards that passed phone/bonus validation. */
+  validCards: number;
+  sourceBonusSum: number;
+  linked: number;
+  missing: number;
+  extra: number;
+  duplicateSource: number;
+  duplicateOwners: number;
+  ownerMismatch: number;
+  balanceMismatch: number;
+  invalidPhone: number;
+  invalidBonus: number;
+}
+
+export interface TeycaComparison {
+  exceptions: VerifyException[];
+  totals: TeycaTotals;
+}
+
+/**
+ * Compares the full Teyca walk with members/accounts/external_refs:
+ * missing/extra/duplicate cards, duplicate and phone-mismatched owners and
+ * per-member balance drift (sum of the member's source cards vs account).
+ */
+export function buildTeycaComparison(input: {
+  tenant: string;
+  passes: TeycaPassRow[];
+  members: MemberSnapshotRow[];
+}): TeycaComparison;
+
+/* -------------------------- MoySklad compare -------------------------- */
+
+export interface LinkTotals {
+  sourceRows: number;
+  linked: number;
+  balanceMismatch: number;
+  duplicates: number;
+  unlinkedMembers: number;
+  unlinkedMs: number;
+  invalidBonus: number;
+}
+
+export interface LinkComparison {
+  exceptions: VerifyException[];
+  totals: LinkTotals;
+}
+
+/**
+ * Compares MoySklad counterparties with members linked via
+ * external_refs.msCounterpartyId. compareBalances is true only for the
+ * network whose authoritative source is bonusPoints (Bunker); otherwise
+ * only coverage problems (duplicates, unlinked members) are reported.
+ */
+export function buildLinkComparison(input: {
+  tenant: string;
+  msRows: MsCounterpartyRow[];
+  members: MemberSnapshotRow[];
+  compareBalances: boolean;
+}): LinkComparison;
+
+/* ------------------------------ stores ------------------------------ */
+
+export interface StoresCheck {
+  moyskladTotal: number;
+  skippedArchived: number;
+  mapped: number;
+  unmapped: { id: string; name: string }[];
+}
+
+export function buildStoresCheck(input: {
+  tenant: string;
+  msStores: MsStoreRow[];
+  mappedIds: Set<string>;
+}): StoresCheck;
+
+/* ------------------------------ summary ------------------------------ */
+
+export interface LedgerCounts {
+  accountsChecked: number;
+  balanceMismatch: number;
+  chainViolations: number;
+  negativeBalance: number;
+  lotsMismatch: number;
+  orphanEntries: number;
+  orphanRelated: number;
+  orphanLots: number;
+  danglingLotSource: number;
+  expiredLotsWithPoints: number;
+}
+
+export interface OutboxCounts {
+  failed: number;
+  byType: Record<string, number>;
+}
+
+/** meta.size of the paged source at the first and last page. */
+export interface SourceSizeWatch {
+  first: number | null;
+  final: number | null;
+  changed: boolean;
+}
+
+export interface TenantVerification {
+  slug: string;
+  clean: boolean;
+  issues: number;
+  blockers: string[];
+  sourceSize: SourceSizeWatch;
+  teyca: TeycaTotals | null;
+  moysklad: LinkTotals | null;
+  stores: StoresCheck | null;
+  ledger: LedgerCounts;
+  outbox: OutboxCounts;
+}
+
+/**
+ * Aggregates every section into issues/blockers and the clean verdict.
+ * An unstable source snapshot (meta.size changed mid-walk) is an issue by
+ * itself and can never be reported as clean.
+ */
+export function finalizeTenant(input: {
+  slug: string;
+  teyca?: TeycaComparison | null;
+  ms?: LinkComparison | null;
+  stores?: StoresCheck | null;
+  ledger: LedgerCounts;
+  outbox: OutboxCounts;
+  sourceSize: SourceSizeWatch;
+}): TenantVerification;
+
+/** 0 when every tenant is clean, EXIT_ISSUES otherwise. */
+export function exitCodeFor(tenants: TenantVerification[]): number;
+
+/** One CSV row per exception, `section` first (contains PII — opt-in file). */
+export function buildExceptionsCsv(exceptions: VerifyException[]): string;
