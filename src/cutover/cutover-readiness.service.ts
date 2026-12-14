@@ -1,14 +1,27 @@
-import { Inject, Injectable } from "@nestjs/common";
-import { and, eq, sql } from "drizzle-orm";
-import { DB, type Db } from "../database/database.module.js";
-import { accounts, members, systemChecks, systemSettings, tenants as tenantsTable } from "../database/schema.js";
-import { LedgerService } from "../ledger/ledger.service.js";
-import { hasMoyskladToken, MoySkladClient } from "../imports/moysklad.client.js";
+import { Inject, Injectable } from '@nestjs/common';
+import { and, eq, sql } from 'drizzle-orm';
+import { DB, type Db } from '../database/database.module.js';
+import {
+  accounts,
+  members,
+  outboxEvents,
+  systemChecks,
+  systemSettings,
+  tenants as tenantsTable,
+} from '../database/schema.js';
+import { LedgerService } from '../ledger/ledger.service.js';
+import {
+  hasMoyskladToken,
+  MoySkladClient,
+} from '../imports/moysklad.client.js';
+import { MEMBER_MOYSKLAD_SYNC_EVENT } from '../imports/moysklad-counterparty-sync.service.js';
 import {
   TEYCA_LAST_SYNC_KEY,
   TeycaSyncService,
   type TeycaSyncReport,
-} from "../integrations/teyca/teyca-sync.service.js";
+} from '../integrations/teyca/teyca-sync.service.js';
+
+const MIRROR_REPORT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 export interface MembersReadiness {
   total: number;
@@ -18,6 +31,10 @@ export interface MembersReadiness {
   withoutMsCounterparty: number;
   /** До 5 телефонов для диагностики (полный список даёт backfill-отчёт). */
   withoutSamples: string[];
+  /** Идентификаторы контрагентов, связанные более чем с одним участником. */
+  duplicateMsCounterparty: number;
+  /** Окончательно failed события member.sync_moysklad этой сети. */
+  failedMoyskladSync: number;
 }
 
 export interface StoresReadiness {
@@ -39,8 +56,15 @@ export interface MirrorReadiness {
   enabled: boolean;
   /** Последний отчёт прохода из system_settings (null — проходов не было). */
   lastSyncReport: TeycaSyncReport | null;
+  /** Карты Тейки, одновременно записанные более чем на одного участника. */
+  duplicateTeycaCards: number;
   /** Расхождение Σ зеркала teycaBalances с балансами счетов (read-only). */
-  drift: { checked: number; mismatchCount: number; mirrorSum: number; balanceSum: number };
+  drift: {
+    checked: number;
+    mismatchCount: number;
+    mirrorSum: number;
+    balanceSum: number;
+  };
 }
 
 export interface LedgerReadiness {
@@ -120,12 +144,14 @@ export class CutoverReadinessService {
       targets = await this.db
         .select({ id: tenantsTable.id, slug: tenantsTable.slug })
         .from(tenantsTable)
-        .where(eq(tenantsTable.status, "active"));
+        .where(eq(tenantsTable.status, 'active'));
     }
     return this.build(targets);
   }
 
-  async build(targets: { id: string; slug: string }[]): Promise<ReadinessReport> {
+  async build(
+    targets: { id: string; slug: string }[],
+  ): Promise<ReadinessReport> {
     const reports: TenantReadiness[] = [];
     for (const target of targets) {
       reports.push(await this.forTenant(target));
@@ -133,7 +159,10 @@ export class CutoverReadinessService {
     return { generatedAt: new Date().toISOString(), tenants: reports };
   }
 
-  async forTenant(tenant: { id: string; slug: string }): Promise<TenantReadiness> {
+  async forTenant(tenant: {
+    id: string;
+    slug: string;
+  }): Promise<TenantReadiness> {
     const blockers: string[] = [];
 
     const membersReady = await this.checkMembers(tenant, blockers);
@@ -160,18 +189,25 @@ export class CutoverReadinessService {
     tenantId: string,
   ): Promise<NightlyCheckReadiness | null> {
     const [row] = await this.db
-      .select({ ok: systemChecks.ok, details: systemChecks.details, ranAt: systemChecks.ranAt })
+      .select({
+        ok: systemChecks.ok,
+        details: systemChecks.details,
+        ranAt: systemChecks.ranAt,
+      })
       .from(systemChecks)
       .where(
         and(
           eq(systemChecks.tenantId, tenantId),
-          eq(systemChecks.kind, "ledger_reconciliation"),
+          eq(systemChecks.kind, 'ledger_reconciliation'),
         ),
       )
       .orderBy(sql`${systemChecks.ranAt} desc`)
       .limit(1);
     if (!row) return null;
-    const details = row.details as { mismatchCount?: number; lotsMismatchCount?: number };
+    const details = row.details as {
+      mismatchCount?: number;
+      lotsMismatchCount?: number;
+    };
     return {
       ok: row.ok,
       ranAt: row.ranAt.toISOString(),
@@ -199,11 +235,47 @@ export class CutoverReadinessService {
         `${without} участников без msCounterpartyId — их продажи не начислятся (прогоните backfill)`,
       );
     }
+    const duplicateResult = (await this.db.execute(sql`
+      select count(*)::int as count from (
+        select external_refs->>'msCounterpartyId' as ms_id
+        from members
+        where tenant_id = ${tenant.id} and external_refs ? 'msCounterpartyId'
+        group by 1 having count(*) > 1
+      ) duplicates
+    `)) as unknown as { rows?: { count: number }[] } | { count: number }[];
+    const duplicateRows = Array.isArray(duplicateResult)
+      ? duplicateResult
+      : (duplicateResult.rows ?? []);
+    const duplicateMsCounterparty = duplicateRows[0]?.count ?? 0;
+    if (duplicateMsCounterparty > 0) {
+      blockers.push(
+        `Дубли msCounterpartyId: ${duplicateMsCounterparty} — один контрагент связан с несколькими участниками, разберите вручную`,
+      );
+    }
+    const [failedSync] = await this.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(outboxEvents)
+      .where(
+        and(
+          eq(outboxEvents.eventType, MEMBER_MOYSKLAD_SYNC_EVENT),
+          eq(outboxEvents.status, 'failed'),
+          sql`${outboxEvents.payload}->>'tenantId' = ${tenant.id}`,
+        ),
+      );
+    const failedMoyskladSync = failedSync?.count ?? 0;
+    if (failedMoyskladSync > 0) {
+      blockers.push(
+        `Есть failed outbox-события member.sync_moysklad: ${failedMoyskladSync} — контрагенты не синхронизированы`,
+      );
+    }
     const samples = await this.db
       .select({ phone: members.phone })
       .from(members)
       .where(
-        and(eq(members.tenantId, tenant.id), sql`not (${members.externalRefs} ? 'msCounterpartyId')`),
+        and(
+          eq(members.tenantId, tenant.id),
+          sql`not (${members.externalRefs} ? 'msCounterpartyId')`,
+        ),
       )
       .limit(5);
     return {
@@ -211,6 +283,8 @@ export class CutoverReadinessService {
       withMsCounterparty: linked,
       withoutMsCounterparty: without,
       withoutSamples: samples.map((s) => s.phone),
+      duplicateMsCounterparty,
+      failedMoyskladSync,
     };
   }
 
@@ -219,9 +293,11 @@ export class CutoverReadinessService {
     blockers: string[],
   ): Promise<StoresReadiness> {
     if (!hasMoyskladToken(tenant.slug)) {
-      blockers.push(`Не задан токен МойСклад для ${tenant.slug} — начисления по чекам невозможны`);
+      blockers.push(
+        `Не задан токен МойСклад для ${tenant.slug} — начисления по чекам невозможны`,
+      );
       return {
-        unavailableReason: "МойСклад token is not configured",
+        unavailableReason: 'МойСклад token is not configured',
         moyskladTotal: 0,
         skippedArchived: 0,
         mapped: 0,
@@ -260,7 +336,7 @@ export class CutoverReadinessService {
         `Склады МойСклад без маппинга в stores: ${readiness.unmapped
           .map((s) => s.name)
           .slice(0, 5)
-          .join(", ")} — запустите POST /v1/moysklad/stores/sync`,
+          .join(', ')} — запустите POST /v1/moysklad/stores/sync`,
       );
     }
     return readiness;
@@ -291,28 +367,97 @@ export class CutoverReadinessService {
       })
       .from(members)
       .innerJoin(accounts, eq(accounts.memberId, members.id))
-      .where(and(eq(members.tenantId, tenant.id), sql`${members.externalRefs} ? 'teycaBalances'`));
+      .where(
+        and(
+          eq(members.tenantId, tenant.id),
+          sql`${members.externalRefs} ? 'teycaBalances'`,
+        ),
+      );
     const drift = {
       checked: driftRow?.checked ?? 0,
       mismatchCount: driftRow?.mismatchCount ?? 0,
       mirrorSum: Math.round(Number(driftRow?.mirrorSum ?? 0)),
       balanceSum: Math.round(Number(driftRow?.balanceSum ?? 0)),
     };
+    const duplicateResult = (await this.db.execute(sql`
+      with card_owners as (
+        select m.id as member_id, k.card_id
+        from members m
+        cross join lateral jsonb_object_keys(m.external_refs->'teycaBalances') as k(card_id)
+        where m.tenant_id = ${tenant.id}
+        union
+        select m.id, m.external_refs->>'teycaUserId'
+        from members m
+        where m.tenant_id = ${tenant.id}
+          and m.external_refs ? 'teycaUserId'
+          and m.external_refs ? 'teycaBalance'
+      ), duplicates as (
+        select card_id from card_owners group by card_id having count(distinct member_id) > 1
+      )
+      select count(*)::int as count from duplicates
+    `)) as unknown as { rows?: { count: number }[] } | { count: number }[];
+    const duplicateRows = Array.isArray(duplicateResult)
+      ? duplicateResult
+      : (duplicateResult.rows ?? []);
+    const duplicateTeycaCards = duplicateRows[0]?.count ?? 0;
+    if (duplicateTeycaCards > 0) {
+      blockers.push(
+        `Дубли карт Тейки: ${duplicateTeycaCards} — одна карта записана на нескольких участников, разберите до переключения`,
+      );
+    }
 
     if (configured && enabled) {
       if (!lastSyncReport) {
-        blockers.push("Ни одного прохода зеркала Тейки — запустите POST /v1/teyca/sync");
-      } else if (lastSyncReport.errors > 0) {
         blockers.push(
-          `Последний проход зеркала завершился с ${lastSyncReport.errors} ошибками — повторите синк`,
+          'Ни одного прохода зеркала Тейки — запустите POST /v1/teyca/sync',
         );
-      } else if (drift.mismatchCount > 0) {
-        blockers.push(
-          `Дрейф зеркала Тейки: ${drift.mismatchCount} счетов расходятся с teycaBalances (Σ ${drift.mirrorSum} против ${drift.balanceSum}) — повторите синк`,
-        );
+      } else {
+        // Reports written before completeness tracking are intentionally unproven.
+        if (lastSyncReport.complete !== true) {
+          blockers.push(
+            'Последний проход зеркала Тейки неполный или сохранён старой версией — нужен полный прогон',
+          );
+        }
+        const duplicateSourceCards =
+          (lastSyncReport as TeycaSyncReport & { duplicateCards?: number })
+            .duplicateCards ?? 0;
+        if (duplicateSourceCards > 0) {
+          blockers.push(
+            `Обнаружено дубликатов карт в источнике Тейки: ${duplicateSourceCards} — перенос требует ручной дедупликации`,
+          );
+        }
+        const ranAtMs = Date.parse(lastSyncReport.ranAt);
+        if (
+          !Number.isFinite(ranAtMs) ||
+          Date.now() - ranAtMs > MIRROR_REPORT_MAX_AGE_MS
+        ) {
+          blockers.push(
+            'Последний отчёт зеркала Тейки устарел — нужен новый полный прогон перед переключением',
+          );
+        }
+        if (lastSyncReport.errors > 0) {
+          blockers.push(
+            `Последний проход зеркала завершился с ${lastSyncReport.errors} ошибками — повторите синк`,
+          );
+        }
+        if (lastSyncReport.skippedPhone > 0) {
+          blockers.push(
+            `Пропущено ${lastSyncReport.skippedPhone} карт с некорректным телефоном — перенос неполный`,
+          );
+        }
+        if (lastSyncReport.passes === 0 || drift.checked === 0) {
+          blockers.push(
+            'Последний проход показывает, что зеркало Тейки пусто — перенос не подтверждён',
+          );
+        }
+        if (drift.mismatchCount > 0) {
+          blockers.push(
+            `Дрейф зеркала Тейки: ${drift.mismatchCount} счетов расходятся с teycaBalances (Σ ${drift.mirrorSum} против ${drift.balanceSum}) — повторите синк`,
+          );
+        }
       }
     }
-    return { configured, enabled, lastSyncReport, drift };
+    return { configured, enabled, lastSyncReport, duplicateTeycaCards, drift };
   }
 
   private async checkLedger(
@@ -320,7 +465,10 @@ export class CutoverReadinessService {
     blockers: string[],
   ): Promise<LedgerReadiness> {
     const reconciliation = await this.ledger.reconciliation(tenant.id);
-    if (reconciliation.mismatchCount > 0 || reconciliation.lotsMismatchCount > 0) {
+    if (
+      reconciliation.mismatchCount > 0 ||
+      reconciliation.lotsMismatchCount > 0
+    ) {
       blockers.push(
         `Reconciliation расходится: ${reconciliation.mismatchCount} счетов ≠ Σ проводок, ` +
           `${reconciliation.lotsMismatchCount} ≠ Σ лотов — разберитесь до переключения`,

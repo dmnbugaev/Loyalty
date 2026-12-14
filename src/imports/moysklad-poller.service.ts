@@ -1,7 +1,7 @@
 import { ConflictException, Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
 import { eq } from "drizzle-orm";
 import { DB, type Db } from "../database/database.module.js";
-import { tenants } from "../database/schema.js";
+import { systemSettings, tenants } from "../database/schema.js";
 import { MoyskladWebhookService } from "./moysklad-webhook.service.js";
 import { MoySkladClient, type MsCounterparty, type MsSaleDocument } from "./moysklad.client.js";
 
@@ -24,8 +24,10 @@ export interface PollReport {
 }
 
 const DEFAULT_INTERVAL_MS = 5 * 60 * 1000;
-/** Первый проход после старта: догоняем то, что случилось, пока сервис лежал. */
+/** Первый проход в истории сети: догоняем недавнее прошлое. */
 const RESTART_CATCHUP_MS = 30 * 60 * 1000;
+/** system_settings key prefix for the persisted per-network walk cursor. */
+const CURSOR_KEY_PREFIX = "moysklad_poller_cursor:";
 
 /**
  * Сети, которые опрашивает poller: MOYSKLAD_POLL_TENANTS со списком slug'ов
@@ -64,8 +66,6 @@ export class MoyskladPollerService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(MoyskladPollerService.name);
   private timer: NodeJS.Timeout | null = null;
   private running = false;
-  /** slug → "YYYY-MM-DD HH:mm:ss" of the last successful pass (MoySklad format). */
-  private readonly cursors = new Map<string, string>();
 
   constructor(
     @Inject(DB) private readonly db: Db,
@@ -148,7 +148,9 @@ export class MoyskladPollerService implements OnModuleInit, OnModuleDestroy {
     const salesStats: PollEntityStats = { processed: 0, skipped: 0, errors: 0 };
     let maxUpdated: string | null = null;
 
-    const since = this.cursors.get(tenant.slug) ?? this.catchupCursor();
+    // Курсор персистентный (system_settings): рестарт не схлопывает окно
+    // восстановления до 30 минут — catchup только для самого первого прохода.
+    const since = (await this.loadCursor(tenant.slug)) ?? this.catchupCursor();
     // Строки updated — «наивное» время аккаунта МойСклад; гоняем их назад
     // verbatim (лексикографический порядок совпадает с хронологией), без
     // пересечения с таймзоной хоста. updatedFrom включительный + идемпотентные
@@ -194,21 +196,49 @@ export class MoyskladPollerService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    // Курсор двигаем только после полного прохода: упавший проход просто
-    // повторит то же окно на следующем тике (идемпотентно).
-    this.cursors.set(tenant.slug, maxUpdated ?? since);
+    // Курсор двигаем и сохраняем только после чистого прохода: любая упавшая
+    // строка держит окно, и следующий тик повторяет его целиком — якоря
+    // идемпотентности (moysklad:<entity>:<id>) поглощают повторы успешных строк.
+    const clean = counterpartyStats.errors === 0 && salesStats.errors === 0;
+    const nextCursor = clean ? (maxUpdated ?? since) : since;
+    if (clean) await this.saveCursor(tenant.slug, nextCursor);
     return {
       slug: tenant.slug,
       counterparties: counterpartyStats,
       sales: salesStats,
-      cursor: maxUpdated ?? since,
+      cursor: nextCursor,
     };
   }
 
+  /** Persisted walk cursor (MoySklad "updated" string), null before the first pass. */
+  private async loadCursor(slug: string): Promise<string | null> {
+    const [row] = await this.db
+      .select({ value: systemSettings.value })
+      .from(systemSettings)
+      .where(eq(systemSettings.key, CURSOR_KEY_PREFIX + slug))
+      .limit(1);
+    const cursor = (row?.value as { cursor?: unknown } | undefined)?.cursor;
+    return typeof cursor === "string" && cursor.length > 0 ? cursor : null;
+  }
+
+  private async saveCursor(slug: string, cursor: string): Promise<void> {
+    await this.db
+      .insert(systemSettings)
+      .values({
+        key: CURSOR_KEY_PREFIX + slug,
+        value: { cursor },
+        description: "Курсор опроса МойСклад (updated) сети — двигается только после чистого прохода",
+      })
+      .onConflictDoUpdate({
+        target: systemSettings.key,
+        set: { value: { cursor }, updatedAt: new Date() },
+      });
+  }
+
   /**
-   * Первый проход после старта. UTC-время, записанное как наивное, сдвигает
-   * окно назад на часовой пояс аккаунта — в безопасную сторону (догоняем
-   * лишнее, идемпотентность съедает повторы).
+   * Самый первый проход сети (сохранённого курсора ещё нет). UTC-время,
+   * записанное как наивное, сдвигает окно назад на часовой пояс аккаунта —
+   * в безопасную сторону (догоняем лишнее, идемпотентность съедает повторы).
    */
   private catchupCursor(): string {
     return toMoySkladTime(new Date(Date.now() - RESTART_CATCHUP_MS));

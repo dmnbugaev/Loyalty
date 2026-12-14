@@ -362,21 +362,24 @@ export class OpsController {
       dto.accountId,
     );
     assertTenantAccess(actor, tenantId);
-    const entry = await this.ledger.adjust({
+    const { entry, replay } = await this.ledger.adjust({
       tenantId,
       accountId,
       employeeId: actor.id,
       points: dto.points,
       reason: dto.reason,
+      idempotencyKey: dto.idempotencyKey ?? null,
     });
-    this.audit.record({
-      actor,
-      tenantId,
-      action: 'ops.adjustment',
-      entityType: 'ledger_entry',
-      entityId: entry.id,
-      details: { points: dto.points, reason: dto.reason },
-    });
+    if (!replay) {
+      this.audit.record({
+        actor,
+        tenantId,
+        action: 'ops.adjustment',
+        entityType: 'ledger_entry',
+        entityId: entry.id,
+        details: { points: dto.points, reason: dto.reason },
+      });
+    }
     return entry;
   }
 

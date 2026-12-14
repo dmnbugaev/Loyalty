@@ -456,8 +456,9 @@ POST /v1/moysklad/stores/sync   { "tenantId?", "dryRun"?: true }
 
 ```
 POST /v1/teyca/sync   { "maxPasses"?: 200 }   // ручной прогон (можно ограниченный)
-→ 200 { "ranAt", "durationMs", "passes", "membersCreated", "openingGiven",
-        "adjusted", "unchanged", "skippedPhone", "errors", "errorSamples": [] }
+→ 200 { "ranAt", "durationMs", "passes", "sourceSize", "complete", "duplicateCards",
+        "membersCreated", "openingGiven", "adjusted", "reconciled", "staleCardsRemoved",
+        "unchanged", "skippedPhone", "errors", "errorSamples": [] }
 → 409 прогон уже выполняется
 ```
 
@@ -472,19 +473,22 @@ POST /v1/teyca/sync   { "maxPasses"?: 200 }   // ручной прогон (мо
 GET /v1/cutover/readiness?tenantId=<uuid>   // своя сеть; super_admin без tenantId — все активные
 → 200 { "generatedAt", "tenants": [ {
         "tenantId", "slug", "ready", "blockers": [ ... ],
-        "members":    { "total", "withMsCounterparty", "withoutMsCounterparty", "withoutSamples": [] },
+        "members":    { "total", "withMsCounterparty", "withoutMsCounterparty", "withoutSamples": [],
+                        "duplicateMsCounterparty": 0, "failedMoyskladSync": 0 },
         "stores":     { "moyskladTotal", "skippedArchived", "mapped", "unmapped": [ { "id", "name" } ] },
         "mirror":     { "configured", "enabled", "lastSyncReport": { ... } | null,
+                        "duplicateTeycaCards": 0,
                         "drift": { "checked", "mismatchCount", "mirrorSum", "balanceSum" } },
         "ledger":     { "accountsChecked", "mismatchCount", "lotsMismatchCount" } } ] }
 ```
 
 Агрегирует пред-flight проверки дня X (читает БД и МойСклад, ничего не
 меняет): участники без `msCounterpartyId` (их продажи poller пропустит),
-склады МойСклад без маппинга в `stores`, свежесть и дрейф зеркала Тейки
-(пока `TEYCA_SYNC_ENABLED` включён), reconciliation ledger. `ready=true` —
-все блокеры закрыты; после cutover дрейф от замороженного зеркала не
-считается блокером. Runbook перехода — `docs/operations/CUTOVER-2026-12.md`.
+склады МойСклад без маппинга в `stores`, полноту, свежесть (не старше 24 ч)
+и дрейф зеркала Тейки (пока `TEYCA_SYNC_ENABLED` включён), failed outbox-события связи контрагентов
+и reconciliation ledger. `ready=true` — все блокеры закрыты; после cutover
+дрейф от замороженного зеркала не считается блокером. Runbook перехода —
+`docs/operations/CUTOVER-2026-12.md`.
 
 ### Управление подписками вебхуков (админ)
 

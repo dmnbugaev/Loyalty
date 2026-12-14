@@ -47,7 +47,9 @@ install -m 755 deploy/post-receive /home/admin/repos/loyalty.git/hooks/post-rece
 
 ```bash
 # sudoers: admin может рестартовать только loyalty
-echo 'admin ALL=(root) NOPASSWD: /bin/systemctl restart loyalty.service' \
+# (путь /usr/bin/systemctl — как в bootstrap.sh; sudo сопоставляет
+# канонический путь из secure_path, /bin/systemctl не совпадёт)
+echo 'admin ALL=(root) NOPASSWD: /usr/bin/systemctl restart loyalty.service' \
   | sudo tee /etc/sudoers.d/loyalty-deploy
 ```
 
@@ -60,8 +62,13 @@ TELEGRAM_BOT_TOKEN_PROHOOK/BUNKER (токены действующих бото�
 WEBSITE_API_TOKEN_PROHOOK/BUNKER (совпадают с теми, что будут в `.env`
 сайтов и MiniApp-серверов), MOYSKLAD_TOKEN_*, MOYSKLAD_WEBHOOK_SECRET_*,
 MOYSKLAD_WEBHOOK_URL_BASE_BUNKER=https://loyalty.бункер-табак.рф,
-MOYSKLAD_WEBHOOK_URL_BASE_PROHOOK=https://loyalty.прохук.рф, APP_PORT=3100
-(nginx проксирует на 127.0.0.1:3100).
+MOYSKLAD_WEBHOOK_URL_BASE_PROHOOK=https://loyalty.прохук.рф, PORT=3100
+(приложение читает именно `PORT` — src/main.ts; nginx проксирует на
+127.0.0.1:3100, health-check в post-receive тоже берёт `PORT`).
+
+POSTGRES_PORT (порт docker-PG на 127.0.0.1) должен быть свободен на хосте —
+на vapeserver 5432 может быть занят чужим PostgreSQL — и совпадать с портом
+в DATABASE_URL. Проверка до bootstrap: `ss -ltn | grep 5432`.
 
 ## 4. Первый деплой и сиды
 
@@ -70,10 +77,12 @@ git remote add vapeserver vapeserver:repos/loyalty.git  # локально
 git push vapeserver main                                    # хук поднимет всё
 ```
 
-Сиды (один раз, идемпотентные):
+Сиды (один раз, идемпотентные). Скрипты читают `DATABASE_URL` из окружения
+и сами `.env` НЕ загружают — сначала source:
 
 ```bash
 cd /var/www/Loyalty
+set -a; . ./.env; set +a
 node scripts/seed-loyalty.mjs                 # tenants prohook/bunker + правила
 node scripts/seed-admin.mjs -- --login <login> --password '...'
 ```
@@ -116,7 +125,8 @@ curl -fsS https://loyalty.xn--j1ahceql.xn--p1ai/health
 Ежедневный pg_dump через контейнер compose (формат `-Fc`), ротация
 14 дневных + 8 воскресных копий, опциональная офсайт-копия на myserver.
 
-**Установка (один раз):**
+**Установка (один раз):** (предусловия — admin в группе docker и каталог
+`/var/backups/loyalty` — уже делает `bootstrap.sh`)
 
 ```bash
 sudo install -m 755 deploy/backup-loyalty.sh /usr/local/bin/backup-loyalty.sh
@@ -164,7 +174,24 @@ sudo systemctl start loyalty && curl -fsS localhost:3100/health
 Теряется до суток данных; для до-минутного восстановления нужен
 wal-archiving — заведём позже, если потребуется.
 
-## 9. Мониторинг
+## 9. Откат
+
+Порядок деплоя в post-receive: build → **миграции → рестарт**. Миграции
+Drizzle идут только вперёд (down-миграций нет), поэтому:
+
+- **Код** откатывается повторным деплоем предыдущей ревизии:
+  `git revert <bad> && git push vapeserver main` — хук пересоберёт и
+  рестартует как обычно. Миграции при этом НЕ откатываются: схема должна
+  быть обратно совместима хотя бы на одну версию кода назад (expand-only:
+  новые колонки nullable/default, удаления — отдельным релизом после
+  стабилизации).
+- **Данные** (если миграция/релиз испортил данные) — восстановление из
+  дампа по §8; потеря — с момента последнего ночного бэкапа.
+- Если health-check после рестарта упал, post-receive завершится ошибкой,
+  но сервис останется в crash-loop: смотреть `journalctl -u loyalty -n 50`,
+  чинить и пушить фикс (или откат по пункту выше).
+
+## 10. Мониторинг
 
 Приложение само делает ночную сверку ledger (04:00, после бэкапа):
 балансы = Σ проводок = Σ активных лотов по каждой сети. Результат —

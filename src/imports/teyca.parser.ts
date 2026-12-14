@@ -35,12 +35,28 @@ function cellText(value: unknown): string {
   return "";
 }
 
-function parseBalance(value: unknown): number {
-  const text = cellText(value).replace(/\s/g, "").replace(",", ".");
-  if (text === "") return 0;
-  const parsed = Number.parseFloat(text);
-  if (!Number.isFinite(parsed)) return 0;
-  return Math.max(0, Math.trunc(parsed));
+/**
+ * Strict balance parsing for migration: a missing, non-numeric, fractional or
+ * negative balance is an explicit per-row error — never silently coerced to 0
+ * and never truncated (ADR 0005 stores points as integers).
+ */
+function parseBalance(value: unknown): { balance: number; error?: string } {
+  const rawText = cellText(value).trim();
+  if (rawText === "") {
+    return { balance: 0, error: "баланс не указан (пустая ячейка)" };
+  }
+  const text = rawText.replace(/\s/g, "").replace(",", ".");
+  const parsed = Number(text);
+  if (!Number.isFinite(parsed)) {
+    return { balance: 0, error: `некорректный баланс «${rawText}»` };
+  }
+  if (!Number.isInteger(parsed)) {
+    return { balance: 0, error: `дробный баланс «${rawText}» — баллы должны быть целыми` };
+  }
+  if (parsed < 0) {
+    return { balance: 0, error: `отрицательный баланс «${rawText}»` };
+  }
+  return { balance: parsed };
 }
 
 export async function parseTeycaXlsx(buffer: Buffer): Promise<ImportRow[]> {
@@ -68,6 +84,11 @@ export async function parseTeycaXlsx(buffer: Buffer): Promise<ImportRow[]> {
     );
   }
   const balanceCol = matchColumn(headers, ["балл", "бонус", "balance", "остаток"]);
+  if (balanceCol < 0) {
+    throw new UnprocessableEntityException(
+      "В файле не найдена колонка с балансом баллов — проверьте, что это выгрузка клиентов Тейки",
+    );
+  }
   const lastCol = matchColumn(headers, ["фамилия", "lastname", "фамили"]);
   const firstCol = matchColumn(headers, ["имя", "firstname", "имени"]);
   const middleCol = matchColumn(headers, ["отчество"]);
@@ -87,9 +108,12 @@ export async function parseTeycaXlsx(buffer: Buffer): Promise<ImportRow[]> {
 
     // Excel stores phone numbers as numbers — restore integer text.
     const phone = phoneValue.replace(/\.0$/, "");
+    const balance = parseBalance(read(balanceCol));
     rows.push({
       phone,
-      balance: parseBalance(read(balanceCol)),
+      balance: balance.balance,
+      parseError: balance.error,
+      sourceRow: i,
       lastName: cellText(read(lastCol)).trim() || null,
       firstName: cellText(read(firstCol)).trim() || null,
       middleName: cellText(read(middleCol)).trim() || null,

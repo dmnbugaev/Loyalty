@@ -221,6 +221,16 @@ export class AdjustDto {
   @MinLength(5)
   @Length(5, 500)
   reason!: string;
+
+  /**
+   * Deterministic key for scripted corrections (e.g. the Bunker
+   * reconciliation): a retried or concurrent request replays the existing
+   * entry instead of applying the delta twice.
+   */
+  @IsOptional()
+  @IsString()
+  @Length(8, 128)
+  idempotencyKey?: string;
 }
 
 export class CancelRedemptionDto {

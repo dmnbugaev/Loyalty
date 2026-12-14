@@ -32,6 +32,22 @@ async function login(app: INestApplication<App>, loginName: string): Promise<str
 }
 
 /**
+ * Управляемое состояние стаба: сценариям нужны отказ follow-up pull'а и
+ * пустой список контрагентов, а курсорным тестам — перехваченные URL.
+ */
+const stubState = {
+  listCounterparties: true,
+  counterpartyPull: "ok" as "ok" | "garbage",
+  requestedUrls: [] as string[],
+};
+
+function resetStubState(): void {
+  stubState.listCounterparties = true;
+  stubState.counterpartyPull = "ok";
+  stubState.requestedUrls = [];
+}
+
+/**
  * Мок MoySklad JSON API: списки по updatedFrom возвращают по одной строке —
  * контрагента из бонусной программы и розничную продажу на него.
  */
@@ -41,10 +57,33 @@ function moyskladStub(): (url: string, init?: { headers: Record<string, string> 
   text: () => Promise<string>;
 }> {
   return async (url, init) => {
+    stubState.requestedUrls.push(url);
     if (init?.headers.Authorization !== TOKEN) {
       return { ok: false, status: 401, text: async () => "unauthorized" };
     }
+    // Follow-up pull одного контрагента (ретрай «продажа раньше участника»).
+    if (url.includes("/entity/counterparty/")) {
+      if (stubState.counterpartyPull === "garbage") {
+        // Битое тело: JSON.parse падает внутри клиента — строка прохода в ошибку.
+        return { ok: true, status: 200, text: async () => "not-json" };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            id: CP_UUID,
+            updated: UPDATED,
+            name: "Смирнов Алексей",
+            actualMobilePhone: "+7 927 100-20-30",
+            bonusProgram: { meta: { href: "x" } },
+          }),
+      };
+    }
     if (url.includes("/entity/counterparty?")) {
+      if (!stubState.listCounterparties) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ rows: [] }) };
+      }
       return {
         ok: true,
         status: 200,
@@ -111,6 +150,10 @@ describe("MoySklad poller (e2e)", () => {
 
   beforeEach(async () => {
     await truncateAll();
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    await client`delete from system_settings where key like 'moysklad_poller_cursor:%'`;
+    await client.end();
+    resetStubState();
     app.get(RateLimitService).reset();
 
     const tenants = app.get(TenantsService);
@@ -180,6 +223,107 @@ describe("MoySklad poller (e2e)", () => {
       where idempotency_key = ${`moysklad:retaildemand:${SALE_UUID}`}`;
     expect(again[0].n).toBe("1");
     await checker.end();
+  });
+
+  it("persists the cursor in system_settings and resumes from it (restart-safe)", async () => {
+    const poller = app.get(MoyskladPollerService);
+    await poller.pollOnce();
+
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    const rows = await client`
+      select value from system_settings where key = 'moysklad_poller_cursor:bunker'`;
+    expect(rows).toHaveLength(1);
+    expect((rows[0].value as { cursor: string }).cursor).toBe(UPDATED);
+
+    // Следующий проход — как и процесс после рестарта — стартует от
+    // сохранённого курсора, а не от 30-минутного catchup.
+    stubState.requestedUrls = [];
+    await poller.pollOnce();
+    const counterpartyCalls = stubState.requestedUrls.filter((url) =>
+      url.includes("/entity/counterparty?"),
+    );
+    expect(counterpartyCalls).toHaveLength(1);
+    expect(counterpartyCalls[0]).toContain(encodeURIComponent(`updated>=${UPDATED}`));
+    await client.end();
+  });
+
+  it("a transient row failure holds the cursor — the retry accrues exactly once", async () => {
+    // Контрагента нет в списке (его окно курсор уже прошёл), а follow-up
+    // pull первого прохода отдаёт битый ответ — строка продажи падает.
+    stubState.listCounterparties = false;
+    stubState.counterpartyPull = "garbage";
+    const poller = app.get(MoyskladPollerService);
+
+    const failed = await poller.pollOnce();
+    const failedBunker = failed.tenants.find((t) => t.slug === "bunker")!;
+    expect(failedBunker.sales.errors).toBe(1);
+    expect(failedBunker.sales.processed).toBe(0);
+
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    const cursorRows = await client`
+      select count(*)::int as n from system_settings
+      where key = 'moysklad_poller_cursor:bunker'`;
+    // Курсор не сохранён — то же окно будет повторено на следующем проходе.
+    expect(cursorRows[0].n).toBe(0);
+
+    // Следующий проход: pull исправился, участник заводится по пути
+    // «продажа раньше контрагента», начисление проходит ровно один раз.
+    stubState.counterpartyPull = "ok";
+    const retried = await poller.pollOnce();
+    const retriedBunker = retried.tenants.find((t) => t.slug === "bunker")!;
+    expect(retriedBunker.sales.errors).toBe(0);
+    expect(retriedBunker.sales.processed).toBe(1);
+
+    const members = await client`
+      select id from members where external_refs->>'msCounterpartyId' = ${CP_UUID}`;
+    expect(members).toHaveLength(1);
+    const entries = await client`
+      select points from ledger_entries
+      where idempotency_key = ${`moysklad:retaildemand:${SALE_UUID}`}`;
+    expect(entries).toHaveLength(1);
+    expect(entries[0].points).toBe(100);
+    await client.end();
+  });
+
+  it("sale without a mapped store holds the cursor; after mapping the retry accrues exactly once", async () => {
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    // Магазин из beforeEach пока НЕ замаплен на склад МойСклад.
+    await client`update stores set external_id = null`;
+    const poller = app.get(MoyskladPollerService);
+
+    // Первый проход: продажа ретраибельна (не skip), курсор не сохраняется.
+    const failed = await poller.pollOnce();
+    const failedBunker = failed.tenants.find((t) => t.slug === "bunker")!;
+    expect(failedBunker.sales.errors).toBe(1);
+    expect(failedBunker.sales.processed).toBe(0);
+    expect(failedBunker.sales.skipped).toBe(0);
+    const cursorRows = await client`
+      select count(*)::int as n from system_settings
+      where key = 'moysklad_poller_cursor:bunker'`;
+    expect(cursorRows[0].n).toBe(0);
+    const entriesBefore = await client`select count(*)::int as n from ledger_entries`;
+    expect(entriesBefore[0].n).toBe(0);
+
+    // Маппинг появился (stores/sync или ручная привязка) — ретрай начисляет.
+    await client`update stores set external_id = ${STORE_UUID}`;
+    const retried = await poller.pollOnce();
+    const retriedBunker = retried.tenants.find((t) => t.slug === "bunker")!;
+    expect(retriedBunker.sales.processed).toBe(1);
+    expect(retriedBunker.sales.errors).toBe(0);
+    const entries = await client`
+      select points from ledger_entries
+      where idempotency_key = ${`moysklad:retaildemand:${SALE_UUID}`}`;
+    expect(entries).toHaveLength(1);
+    expect(entries[0].points).toBe(100);
+
+    // Повтор того же окна — replay, дубля проводки нет.
+    const replay = await poller.pollOnce();
+    expect(replay.tenants.find((t) => t.slug === "bunker")!.sales.processed).toBe(0);
+    const entriesAfter = await client`
+      select count(*)::int as n from ledger_entries
+      where idempotency_key = ${`moysklad:retaildemand:${SALE_UUID}`}`;
+    expect(entriesAfter[0].n).toBe(1);
+    await client.end();
   });
 
   it("manual admin trigger answers with a report", async () => {

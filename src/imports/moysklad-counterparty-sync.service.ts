@@ -10,12 +10,11 @@ import {
   MoySkladClient,
   type MsCounterparty,
 } from "./moysklad.client.js";
+import { linkMsCounterpartyTx, type MsCounterpartyLinkOutcome } from "./ms-counterparty-link.js";
 
 /** Transaction handle type of the Drizzle database (what db.transaction passes). */
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
-/** Members without msCounterpartyId are linked to existing counterparties in chunks of this size. */
-const BACKFILL_LINK_CHUNK = 500;
 /** Counterparty creations per backfill run — resumable, so runs stay bounded. */
 export const BACKFILL_CREATE_LIMIT_DEFAULT = 2000;
 /** Stop creating after this many consecutive API failures (MoySklad outage). */
@@ -116,7 +115,7 @@ export class MoyskladCounterpartySyncService {
       lastName: member.lastName,
       firstName: member.firstName,
     });
-    await this.linkMember(member.id, counterparty.id);
+    await this.linkMember(payload.tenantId, member.id, counterparty.id);
     this.logger.log(
       `member ${member.id} (${member.phone}) → MoySklad counterparty ${counterparty.id}`,
     );
@@ -151,27 +150,28 @@ export class MoyskladCounterpartySyncService {
     });
   }
 
-  /** Writes the link into externalRefs, keeping the other keys (teyca*). */
-  private async linkMember(memberId: string, msCounterpartyId: string): Promise<void> {
-    const updated = await this.db
-      .update(members)
-      .set({
-        // ::text — без явного каста Postgres не выводит тип параметра внутри
-        // jsonb_build_object ("could not determine data type of parameter").
-        externalRefs: sql`${members.externalRefs} || jsonb_build_object('msCounterpartyId', ${msCounterpartyId}::text)`,
-        updatedAt: new Date(),
-      })
-      // Guard against a concurrent writer: link only when still absent.
-      .where(
-        and(
-          eq(members.id, memberId),
-          sql`${members.externalRefs}->>'msCounterpartyId' is null`,
-        ),
-      )
-      .returning({ id: members.id });
-    if (updated.length === 0) {
+  /**
+   * Writes the link into externalRefs, keeping the other keys (teyca*).
+   * Goes through the shared advisory lock (ms-counterparty-link.ts) so the
+   * push serializes with the webhook intake and the backfill: a counterparty
+   * already owned by ANOTHER member is a conflict — never an overwrite.
+   */
+  private async linkMember(
+    tenantId: string,
+    memberId: string,
+    msCounterpartyId: string,
+  ): Promise<MsCounterpartyLinkOutcome> {
+    const outcome = await this.db.transaction((tx) =>
+      linkMsCounterpartyTx(tx, tenantId, memberId, msCounterpartyId),
+    );
+    if (outcome === "conflict") {
+      this.logger.warn(
+        `member ${memberId}: counterparty ${msCounterpartyId} already belongs to another member — manual resolution needed`,
+      );
+    } else if (outcome === "already_linked") {
       this.logger.debug(`member ${memberId}: msCounterpartyId already linked by another writer`);
     }
+    return outcome;
   }
 
   /* ---------------------------------------------------------------- */
@@ -237,25 +237,23 @@ export class MoyskladCounterpartySyncService {
     const matched = pending.filter((row) => byPhone.has(row.phone));
     report.linked = matched.length;
     if (!dryRun) {
-      for (let start = 0; start < matched.length; start += BACKFILL_LINK_CHUNK) {
-        const chunk = matched.slice(start, start + BACKFILL_LINK_CHUNK);
-        await this.db.transaction(async (tx) => {
-          for (const row of chunk) {
-            await tx
-              .update(members)
-              .set({
-                // ::text — Postgres не выводит тип параметра внутри jsonb_build_object.
-                externalRefs: sql`${members.externalRefs} || jsonb_build_object('msCounterpartyId', ${byPhone.get(row.phone)}::text)`,
-                updatedAt: new Date(),
-              })
-              .where(
-                and(
-                  eq(members.id, row.id),
-                  sql`${members.externalRefs}->>'msCounterpartyId' is null`,
-                ),
-              );
-          }
-        });
+      // One small transaction per link: each takes the shared advisory lock
+      // (released at commit), so a big run never pressures the lock table
+      // (max_locks_per_transaction) and every write re-checks ownership —
+      // a counterparty already linked to ANOTHER member is a conflict, not
+      // an overwrite.
+      for (const row of matched) {
+        const msId = byPhone.get(row.phone) as string;
+        const outcome = await this.db.transaction((tx) =>
+          linkMsCounterpartyTx(tx, tenant.id, row.id, msId),
+        );
+        if (outcome === "conflict") {
+          report.linked -= 1;
+          report.errors += 1;
+          const message = `${row.phone}: контрагент ${msId} уже привязан к другому участнику`;
+          if (report.errorSamples.length < 20) report.errorSamples.push(message);
+          this.logger.warn(`backfill ${tenant.slug}: ${message}`);
+        }
       }
     }
 
@@ -277,9 +275,19 @@ export class MoyskladCounterpartySyncService {
           phone: row.phone,
           bonusProgramHref,
         });
-        await this.linkMember(row.id, created.id);
-        report.created += 1;
+        const outcome = await this.linkMember(tenant.id, row.id, created.id);
         consecutiveErrors = 0;
+        if (outcome === "conflict") {
+          // The counterparty exists in MoySklad but the link was refused:
+          // the member stays unlinked, so it must NOT count as created —
+          // otherwise remainingWithoutLink would silently drop it.
+          report.errors += 1;
+          const message = `${row.phone}: контрагент ${created.id} уже привязан к другому участнику`;
+          if (report.errorSamples.length < 20) report.errorSamples.push(message);
+          this.logger.warn(`backfill ${tenant.slug}: ${message}`);
+        } else {
+          report.created += 1;
+        }
       } catch (error) {
         report.errors += 1;
         consecutiveErrors += 1;

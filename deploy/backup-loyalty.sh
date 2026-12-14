@@ -21,10 +21,11 @@ BACKUP_REMOTE="${BACKUP_REMOTE:-}"
 DAILY_KEEP_DAYS=14
 WEEKLY_KEEP_DAYS=56   # 8 Sundays
 
-exec 9>/run/lock/loyalty-backup.lock
-flock -n 9 || { echo "backup already running, skipping"; exit 0; }
-
+# Lock lives in BACKUP_DIR: the unit runs as User=admin and cannot create
+# files in /run/lock (root:lock). bootstrap.sh pre-creates BACKUP_DIR.
 mkdir -p "$BACKUP_DIR"
+exec 9>"$BACKUP_DIR/.lock"
+flock -n 9 || { echo "backup already running, skipping"; exit 0; }
 stamp="$(date +%Y%m%d-%H%M)"
 file="$BACKUP_DIR/loyalty-$stamp.dump"
 

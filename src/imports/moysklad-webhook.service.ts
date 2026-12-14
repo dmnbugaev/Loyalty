@@ -24,6 +24,15 @@ export interface WebhookReport {
 }
 
 /**
+ * Retryable intake condition (store not mapped, account missing, member
+ * resolution lag after a valid bonus-program counterparty): NOT a terminal
+ * skip. The poller counts the throw as a row error and holds the cursor, so
+ * the document is retried after the configuration/state is fixed; the
+ * webhook report surfaces it in `errors` instead of a silent `skipped`.
+ */
+export class RetryableSyncError extends Error {}
+
+/**
  * Incoming MoySklad webhooks (ADR 0008). MoySklad notifies with entity
  * metadata only, so every event is followed by a pull of the full object.
  * Registrations create members automatically (the flow Teyka provided);
@@ -161,6 +170,14 @@ export class MoyskladWebhookService {
       externalRefs: { msCounterpartyId: row.id },
       raw: row as unknown as Record<string, unknown>,
     });
+    if (result.outcome === "conflict") {
+      // Телефон/msCounterpartyId уже принадлежит другой записи — ручное
+      // разрешение (дубль контрагента/участника). Ретраибельно: poller
+      // держит курсор, вебхук считает в errors — никогда не clean skip.
+      throw new RetryableSyncError(
+        `sync ${tenant.slug}: counterparty ${row.id} conflicts with member ${result.memberId} (manual resolution needed)`,
+      );
+    }
     return result.outcome === "imported" ? `member ${result.memberId} registered` : "skipped (exists)";
   }
 
@@ -211,30 +228,45 @@ export class MoyskladWebhookService {
       .where(and(eq(stores.tenantId, tenant.id), eq(stores.externalId, storeUuid)))
       .limit(1);
     if (!store) {
-      this.logger.warn(`sync ${tenant.slug}: store ${storeUuid} not mapped to Loya`);
-      return "skipped (store not mapped)";
+      // Маппинг складов — конфигурация, её чинят (stores/sync, ручная
+      // привязка): документ обязан дождаться ретрая, а не потеряться skip'ом.
+      throw new RetryableSyncError(`sync ${tenant.slug}: store ${storeUuid} not mapped to Loya`);
     }
 
     const agentUuid = uuidFromHref(doc.agent?.meta?.href);
     if (!agentUuid) return "skipped (no counterparty on the document)";
-    const [member] = await this.db
-      .select({ id: members.id })
-      .from(members)
-      .where(
-        and(
-          eq(members.tenantId, tenant.id),
-          sql`${members.externalRefs}->>'msCounterpartyId' = ${agentUuid}`,
-        ),
-      )
-      .limit(1);
-    if (!member) return "skipped (counterparty is not a member)";
+    let member = await this.findMemberByCounterparty(tenant.id, agentUuid);
+    if (!member) {
+      // Продажа пришла раньше своего контрагента (переупорядочивание вебхуков
+      // или строка старше курсора poller'а): подтягиваем контрагента и гоняем
+      // тот же intake по флагу бонусной программы/телефону, затем повторяем
+      // резолюцию один раз. Не-бонусный/бестелефонный/исчезнувший контрагент —
+      // терминальный skip; валидный контрагент, не резолвящийся в участника
+      // (гонка связи, дубль), — ретраибельная ошибка, окно должно повториться.
+      const row = await this.moysklad.counterpartyById(tenant.slug, agentUuid);
+      const hasPhone = Boolean((row?.actualMobilePhone ?? row?.phone ?? "").trim());
+      if (!row || !row.bonusProgram || !hasPhone) {
+        return "skipped (counterparty is not a member)";
+      }
+      await this.syncCounterpartyRow(tenant, row);
+      member = await this.findMemberByCounterparty(tenant.id, agentUuid);
+      if (!member) {
+        throw new RetryableSyncError(
+          `sync ${tenant.slug}: counterparty ${agentUuid} is in the bonus program but resolves to no member`,
+        );
+      }
+    }
 
     const [account] = await this.db
       .select({ id: accounts.id })
       .from(accounts)
       .where(eq(accounts.memberId, member.id))
       .limit(1);
-    if (!account) return "skipped (no account)";
+    if (!account) {
+      // Аккаунт заводится вместе с участником; его отсутствие — чинимый
+      // рассинхрон (незавершённый backfill), не повод терять продажу.
+      throw new RetryableSyncError(`sync ${tenant.slug}: member ${member.id} has no account`);
+    }
 
     // Automatic receipt discount (ADR 0016) runs BEFORE the accrual, so
     // points are earned on the price the customer actually pays. A failed
@@ -265,6 +297,24 @@ export class MoyskladWebhookService {
     });
     if (result.replay) return "skipped (already accrued)";
     return `accrued ${result.points}`;
+  }
+
+  /** Member linked to the MoySklad counterparty uuid, if any. */
+  private async findMemberByCounterparty(
+    tenantId: string,
+    msCounterpartyId: string,
+  ): Promise<{ id: string } | undefined> {
+    const [member] = await this.db
+      .select({ id: members.id })
+      .from(members)
+      .where(
+        and(
+          eq(members.tenantId, tenantId),
+          sql`${members.externalRefs}->>'msCounterpartyId' = ${msCounterpartyId}`,
+        ),
+      )
+      .limit(1);
+    return member;
   }
 }
 

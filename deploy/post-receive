@@ -40,8 +40,21 @@ while read -r oldrev newrev refname; do
   echo "post-receive: restart loyalty.service"
   sudo systemctl restart loyalty.service
   sleep 3
-  systemctl is-active loyalty.service
-  curl -fsS "http://127.0.0.1:${PORT:-3100}/health" >/dev/null \
-    && echo "post-receive: health OK" \
-    || { echo "post-receive: HEALTH FAILED — журнал: journalctl -u loyalty -n 50"; exit 1; }
+  systemctl is-active --quiet loyalty.service \
+    || { echo "post-receive: сервис не активен — journalctl -u loyalty -n 50"; exit 1; }
+  # Старт может занять больше 3 с (env-валидация, первый коннект к PG):
+  # ждём health до ~30 с, прежде чем признать деплой неудачным.
+  HEALTH_URL="http://127.0.0.1:${PORT:-3100}/health"
+  ok=""
+  for _ in 1 2 3 4 5 6; do
+    curl -fsS --max-time 5 "$HEALTH_URL" >/dev/null && { ok=1; break; }
+    sleep 5
+  done
+  if [ -n "$ok" ]; then
+    echo "post-receive: health OK"
+  else
+    echo "post-receive: HEALTH FAILED ($HEALTH_URL) — журнал: journalctl -u loyalty -n 50"
+    echo "post-receive: откат кода — см. deploy/README.md §9 (миграции не откатываются)"
+    exit 1
+  fi
 done

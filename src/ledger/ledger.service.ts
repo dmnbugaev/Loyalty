@@ -123,6 +123,11 @@ export interface AdjustInput {
   /** Signed non-zero delta. */
   points: number;
   reason: string;
+  /**
+   * Deterministic key for scripted corrections: a retried or concurrent
+   * request replays the existing entry instead of applying the delta twice.
+   */
+  idempotencyKey?: string | null;
 }
 
 /** Basket line persisted on a purchase (see purchases.basket). */
@@ -1418,35 +1423,74 @@ export class LedgerService {
     return row;
   }
 
-  async adjust(input: AdjustInput): Promise<LedgerEntryDto> {
+  /**
+   * Manual balance correction. With an idempotency key the call is safe to
+   * retry or run concurrently: the replay check sits INSIDE the account
+   * lock (same pattern as accrue), and the partial unique index on
+   * ledger_entries.idempotency_key is the last line of defence for races
+   * that never serialize on this account. A replay only honours an entry
+   * that IS this correction (type/tenant/account/points/reason) — a key
+   * reused with a different payload is a 409, never a silent replay.
+   */
+  async adjust(
+    input: AdjustInput,
+  ): Promise<{ entry: LedgerEntryDto; replay: boolean }> {
     if (!Number.isInteger(input.points) || input.points === 0) {
       throw new UnprocessableEntityException(
         'points must be a non-zero integer',
       );
     }
-    return this.db.transaction(async (tx) => {
-      const account = await this.lockAccount(
-        tx,
-        input.accountId,
-        input.tenantId,
-      );
-      if (account.balancePoints + input.points < 0) {
+    try {
+      return await this.db.transaction(async (tx) => {
+        const account = await this.lockAccount(
+          tx,
+          input.accountId,
+          input.tenantId,
+        );
+        if (input.idempotencyKey) {
+          const existing = await this.entryByIdempotencyKey(
+            input.idempotencyKey,
+            tx,
+          );
+          if (existing) {
+            assertAdjustmentReplay(existing, input);
+            return { entry: toEntryDto(existing), replay: true };
+          }
+        }
+        if (account.balancePoints + input.points < 0) {
+          throw new ConflictException(
+            'Adjustment would make the balance negative',
+          );
+        }
+        const entry = await this.insertEntry(tx, {
+          tenantId: input.tenantId,
+          accountId: account.id,
+          entryType: 'adjustment',
+          points: input.points,
+          balanceBefore: account.balancePoints,
+          employeeId: input.employeeId,
+          source: 'admin_panel',
+          reason: input.reason,
+          idempotencyKey: input.idempotencyKey ?? null,
+        });
+        return { entry: toEntryDto(entry), replay: false };
+      });
+    } catch (error) {
+      if (
+        input.idempotencyKey &&
+        uniqueViolationConstraint(error) === 'ledger_entries_idempotency_key'
+      ) {
+        const existing = await this.entryByIdempotencyKey(input.idempotencyKey);
+        if (existing) {
+          assertAdjustmentReplay(existing, input);
+          return { entry: toEntryDto(existing), replay: true };
+        }
         throw new ConflictException(
-          'Adjustment would make the balance negative',
+          'Idempotency key was already used with a different payload',
         );
       }
-      const entry = await this.insertEntry(tx, {
-        tenantId: input.tenantId,
-        accountId: account.id,
-        entryType: 'adjustment',
-        points: input.points,
-        balanceBefore: account.balancePoints,
-        employeeId: input.employeeId,
-        source: 'admin_panel',
-        reason: input.reason,
-      });
-      return toEntryDto(entry);
-    });
+      throw error;
+    }
   }
 
   /**
@@ -2244,6 +2288,32 @@ export class LedgerService {
       )
       .limit(1);
     return row ?? null;
+  }
+}
+
+/**
+ * An idempotency-key replay of an adjustment is only honest when the stored
+ * entry IS the requested correction: same entry type, tenant, account,
+ * points and reason. Anything else means the key was reused with a
+ * different payload — a 409, never a silent replay (used by both the
+ * pre-insert replay check and the unique-violation catch path).
+ */
+export function assertAdjustmentReplay(
+  existing: LedgerEntryRow,
+  input: AdjustInput,
+): void {
+  const mismatches: string[] = [];
+  if (existing.entryType !== 'adjustment') mismatches.push('entryType');
+  if (existing.tenantId !== input.tenantId) mismatches.push('tenantId');
+  if (existing.accountId !== input.accountId) mismatches.push('accountId');
+  if (existing.points !== input.points) mismatches.push('points');
+  if ((existing.reason ?? null) !== (input.reason ?? null)) {
+    mismatches.push('reason');
+  }
+  if (mismatches.length > 0) {
+    throw new ConflictException(
+      `Idempotency key was already used with a different payload (${mismatches.join(', ')})`,
+    );
   }
 }
 

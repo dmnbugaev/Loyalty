@@ -389,6 +389,61 @@ describe("Ledger engine (e2e)", () => {
     expect(card.body.account.balancePoints).toBe(10);
   });
 
+  it("concurrent adjustments with one idempotency key apply only once", async () => {
+    const body = {
+      memberId,
+      points: 15,
+      reason: "Сверка перед переходом",
+      idempotencyKey: "reconcile-ms:test:member-1:snapshot-1",
+    };
+    const [first, second] = await Promise.all([
+      request(app.getHttpServer())
+        .post("/v1/ops/adjustments")
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send(body)
+        .expect(201),
+      request(app.getHttpServer())
+        .post("/v1/ops/adjustments")
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send(body)
+        .expect(201),
+    ]);
+    expect(second.body.id).toBe(first.body.id);
+
+    const history = await request(app.getHttpServer())
+      .get(`/v1/ops/accounts/${memberId}/entries`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .expect(200);
+    expect(history.body.total).toBe(1);
+    expect(await cardBalance()).toBe(15);
+  });
+
+  it("rejects an adjustment replay with a different points payload", async () => {
+    const body = {
+      memberId,
+      points: 15,
+      reason: "Сверка перед переходом",
+      idempotencyKey: "reconcile-ms:test:member-1:snapshot-conflict",
+    };
+    await request(app.getHttpServer())
+      .post("/v1/ops/adjustments")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send(body)
+      .expect(201);
+    await request(app.getHttpServer())
+      .post("/v1/ops/adjustments")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ ...body, points: 20 })
+      .expect(409);
+
+    const history = await request(app.getHttpServer())
+      .get(`/v1/ops/accounts/${memberId}/entries`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .expect(200);
+    expect(history.body.total).toBe(1);
+    expect(await cardBalance()).toBe(15);
+  });
+
   it("balance always equals the sum of ledger entries (invariant)", async () => {
     await accrueViaApi(100_000, "ЧЕК-040");
     await accrueViaApi(50_000, "ЧЕК-041");
@@ -488,7 +543,10 @@ describe("Ledger engine (e2e)", () => {
     expect(accrual.points).toBe(50);
 
     const client = postgres(process.env.DATABASE_URL!, { max: 1 });
-    await client`update point_lots set expires_at = now() - interval '1 day'`;
+    await client.begin(async (tx) => {
+      await tx`select set_config('loyalty.allow_ledger_mutation', 'on', true)`;
+      await tx`update point_lots set expires_at = now() - interval '1 day'`;
+    });
     await client.end();
 
     const first = await ledger.expireDueLots();
@@ -528,8 +586,11 @@ describe("Ledger engine (e2e)", () => {
 
     // Age lot A behind lot B: A expires earlier.
     const client = postgres(process.env.DATABASE_URL!, { max: 1 });
-    await client`update point_lots set expires_at = now() + interval '10 days'
-      where earned_period = (select min(earned_period) from point_lots)`;
+    await client.begin(async (tx) => {
+      await tx`select set_config('loyalty.allow_ledger_mutation', 'on', true)`;
+      await tx`update point_lots set expires_at = now() + interval '10 days'
+        where earned_period = (select min(earned_period) from point_lots)`;
+    });
     await client.end();
 
     const created = await request(app.getHttpServer())
