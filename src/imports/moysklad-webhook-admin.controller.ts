@@ -31,7 +31,7 @@ import {
   type AuthenticatedEmployee,
 } from '../auth/decorators/current-employee.decorator.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { DB, type Db } from '../database/database.module.js';
 import { outboxEvents } from '../database/schema.js';
 import { OutboxService } from '../outbox/outbox.service.js';
@@ -319,7 +319,9 @@ export class MoyskladDiscountDeliveryAdminController {
     const tenant = listTenantFilter(actor, query.tenantId);
     const conditions = [
       eq(outboxEvents.eventType, MOYSKLAD_DISCOUNT_APPLY_EVENT),
-      ...(query.status ? [eq(outboxEvents.status, query.status)] : []),
+      ...(query.status
+        ? [eq(outboxEvents.status, query.status)]
+        : [inArray(outboxEvents.status, ['pending', 'processing', 'failed'])]),
       ...(tenant ? [sqlTenant(tenant)] : []),
     ];
     const items = await this.db

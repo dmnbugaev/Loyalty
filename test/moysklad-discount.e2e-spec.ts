@@ -563,6 +563,11 @@ describe('MoySklad automatic receipt discounts (e2e, ADR 0016)', () => {
       await client`select count(*)::int as n from audit_logs where action = 'promotion.discount_failed' and entity_id = ${promotionId}`;
     expect(applied[0].n).toBe(1);
     expect(failedAudit[0].n).toBeGreaterThanOrEqual(1);
+    const activeDeliveries = await request(app.getHttpServer())
+      .get('/v1/moysklad/discount-deliveries')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(activeDeliveries.body.items).toHaveLength(0);
     await client.end();
   });
 
