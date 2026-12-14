@@ -23,6 +23,48 @@ export function classifyBonus(
 /** PII-safe phone rendering for the aggregate JSON: keeps the edges only. */
 export function maskPhone(phone: string | null): string;
 
+/* ------------------------------ retries ------------------------------ */
+
+/** Minimal structural subset of fetch's Response used by the retry wrapper. */
+export interface ResponseLike {
+  ok: boolean;
+  status: number;
+  text(): Promise<string>;
+}
+
+/** True for 429/500/502/503/504 — transient statuses worth retrying. */
+export function isRetryableStatus(status: number): boolean;
+
+/**
+ * Capped exponential backoff with jitter: 2s·2^attempt capped at 60s, scaled
+ * into [0.5, 1.0] by the injected random source.
+ */
+export function retryDelayMs(attempt: number, random?: () => number): number;
+
+export interface RetryOptions {
+  fetchImpl?: (
+    url: string,
+    init?: { headers?: Record<string, string> },
+  ) => Promise<ResponseLike>;
+  sleep?: (ms: number) => Promise<void>;
+  /** Total tries including the first one (default 5) — retries are bounded. */
+  maxAttempts?: number;
+  random?: () => number;
+  /** Name used in the final error, e.g. "MoySklad". */
+  label?: string;
+}
+
+/**
+ * Bounded GET-only retry: transient statuses and network errors are retried
+ * up to maxAttempts; permanent statuses are returned for the caller. The
+ * final error names the label, url, attempt count and last failure.
+ */
+export function fetchWithRetries(
+  url: string,
+  init?: { headers?: Record<string, string> },
+  options?: RetryOptions,
+): Promise<ResponseLike>;
+
 /* ------------------------------ fixtures ------------------------------ */
 
 /** Raw Teyca pass as read from the API — bonus is NOT pre-sanitized. */

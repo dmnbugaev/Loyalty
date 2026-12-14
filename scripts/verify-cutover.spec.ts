@@ -7,12 +7,16 @@ import {
   buildTeycaComparison,
   classifyBonus,
   exitCodeFor,
+  fetchWithRetries,
   finalizeTenant,
+  isRetryableStatus,
   maskPhone,
   normalizePhoneSafe,
+  retryDelayMs,
   type LedgerCounts,
   type MemberSnapshotRow,
   type MsCounterpartyRow,
+  type ResponseLike,
   type TeycaPassRow,
 } from "./verify-cutover.mjs";
 
@@ -487,6 +491,130 @@ describe("finalizeTenant", () => {
     expect(text).toContain("Ledger");
     expect(text).toContain("outbox");
     expect(text).toContain("Склад");
+  });
+});
+
+/* ------------------------------ retries ------------------------------ */
+
+function fakeResponse(status: number, body = ""): ResponseLike {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    text: () => Promise.resolve(body),
+  };
+}
+
+const noSleep = () => Promise.resolve();
+
+describe("isRetryableStatus", () => {
+  it("marks 429 and the transient 5xx as retryable", () => {
+    for (const status of [429, 500, 502, 503, 504]) {
+      expect(isRetryableStatus(status)).toBe(true);
+    }
+  });
+
+  it("never retries success or permanent client errors", () => {
+    for (const status of [200, 201, 400, 401, 403, 404, 409, 422]) {
+      expect(isRetryableStatus(status)).toBe(false);
+    }
+  });
+});
+
+describe("retryDelayMs", () => {
+  it("grows exponentially and stays within the jitter bounds", () => {
+    expect(retryDelayMs(0, () => 1)).toBe(2_000);
+    expect(retryDelayMs(1, () => 1)).toBe(4_000);
+    expect(retryDelayMs(2, () => 1)).toBe(8_000);
+    expect(retryDelayMs(0, () => 0)).toBe(1_000);
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const delay = retryDelayMs(attempt, () => Math.random());
+      expect(delay).toBeGreaterThan(0);
+      expect(delay).toBeLessThanOrEqual(60_000);
+    }
+  });
+
+  it("is capped at 60s no matter how many attempts have passed", () => {
+    expect(retryDelayMs(10, () => 1)).toBe(60_000);
+    expect(retryDelayMs(20, () => 1)).toBe(60_000);
+  });
+});
+
+describe("fetchWithRetries", () => {
+  it("succeeds after transient 502s and only ever issues GET requests", async () => {
+    const queue = [fakeResponse(502), fakeResponse(502), fakeResponse(200, "{}")];
+    const fetchImpl = vi.fn((_url: string, _init?: { method?: string }) =>
+      Promise.resolve(queue.shift() ?? fakeResponse(500)),
+    );
+    const sleeps: number[] = [];
+    const response = await fetchWithRetries(
+      "https://ms.test/entity/counterparty",
+      { headers: { Authorization: "Bearer x" } },
+      {
+        fetchImpl,
+        sleep: (ms: number) => {
+          sleeps.push(ms);
+          return noSleep();
+        },
+        maxAttempts: 5,
+      },
+    );
+    expect(response.status).toBe(200);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    expect(sleeps).toHaveLength(2);
+    // GET-only: no method override may ever reach the wire.
+    for (const call of fetchImpl.mock.calls) {
+      expect((call[1] as { method?: string } | undefined)?.method).toBeUndefined();
+    }
+  });
+
+  it("fails after the attempt cap with status, url and attempt count", async () => {
+    const fetchImpl = vi.fn(() => Promise.resolve(fakeResponse(502, "bad gateway")));
+    const sleeps: number[] = [];
+    await expect(
+      fetchWithRetries(
+        "https://ms.test/entity/counterparty?offset=85800",
+        {},
+        {
+          fetchImpl,
+          sleep: (ms: number) => {
+            sleeps.push(ms);
+            return noSleep();
+          },
+          maxAttempts: 3,
+          label: "MoySklad",
+        },
+      ),
+    ).rejects.toThrow(/MoySklad.*3.*85800.*502/s);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    expect(sleeps).toHaveLength(2);
+  });
+
+  it("retries 429 and network errors, then returns the success", async () => {
+    let call = 0;
+    const fetchImpl = vi.fn(() => {
+      call += 1;
+      if (call === 1) return Promise.resolve(fakeResponse(429));
+      if (call === 2) return Promise.reject(new Error("socket hang up"));
+      return Promise.resolve(fakeResponse(200, "{}"));
+    });
+    const response = await fetchWithRetries(
+      "https://api.teyca.ru/v1/x/passes",
+      {},
+      { fetchImpl, sleep: noSleep, maxAttempts: 4 },
+    );
+    expect(response.status).toBe(200);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not retry permanent client errors like 401", async () => {
+    const fetchImpl = vi.fn(() => Promise.resolve(fakeResponse(401)));
+    const response = await fetchWithRetries(
+      "https://api.teyca.ru/v1/authorization",
+      {},
+      { fetchImpl, sleep: noSleep, maxAttempts: 4 },
+    );
+    expect(response.status).toBe(401);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 });
 

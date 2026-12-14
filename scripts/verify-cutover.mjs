@@ -618,6 +618,66 @@ export function buildExceptionsCsv(exceptions) {
   return [header, ...rows].join("\n") + "\n";
 }
 
+/* ============================ HTTP: retries =========================== */
+
+/** Transient statuses worth retrying: rate limit and gateway/server hiccups. */
+export function isRetryableStatus(status) {
+  return (
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  );
+}
+
+/**
+ * Capped exponential backoff with full-range jitter: 2s·2^attempt (max 60s)
+ * scaled into [0.5, 1.0] — retries never grow past the cap and parallel
+ * walkers do not retry in lockstep.
+ */
+export function retryDelayMs(attempt, random = Math.random) {
+  const capped = Math.min(60_000, 2_000 * 2 ** attempt);
+  return Math.round(capped * (0.5 + 0.5 * random()));
+}
+
+const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Bounded GET-only retry wrapper. Retries transient statuses (429/5xx) and
+ * network errors up to maxAttempts total tries; permanent statuses (4xx) are
+ * returned immediately for the caller to handle. The final error names the
+ * label, the URL, the attempt count and the last failure — an unattended
+ * run must say WHERE it gave up (e.g. "MoySklad failed after 5 attempts at
+ * …/entity/counterparty?offset=85800: HTTP 502").
+ */
+export async function fetchWithRetries(url, init = {}, options = {}) {
+  const {
+    fetchImpl = fetch,
+    sleep = defaultSleep,
+    maxAttempts = 5,
+    random = Math.random,
+    label = "GET",
+  } = options;
+  let lastFailure = "unknown error";
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    if (attempt > 0) await sleep(retryDelayMs(attempt - 1, random));
+    let response = null;
+    try {
+      // GET-only: no method/body is ever forwarded to the wire.
+      response = await fetchImpl(url, { headers: init.headers });
+    } catch (error) {
+      lastFailure = error instanceof Error ? error.message : String(error);
+      continue;
+    }
+    if (!isRetryableStatus(response.status)) return response;
+    lastFailure = `HTTP ${response.status}`;
+  }
+  throw new Error(
+    `${label} failed after ${maxAttempts} attempts at ${url}: ${lastFailure}`,
+  );
+}
+
 /* ============================ HTTP: Teyca ============================ */
 
 function argValue(args, name) {
@@ -635,28 +695,22 @@ function requireEnv(name) {
 }
 
 async function teycaCall(base, key, path) {
-  const delays = [2_000, 8_000, 30_000];
-  let lastStatus = 0;
-  let lastText = "";
-  for (let attempt = 0; ; attempt += 1) {
-    const response = await fetch(`${base}${path}`, {
-      headers: { Authorization: key },
-    }).catch(() => null);
-    if (response) {
-      lastStatus = response.status;
-      lastText = await response.text().catch(() => "");
-      if (response.ok) {
-        try {
-          return JSON.parse(lastText);
-        } catch {
-          throw new Error(`Teyca API returned non-JSON at ${path}`);
-        }
-      }
-    }
-    if (attempt >= delays.length) break;
-    await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+  const response = await fetchWithRetries(
+    `${base}${path}`,
+    { headers: { Authorization: key } },
+    { label: "Teyca" },
+  );
+  const text = await response.text().catch(() => "");
+  if (!response.ok) {
+    throw new Error(
+      `Teyca API HTTP ${response.status} at ${path}: ${text.slice(0, 120)}`,
+    );
   }
-  throw new Error(`Teyca API unavailable: HTTP ${lastStatus} ${lastText.slice(0, 120)}`);
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`Teyca API returned non-JSON at ${path}`);
+  }
 }
 
 /**
@@ -696,6 +750,7 @@ function trackSourceSize(watch, size) {
 async function teycaWalk(base, key, token, watch) {
   const passes = [];
   const limit = 100;
+  let nextReport = PROGRESS_STEP;
   for (let offset = 0; ; offset += limit) {
     const json = await teycaCall(
       base,
@@ -717,40 +772,40 @@ async function teycaWalk(base, key, token, watch) {
         lastName: typeof entry.last_name === "string" ? entry.last_name.trim() : null,
       });
     }
-    process.stdout.write(`\rТейка: прочитано ${passes.length}`);
+    if (passes.length >= nextReport) {
+      console.error(`  … Тейка: прочитано ${passes.length}`);
+      nextReport += PROGRESS_STEP;
+    }
     if (rows.length < limit) break;
   }
-  process.stdout.write("\n");
+  console.error(`Тейка: всего прочитано ${passes.length}`);
   return passes;
 }
 
 /* =========================== HTTP: MoySklad =========================== */
 
-async function msFetch(url, msToken) {
-  const delays = [15_000, 30_000, 60_000];
-  for (let attempt = 0; ; attempt += 1) {
-    const response = await fetch(url, {
-      headers: {
-        Authorization: `Bearer ${msToken}`,
-        // МойСклад отклоняет br/zstd Accept-Encoding (undici, Node 24).
-        "Accept-Encoding": "gzip",
-      },
-    });
-    if (response.status !== 429) return response;
-    if (attempt >= delays.length) {
-      throw new Error(`MoySklad keeps returning 429 for ${url}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
-  }
+/** Progress is reported every PROGRESS_STEP rows, not every 100-row page. */
+const PROGRESS_STEP = 10_000;
+
+function msHeaders(msToken) {
+  return {
+    Authorization: `Bearer ${msToken}`,
+    // МойСклад отклоняет br/zstd Accept-Encoding (undici, Node 24).
+    "Accept-Encoding": "gzip",
+  };
 }
 
 /** All counterparties: [{id, name, phone, bonusRaw}] — bonusPoints NOT sanitized. */
 async function readCounterparties(msApi, msToken, watch) {
   const rows = [];
   const limit = 100;
+  let nextReport = PROGRESS_STEP;
   for (let offset = 0; ; offset += limit) {
     const url = `${msApi}/entity/counterparty?limit=${limit}&offset=${offset}`;
-    const response = await msFetch(url, msToken);
+    const response = await fetchWithRetries(url, {
+      headers: msHeaders(msToken),
+      label: "MoySklad",
+    });
     if (!response.ok) {
       throw new Error(`MoySklad API ${response.status} at offset ${offset}`);
     }
@@ -766,10 +821,13 @@ async function readCounterparties(msApi, msToken, watch) {
         bonusRaw: row.bonusPoints,
       });
     }
-    process.stdout.write(`\rМойСклад: прочитано контрагентов ${rows.length}`);
+    if (rows.length >= nextReport) {
+      console.error(`  … МойСклад: прочитано контрагентов ${rows.length}`);
+      nextReport += PROGRESS_STEP;
+    }
     if (page.length < limit) break;
   }
-  process.stdout.write("\n");
+  console.error(`МойСклад: всего прочитано контрагентов ${rows.length}`);
   return rows;
 }
 
@@ -778,7 +836,10 @@ async function readStores(msApi, msToken) {
   const limit = 100;
   for (let offset = 0; ; offset += limit) {
     const url = `${msApi}/entity/store?limit=${limit}&offset=${offset}`;
-    const response = await msFetch(url, msToken);
+    const response = await fetchWithRetries(url, {
+      headers: msHeaders(msToken),
+      label: "MoySklad",
+    });
     if (!response.ok) {
       throw new Error(`MoySklad API ${response.status} (stores) at offset ${offset}`);
     }
