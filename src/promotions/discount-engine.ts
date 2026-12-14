@@ -24,6 +24,13 @@ export interface DiscountPercentParams {
 
 export const DISCOUNT_PERCENT_MAX = 100;
 
+export function validDiscountPercent(parameters: unknown): number | null {
+  const percent = (parameters as DiscountPercentParams | null)?.percent;
+  return typeof percent === "number" && Number.isInteger(percent) && percent >= 1 && percent <= 100
+    ? percent
+    : null;
+}
+
 /**
  * Stacked discount percent of the active promotions for the store: each
  * stacked promotion contributes its percent, the sum may never exceed 100%
@@ -34,9 +41,8 @@ export function stackDiscountPercent(
 ): number {
   let percent = 0;
   for (const promotion of stacked) {
-    const params = promotion.ruleParameters as DiscountPercentParams | null;
-    const value = Math.trunc(Number(params?.percent ?? 0));
-    if (Number.isFinite(value) && value > 0) percent += value;
+    const value = validDiscountPercent(promotion.ruleParameters);
+    if (value !== null) percent += value;
   }
   return Math.min(percent, DISCOUNT_PERCENT_MAX);
 }
@@ -111,6 +117,7 @@ export async function selectActiveDiscount(
   const rows: (typeof candidateRows)[number][] = [];
   const seen = new Set<string>();
   for (const row of candidateRows) {
+    if (validDiscountPercent(row.ruleParameters) === null) continue;
     if (!seen.has(row.id)) {
       seen.add(row.id);
       rows.push(row);

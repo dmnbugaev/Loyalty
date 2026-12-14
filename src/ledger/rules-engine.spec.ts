@@ -155,4 +155,12 @@ describe("tiered cashback (Loya)", () => {
     expect(cashbackStepProgress(600_000n, { ...loyaParams, maxPercent: 5 })).toBeNull();
     expect(cashbackStepProgress(599_999n, { ...loyaParams, maxPercent: 5 })).not.toBeNull();
   });
+
+  it("rejects invalid persisted accrual percents instead of clamping or throwing RangeError", () => {
+    for (const percent of [-1, 101, 10.5, NaN, undefined, "abc", null] as unknown as number[]) {
+      expect(() =>
+        computeAccrualPoints(100_000n, { ruleType: "accrual_percent", percent }),
+      ).toThrow("Invalid accrual percent");
+    }
+  });
 });

@@ -278,5 +278,13 @@ describe("Promotion rule parameter validation (BIZ-02) (e2e)", () => {
   it("an unknown rule type still answers 400 (BIZ-02)", async () => {
     await createWithRule("cashback_multiplier", { factor: 2 }).expect(400);
   });
+
+  it("a promotion without rules answers 400", async () => {
+    await request(app.getHttpServer())
+      .post("/v1/promotions")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ title: "Пустая акция", rules: [] })
+      .expect(400);
+  });
 });
 

@@ -47,6 +47,7 @@ import {
   checkRedemptionLimits,
   computeAccrualPoints,
   computeCashbackPercent,
+  isValidAccrualParams,
   type AccrualParams,
   type BasketLine,
   type RedemptionCapParams,
@@ -1955,6 +1956,7 @@ export class LedgerService {
     const rows: (typeof candidateRows)[number][] = [];
     const seen = new Set<string>();
     for (const row of candidateRows) {
+      if (!isValidAccrualParams(row.ruleParameters as AccrualParams)) continue;
       if (!seen.has(row.id)) {
         seen.add(row.id);
         rows.push(row);

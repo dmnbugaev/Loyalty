@@ -324,6 +324,36 @@ describe("Promotions: 20 slots, lifecycle, accrual override (e2e)", () => {
     expect(cloned.body.status).toBe("draft");
     expect(cloned.body.title).toContain("копия");
   });
+
+  it("legacy fractional promotion parameters fall back to the base rule without breaking sales", async () => {
+    const promotion = await request(app.getHttpServer())
+      .post("/v1/promotions")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send(promotionBody("Повреждённая legacy-акция", 10))
+      .expect(201);
+    await request(app.getHttpServer())
+      .patch(`/v1/promotions/${promotion.body.id}/status`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "active" })
+      .expect(200);
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    await client`update promotion_rules set parameters = '{"percent": 10.5}'::jsonb where promotion_id = ${promotion.body.id}`;
+    await client.end();
+
+    const preview = await request(app.getHttpServer())
+      .post("/v1/ops/accruals/preview")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId: storeA, amountMinor: 100_000 })
+      .expect(200);
+    expect(preview.body).toMatchObject({ source: "rule", points: 50, promotions: [] });
+
+    const accrual = await request(app.getHttpServer())
+      .post("/v1/ops/accruals")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId: storeA, amountMinor: 100_000, externalRef: "LEGACY-1" })
+      .expect(201);
+    expect(accrual.body.points).toBe(50);
+  });
 });
 
 describe("Promotions: stacking and combination modes, ADR 0011 (e2e)", () => {

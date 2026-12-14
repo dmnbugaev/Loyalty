@@ -1,5 +1,6 @@
 import {
   ArrayMaxSize,
+  ArrayMinSize,
   ArrayUnique,
   IsArray,
   IsIn,
@@ -126,6 +127,7 @@ export class CreatePromotionDto {
   storeIds?: string[];
 
   @IsArray()
+  @ArrayMinSize(1)
   @ArrayMaxSize(10)
   @ValidateNested({ each: true })
   @Type(() => PromotionRuleDto)
@@ -188,6 +190,7 @@ export class UpdatePromotionDto {
 
   @IsOptional()
   @IsArray()
+  @ArrayMinSize(1)
   @ArrayMaxSize(10)
   @ValidateNested({ each: true })
   @Type(() => PromotionRuleDto)

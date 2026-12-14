@@ -326,4 +326,25 @@ describe("MoySklad automatic receipt discounts (e2e, ADR 0016)", () => {
     expect(positionPuts).toHaveLength(1);
     expect(positionPuts[0].body.discountedPrice).toBe(95_000);
   });
+
+  it("a legacy fractional discount is rejected without touching the sale", async () => {
+    const cpId = "11111111-1111-7000-8000-111111111111";
+    const storeUuid = "33333333-3333-7000-8000-333333333333";
+    const saleId = "44444444-4444-7000-8000-444444444447";
+    const positionId = "45454545-4545-7000-8000-454545454545";
+    await registerMember(cpId, "+7 927 100-20-30");
+    await createMappedStore(storeUuid);
+    const promotionId = await createDiscountPromotion("Повреждённая скидка", 10);
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    await client`update promotion_rules set parameters = '{"percent": 10.5}'::jsonb where promotion_id = ${promotionId}`;
+    await client.end();
+    putSale(saleId, cpId, storeUuid, positionId, 100_000);
+
+    const sale = await request(app.getHttpServer())
+      .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
+      .send(notify("retaildemand", saleId))
+      .expect(200);
+    expect(sale.body.details[0]).toContain("accrued 50");
+    expect(positionPuts).toHaveLength(0);
+  });
 });

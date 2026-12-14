@@ -60,13 +60,36 @@ export type LoyaltyRuleParameters =
   | TieredCashbackParams
   | WelcomeBonusParams;
 
+export class InvalidRuleError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidRuleError";
+  }
+}
+
+export function isValidAccrualParams(params: AccrualParams): boolean {
+  const percent = params?.percent;
+  const cap = params?.maxPointsPerPurchase;
+  return (
+    typeof percent === "number" &&
+    Number.isInteger(percent) &&
+    percent >= 0 &&
+    percent <= 100 &&
+    (params.rounding === undefined || ["floor", "round", "ceil"].includes(params.rounding)) &&
+    (cap === undefined || (typeof cap === "number" && Number.isInteger(cap) && cap >= 0))
+  );
+}
+
 export function computeAccrualPoints(
   amountMinor: bigint | number,
   params: AccrualParams,
 ): number {
   const amount = typeof amountMinor === "bigint" ? amountMinor : BigInt(amountMinor);
+  if (!isValidAccrualParams(params)) {
+    throw new InvalidRuleError(`Invalid accrual percent or parameters: ${String(params?.percent)}`);
+  }
   // points = amount_minor * percent / 100 / 100 — pure integer math in bigint.
-  const percent = BigInt(Math.max(0, Math.min(100, params.percent)));
+  const percent = BigInt(params.percent);
   const numerator = amount * percent; // in kopeck-percent
   const hundredths = numerator / 100n; // now in kopeck-percent/100
   let points: bigint;
