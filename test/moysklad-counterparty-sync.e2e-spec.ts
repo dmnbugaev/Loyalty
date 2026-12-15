@@ -533,29 +533,13 @@ describe("MoySklad counterparty push (e2e)", () => {
     await client.end();
   });
 
-  it("retry endpoint: директор своей сети — 200, чужой tenantId — 404", async () => {
-    const employees = app.get(EmployeesService);
-    await employees.create({
-      login: "bn-director",
-      password: PASSWORD,
-      fullName: "Director",
-      role: "director",
-      tenantId: bunkerId,
-    });
-    const login = await request(app.getHttpServer())
-      .post("/v1/auth/login")
-      .send({ login: "bn-director", password: PASSWORD })
-      .expect(200);
-    const directorToken = login.body.accessToken as string;
-
-    // Директор имеет те же recovery-права в своей сети, что tenant_admin.
+  it("retry endpoint: tenant_admin своей сети — 200, чужой tenantId — 404", async () => {
     await request(app.getHttpServer())
       .post("/v1/moysklad/member-sync/retry")
-      .set("Authorization", `Bearer ${directorToken}`)
+      .set("Authorization", `Bearer ${adminToken}`)
       .send({})
       .expect(200);
 
-    // Tenant admin ограничен своей сетью: чужой tenantId — 404.
     await request(app.getHttpServer())
       .post("/v1/moysklad/member-sync/retry")
       .set("Authorization", `Bearer ${adminToken}`)

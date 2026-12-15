@@ -13,7 +13,6 @@ import {
   type AuthenticatedEmployee,
 } from '../auth/decorators/current-employee.decorator.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
-import { FULL_ACCESS_ROLES } from '../auth/roles.js';
 import { resolveCreationTenant } from '../common/tenant-scope.js';
 import { OutboxService } from '../outbox/outbox.service.js';
 import { MEMBER_MOYSKLAD_SYNC_EVENT } from './moysklad-counterparty-sync.service.js';
@@ -40,7 +39,7 @@ export class RetryMemberSyncDto {
  * under the advisory lock), so re-delivery is safe.
  */
 @Controller('moysklad/member-sync')
-@Roles(...FULL_ACCESS_ROLES)
+@Roles('super_admin', 'tenant_admin')
 export class MoyskladRetryController {
   constructor(
     private readonly outbox: OutboxService,

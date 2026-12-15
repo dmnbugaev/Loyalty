@@ -25,7 +25,6 @@ import {
   type AuthenticatedEmployee,
 } from '../../auth/decorators/current-employee.decorator.js';
 import { Roles } from '../../auth/decorators/roles.decorator.js';
-import { FULL_ACCESS_ROLES } from '../../auth/roles.js';
 import { resolveCreationTenant } from '../../common/tenant-scope.js';
 import { TeycaRemediationService } from './teyca-remediation.service.js';
 
@@ -82,7 +81,7 @@ export class TeycaRemediationOperationDto {
 }
 
 @Controller('teyca/remediations')
-@Roles(...FULL_ACCESS_ROLES)
+@Roles('super_admin', 'tenant_admin')
 export class TeycaRemediationAdminController {
   constructor(private readonly remediation: TeycaRemediationService) {}
 
