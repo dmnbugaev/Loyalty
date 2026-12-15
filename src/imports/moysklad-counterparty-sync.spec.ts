@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MoyskladCounterpartySyncService } from "./moysklad-counterparty-sync.service.js";
+import { MoyskladCounterpartyConflictError } from "./moysklad.client.js";
 import { createFakeDb } from "../../test/fake-db.js";
 
 const member = (over: Record<string, unknown>): Record<string, unknown> => ({
@@ -19,7 +20,7 @@ function createSyncService() {
   const { db, state } = createFakeDb();
   const moysklad = {
     counterparties: vi.fn(),
-    searchCounterpartyByPhone: vi.fn(),
+    searchAllCounterpartiesByPhone: vi.fn(async () => [] as { id: string }[]),
     bonusProgramHref: vi.fn(async () => null),
     createCounterparty: vi.fn(),
     patchCounterparty: vi.fn(),
@@ -94,19 +95,110 @@ describe("MoyskladCounterpartySyncService.backfillLink", () => {
 });
 
 describe("MoyskladCounterpartySyncService.syncMember", () => {
-  it("does not link when the found counterparty already belongs to another member", async () => {
+  it("throws a retryable conflict when the found counterparty belongs to another member — the event must NOT close as sent", async () => {
     process.env.MOYSKLAD_TOKEN_BUNKER = "token";
     const { service, state, moysklad } = createSyncService();
     const target = member({ phone: "79001112233" });
     const owner = member({ phone: "79998887766", externalRefs: { msCounterpartyId: "ms-9" } });
     state.members.push(target, owner);
-    moysklad.searchCounterpartyByPhone.mockResolvedValue({ id: "ms-9" });
+    moysklad.searchAllCounterpartiesByPhone.mockResolvedValue([{ id: "ms-9" }]);
 
-    await service.syncMember({ memberId: target.id as string, tenantId: "tenant-1" });
+    await expect(
+      service.syncMember({ memberId: target.id as string, tenantId: "tenant-1" }),
+    ).rejects.toThrow(/ms-9/);
 
     // Conflict → the member stays unlinked, the owner is untouched.
     expect(refsOf(target).msCounterpartyId).toBeUndefined();
     expect(refsOf(owner).msCounterpartyId).toBe("ms-9");
     expect(state.opLog.some((op) => op.startsWith("lock:"))).toBe(true);
+  });
+
+  it("rejects duplicates from the ordinary search BEFORE any patch, create or link", async () => {
+    process.env.MOYSKLAD_TOKEN_BUNKER = "token";
+    const { service, state, moysklad } = createSyncService();
+    const target = member({ phone: "79001112233" });
+    state.members.push(target);
+    moysklad.searchAllCounterpartiesByPhone.mockResolvedValue([
+      { id: "ms-a" },
+      { id: "ms-b" },
+    ]);
+
+    await expect(
+      service.syncMember({ memberId: target.id as string, tenantId: "tenant-1" }),
+    ).rejects.toThrow(/duplicate|дубл/i);
+
+    expect(moysklad.patchCounterparty).not.toHaveBeenCalled();
+    expect(moysklad.createCounterparty).not.toHaveBeenCalled();
+    expect(refsOf(target).msCounterpartyId).toBeUndefined();
+    expect(state.opLog.some((op) => op.startsWith("lock:"))).toBe(false);
+  });
+});
+
+describe("MoyskladCounterpartySyncService.syncMember — create 412 recovery", () => {
+  const setup412 = () => {
+    process.env.MOYSKLAD_TOKEN_BUNKER = "token";
+    const ctx = createSyncService();
+    const target = member({ phone: "79001112233" });
+    ctx.state.members.push(target);
+    // Pre-search missed the row (race), the create collides server-side.
+    ctx.moysklad.createCounterparty.mockRejectedValue(
+      new MoyskladCounterpartyConflictError("HTTP 412: phone already exists"),
+    );
+    return { ...ctx, target };
+  };
+
+  /** Pre-search finds nothing; the recovery re-search sees the given rows. */
+  const raceSearch = (
+    moysklad: ReturnType<typeof createSyncService>["moysklad"],
+    recoveryRows: { id: string }[],
+  ) => {
+    moysklad.searchAllCounterpartiesByPhone
+      .mockResolvedValueOnce([])
+      .mockResolvedValue(recoveryRows);
+  };
+
+  it("links the unique match the normalized re-search finds (under the lock)", async () => {
+    const { service, state, moysklad, target } = setup412();
+    raceSearch(moysklad, [{ id: "ms-race" }]);
+
+    await service.syncMember({ memberId: target.id as string, tenantId: "tenant-1" });
+
+    expect(refsOf(target).msCounterpartyId).toBe("ms-race");
+    expect(state.opLog.some((op) => op.startsWith("lock:"))).toBe(true);
+  });
+
+  it("fails explicitly when the re-search finds duplicates — no arbitrary pick", async () => {
+    const { service, moysklad, target } = setup412();
+    raceSearch(moysklad, [{ id: "ms-a" }, { id: "ms-b" }]);
+
+    await expect(
+      service.syncMember({ memberId: target.id as string, tenantId: "tenant-1" }),
+    ).rejects.toThrow(/duplicate|дубл/i);
+
+    expect(refsOf(target).msCounterpartyId).toBeUndefined();
+  });
+
+  it("rethrows the original 412 when the re-search finds nothing", async () => {
+    const { service, target } = setup412();
+
+    await expect(
+      service.syncMember({ memberId: target.id as string, tenantId: "tenant-1" }),
+    ).rejects.toBeInstanceOf(MoyskladCounterpartyConflictError);
+
+    expect(refsOf(target).msCounterpartyId).toBeUndefined();
+  });
+
+  it("throws a retryable conflict when the recovered row is owned by another member", async () => {
+    const { service, state, moysklad, target } = setup412();
+    const owner = member({ phone: "79998887766", externalRefs: { msCounterpartyId: "ms-race" } });
+    state.members.push(owner);
+    raceSearch(moysklad, [{ id: "ms-race" }]);
+
+    await expect(
+      service.syncMember({ memberId: target.id as string, tenantId: "tenant-1" }),
+    ).rejects.toThrow(/ms-race/);
+
+    expect(refsOf(target).msCounterpartyId).toBeUndefined();
+    expect(refsOf(owner).msCounterpartyId).toBe("ms-race");
   });
 });

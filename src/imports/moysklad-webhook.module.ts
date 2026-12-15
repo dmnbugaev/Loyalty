@@ -7,6 +7,7 @@ import { MoyskladCatalogModule } from './moysklad-catalog.module.js';
 import { MoyskladCounterpartySyncService } from './moysklad-counterparty-sync.service.js';
 import { MoyskladDiscountService } from './moysklad-discount.service.js';
 import { MoyskladPollerService } from './moysklad-poller.service.js';
+import { MoyskladRetryController } from './moysklad-retry.controller.js';
 import { MoyskladStoreSyncService } from './moysklad-store-sync.service.js';
 import {
   MoyskladCounterpartyAdminController,
@@ -31,6 +32,7 @@ import { MoyskladWebhookService } from './moysklad-webhook.service.js';
     MoyskladPollAdminController,
     MoyskladCounterpartyAdminController,
     MoyskladStoreSyncAdminController,
+    MoyskladRetryController,
   ],
   providers: [
     MoyskladCounterpartySyncService,

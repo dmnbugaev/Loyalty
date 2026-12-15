@@ -9,6 +9,7 @@ import { EmployeesService } from "../src/employees/employees.service.js";
 import { TenantsService } from "../src/tenants/tenants.service.js";
 import { MOYSKLAD_FETCH } from "../src/imports/moysklad.client.js";
 import { MoyskladPollerService } from "../src/imports/moysklad-poller.service.js";
+import { MembersService } from "../src/members/members.service.js";
 import { OutboxService } from "../src/outbox/outbox.service.js";
 import { bootApp, truncateAll } from "./helpers.js";
 
@@ -20,6 +21,7 @@ const BASE = "https://api.moysklad.ru/api/remap/1.2";
 const BP_UUID = "aaaaaaaa-1111-1111-1111-111111111111";
 const EXISTING_CP_UUID = "bbbbbbbb-1111-1111-1111-111111111111";
 const POLL_CP_UUID = "bbbbbbbb-2222-2222-2222-222222222222";
+const RACE_CP_UUID = "bbbbbbbb-3333-3333-3333-333333333333";
 const STORE_UUID = "eeeeeeee-1111-1111-1111-111111111111";
 const NEW_STORE_UUID = "eeeeeeee-2222-2222-2222-222222222222";
 
@@ -52,6 +54,8 @@ const rowsOf = (rows: unknown[]): StubResponse => ok({ rows });
 class MoyskladFake {
   calls: { method: string; path: string }[] = [];
   failNextGet = 0;
+  /** Сколько следующих POST /counterparty ответить 503 (авария на создании). */
+  failPosts = 0;
   bonusPrograms: Record<string, unknown>[] = [
     {
       id: BP_UUID,
@@ -60,10 +64,28 @@ class MoyskladFake {
     },
   ];
   counterparties: Record<string, unknown>[] = [];
+  /**
+   * Контрагенты, «созданные» между нашим поиском и созданием: поиск их не
+   * видит, а POST с тем же нормализованным телефоном получает 412 — и строка
+   * становится видимой (модель гонки, которую разрешает create-412 recovery).
+   */
+  hiddenCounterparties: Record<string, unknown>[] = [];
   stores: Record<string, unknown>[] = [];
   /** Строки для прохода poller'а (filter=updated>=). */
   updatedCounterparties: Record<string, unknown>[] = [];
   private createdSeq = 0;
+
+  /** Та же нормализация телефона, что и у клиента (8→7, 10→7). */
+  private digits(value: unknown): string {
+    const raw =
+      typeof value === "string" || typeof value === "number"
+        ? String(value)
+        : "";
+    const d = raw.replace(/\D/g, "");
+    if (d.length === 11 && d.startsWith("8")) return `7${d.slice(1)}`;
+    if (d.length === 10) return `7${d}`;
+    return d;
+  }
 
   handle = async (
     url: string,
@@ -85,7 +107,20 @@ class MoyskladFake {
 
     if (decoded.includes("/entity/counterparty")) {
       if (method === "POST") {
+        if (this.failPosts > 0) {
+          this.failPosts -= 1;
+          return { ok: false, status: 503, text: async () => "unavailable" };
+        }
         const body = JSON.parse((init as { body?: string }).body ?? "{}") as Record<string, unknown>;
+        // МойСклад сравнивает телефоны при создании нормализованно: дубликат → 412.
+        const clash = this.hiddenCounterparties.find(
+          (row) => this.digits(row.actualMobilePhone ?? row.phone) === this.digits(body.phone),
+        );
+        if (clash) {
+          this.hiddenCounterparties = this.hiddenCounterparties.filter((row) => row !== clash);
+          this.counterparties.push(clash);
+          return { ok: false, status: 412, text: async () => "phone already exists" };
+        }
         const id = `cccccccc-0000-0000-0000-${String(++this.createdSeq).padStart(12, "0")}`;
         const row = {
           id,
@@ -137,12 +172,10 @@ describe("MoySklad counterparty push (e2e)", () => {
   let bunkerId: string;
 
   const createMember = async (phone: string): Promise<string> => {
-    const response = await request(app.getHttpServer())
-      .post("/v1/members")
-      .set("Authorization", `Bearer ${adminToken}`)
-      .send({ phone, lastName: "Петров", firstName: "Иван" })
-      .expect(201);
-    return response.body.member.id as string;
+    const card = await app
+      .get(MembersService)
+      .create({ phone, lastName: "Петров", firstName: "Иван" }, bunkerId, "import_teyca");
+    return card.member.id;
   };
 
   const outboxState = async (): Promise<{ status: string; attempts: number }[]> => {
@@ -186,9 +219,11 @@ describe("MoySklad counterparty push (e2e)", () => {
     app.get(RateLimitService).reset();
     fake.calls = [];
     fake.counterparties = [];
+    fake.hiddenCounterparties = [];
     fake.stores = [];
     fake.updatedCounterparties = [];
     fake.failNextGet = 0;
+    fake.failPosts = 0;
 
     const tenants = app.get(TenantsService);
     bunkerId = (await tenants.create({ slug: "bunker", name: "Бункер" })).id;
@@ -397,5 +432,134 @@ describe("MoySklad counterparty push (e2e)", () => {
     // Страховка ADR 0014: связь всё равно достроена — будущие продажи
     // этого контрагента начислятся.
     expect((await memberRef(memberId)).msCounterpartyId).toBe(POLL_CP_UUID);
+  });
+
+  it("create 412 (гонка создания) — recovery линкует единственное совпадение вместо дубликата", async () => {
+    // Контрагент появился между нашим поиском и созданием: поиск его не
+    // видит, POST отвечает 412, recovery достаёт строку повторным поиском.
+    fake.hiddenCounterparties = [
+      { id: RACE_CP_UUID, name: "Гоночный Клиент", actualMobilePhone: `+${PHONE_NEW}` },
+    ];
+    const memberId = await createMember(PHONE_NEW);
+    await app.get(OutboxService).kick();
+
+    expect((await outboxState())[0].status).toBe("sent");
+    expect((await memberRef(memberId)).msCounterpartyId).toBe(RACE_CP_UUID);
+    // Создание отклонено один раз; дубликат не создан.
+    expect(fake.callsOf("POST", "/entity/counterparty")).toHaveLength(1);
+    expect(fake.counterparties).toHaveLength(1);
+    expect(fake.counterparties[0].id).toBe(RACE_CP_UUID);
+  });
+
+  /** Доводит событие outbox до failed: 5 попыток с принудительным next_attempt_at. */
+  const kickUntilFailed = async (): Promise<void> => {
+    for (let i = 0; i < 5; i++) {
+      const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+      await client`update outbox_events set next_attempt_at = now() where status = 'pending'`;
+      await client.end();
+      await app.get(OutboxService).kick();
+    }
+  };
+
+  it("scoped retry: dry-run перечисляет, apply сбрасывает failed→pending, воркер доставляет", async () => {
+    // Авария на создании контрагента — событие выдыхается в failed.
+    fake.failPosts = 100;
+    const memberId = await createMember(PHONE_NEW);
+    await kickUntilFailed();
+    expect(await outboxState()).toEqual([{ status: "failed", attempts: 5 }]);
+
+    // Dry-run по умолчанию: только перечисляет, ничего не меняет.
+    const dry = await request(app.getHttpServer())
+      .post("/v1/moysklad/member-sync/retry")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ dryRun: true })
+      .expect(200);
+    expect(dry.body).toMatchObject({
+      eventType: "member.sync_moysklad",
+      tenantId: bunkerId,
+      dryRun: true,
+      matched: 1,
+      retried: 0,
+    });
+    expect(dry.body.items[0]).toMatchObject({ memberId, attempts: 5 });
+    expect((await outboxState())[0].status).toBe("failed");
+
+    // Причина устранена — apply сбрасывает событие в pending.
+    fake.failPosts = 0;
+    const apply = await request(app.getHttpServer())
+      .post("/v1/moysklad/member-sync/retry")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ dryRun: false })
+      .expect(200);
+    expect(apply.body).toMatchObject({ dryRun: false, matched: 1, retried: 1 });
+    expect(await outboxState()).toEqual([{ status: "pending", attempts: 0 }]);
+
+    // Воркер доставляет сброшенное событие — участник привязан.
+    await app.get(OutboxService).kick();
+    expect((await outboxState())[0].status).toBe("sent");
+    expect((await memberRef(memberId)).msCounterpartyId).toMatch(/^cccccccc-/);
+
+    // Аудит обеих операций.
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    const audits = await client`
+      select count(*)::int n from audit_logs where action = 'moysklad.member_sync_retry'`;
+    expect(audits[0].n).toBe(2);
+    await client.end();
+  });
+
+  it("scoped retry не трогает чужие типы событий и чужие тенанты", async () => {
+    const otherTenantId = crypto.randomUUID();
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    await client`
+      insert into outbox_events (event_type, payload, status, attempts)
+      values
+        ('member.sync_moysklad', ${client.json({ memberId: crypto.randomUUID(), tenantId: otherTenantId })}, 'failed', 5),
+        ('moysklad.discount_apply', ${client.json({ tenantId: bunkerId, entity: "demand", docId: "d-1" })}, 'failed', 5)`;
+
+    const apply = await request(app.getHttpServer())
+      .post("/v1/moysklad/member-sync/retry")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ dryRun: false })
+      .expect(200);
+    // В скоупе bunker нет failed member.sync_moysklad — ничего не сброшено.
+    expect(apply.body).toMatchObject({ matched: 0, retried: 0 });
+
+    const rows = await client`
+      select event_type, status, attempts from outbox_events order by event_type`;
+    expect(rows).toEqual([
+      { event_type: "member.sync_moysklad", status: "failed", attempts: 5 },
+      { event_type: "moysklad.discount_apply", status: "failed", attempts: 5 },
+    ]);
+    await client.end();
+  });
+
+  it("retry endpoint: директор своей сети — 200, чужой tenantId — 404", async () => {
+    const employees = app.get(EmployeesService);
+    await employees.create({
+      login: "bn-director",
+      password: PASSWORD,
+      fullName: "Director",
+      role: "director",
+      tenantId: bunkerId,
+    });
+    const login = await request(app.getHttpServer())
+      .post("/v1/auth/login")
+      .send({ login: "bn-director", password: PASSWORD })
+      .expect(200);
+    const directorToken = login.body.accessToken as string;
+
+    // Директор имеет те же recovery-права в своей сети, что tenant_admin.
+    await request(app.getHttpServer())
+      .post("/v1/moysklad/member-sync/retry")
+      .set("Authorization", `Bearer ${directorToken}`)
+      .send({})
+      .expect(200);
+
+    // Tenant admin ограничен своей сетью: чужой tenantId — 404.
+    await request(app.getHttpServer())
+      .post("/v1/moysklad/member-sync/retry")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ tenantId: crypto.randomUUID() })
+      .expect(404);
   });
 });

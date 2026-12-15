@@ -8,6 +8,7 @@ import {
   counterpartyPhoneDigits,
   hasMoyskladToken,
   MoySkladClient,
+  MoyskladCounterpartyConflictError,
   type MsCounterparty,
 } from "./moysklad.client.js";
 import { linkMsCounterpartyTx, type MsCounterpartyLinkOutcome } from "./ms-counterparty-link.js";
@@ -45,6 +46,31 @@ export async function enqueueCounterpartySync(
     eventType: MEMBER_MOYSKLAD_SYNC_EVENT,
     payload: { memberId, tenantId } satisfies MemberMoyskladSyncPayload,
   });
+}
+
+/**
+ * Retryable link conflict: the counterparty is owned by ANOTHER member.
+ * Throwing keeps the outbox event alive (retries, then a loud failed state)
+ * instead of closing it as sent while the member stays unlinked.
+ */
+export class MsCounterpartyLinkConflictError extends Error {
+  constructor(memberId: string, msCounterpartyId: string) {
+    super(
+      `member ${memberId}: counterparty ${msCounterpartyId} already belongs to another member — manual resolution needed`,
+    );
+    this.name = "MsCounterpartyLinkConflictError";
+  }
+}
+
+/** Explicit duplicate failure — never pick an arbitrary row. */
+function duplicateCounterpartiesError(
+  phone: string,
+  matches: { id: string }[],
+): Error {
+  const ids = matches.map((row) => row.id).join(", ");
+  return new Error(
+    `MoySklad duplicate counterparties for ${phone} (${ids}) — manual resolution needed`,
+  );
 }
 
 /** "Фамилия Имя" for MoySklad's required name field; the phone when unnamed. */
@@ -115,7 +141,12 @@ export class MoyskladCounterpartySyncService {
       lastName: member.lastName,
       firstName: member.firstName,
     });
-    await this.linkMember(payload.tenantId, member.id, counterparty.id);
+    const outcome = await this.linkMember(payload.tenantId, member.id, counterparty.id);
+    if (outcome === "conflict") {
+      // Retryable: the event must not close as sent while the member is
+      // unlinked — retries give manual resolution time, then a loud failed.
+      throw new MsCounterpartyLinkConflictError(member.id, counterparty.id);
+    }
     this.logger.log(
       `member ${member.id} (${member.phone}) → MoySklad counterparty ${counterparty.id}`,
     );
@@ -123,15 +154,19 @@ export class MoyskladCounterpartySyncService {
 
   /**
    * Finds the counterparty by phone or creates one, carrying the account's
-   * bonus-program flag (the same marker the intake poller filters on).
+   * bonus-program flag (the same marker the intake poller filters on). The
+   * full normalized search runs first: MORE THAN ONE match is an explicit
+   * failure BEFORE any patch, create or link — never an arbitrary pick.
    */
   private async ensureCounterparty(
     slug: string,
     phone: string,
     name: { lastName: string | null; firstName: string | null },
   ): Promise<MsCounterparty> {
-    const existing = await this.moysklad.searchCounterpartyByPhone(slug, phone);
+    const matches = await this.moysklad.searchAllCounterpartiesByPhone(slug, phone);
+    if (matches.length > 1) throw duplicateCounterpartiesError(phone, matches);
     const bonusProgramHref = await this.moysklad.bonusProgramHref(slug);
+    const [existing] = matches;
     if (existing) {
       // Staff-created rows usually lack the marker; keep it consistent.
       if (bonusProgramHref && !existing.bonusProgram) {
@@ -143,11 +178,50 @@ export class MoyskladCounterpartySyncService {
       }
       return existing;
     }
-    return this.moysklad.createCounterparty(slug, {
-      name: counterpartyName({ ...name, phone }),
-      phone,
-      bonusProgramHref,
-    });
+    return this.moysklad
+      .createCounterparty(slug, {
+        name: counterpartyName({ ...name, phone }),
+        phone,
+        bonusProgramHref,
+      })
+      .catch((error: unknown) => {
+        if (error instanceof MoyskladCounterpartyConflictError) {
+          return this.recoverFromCreateConflict(slug, phone, error);
+        }
+        throw error;
+      });
+  }
+
+  /**
+   * HTTP 412 recovery: the create collided with a counterparty MoySklad
+   * already keeps (typically a race — the row appeared between our search
+   * and create). Re-search by normalized digits and link ONLY a unique
+   * match; duplicates and zero matches stay explicit failures — the outbox
+   * event fails with a readable lastError for manual resolution instead of
+   * silently picking an arbitrary row.
+   */
+  private async recoverFromCreateConflict(
+    slug: string,
+    phone: string,
+    cause: MoyskladCounterpartyConflictError,
+  ): Promise<MsCounterparty> {
+    const matches = await this.moysklad.searchAllCounterpartiesByPhone(slug, phone);
+    if (matches.length === 0) throw cause;
+    if (matches.length > 1) throw duplicateCounterpartiesError(phone, matches);
+    const [match] = matches;
+    this.logger.warn(
+      `create 412 for ${slug} ${phone}: recovered by linking existing counterparty ${match.id}`,
+    );
+    // Same consistency as the pre-found path: carry the bonus-program flag.
+    const bonusProgramHref = await this.moysklad.bonusProgramHref(slug);
+    if (bonusProgramHref && !match.bonusProgram) {
+      await this.moysklad.patchCounterparty(slug, match.id, {
+        bonusProgram: {
+          meta: { href: bonusProgramHref, type: "bonusprogram", mediaType: "application/json" },
+        },
+      });
+    }
+    return match;
   }
 
   /**
