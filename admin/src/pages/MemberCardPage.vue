@@ -79,6 +79,7 @@ const adjustReason = ref("");
 const progress = ref<Progress | null>(null);
 
 /* Data tab edit form. */
+const editPhone = ref("");
 const editLastName = ref("");
 const editFirstName = ref("");
 const editMiddleName = ref("");
@@ -99,6 +100,7 @@ async function load(): Promise<void> {
     entries.value = history.items;
     progress.value = progressResponse;
     summary.value = summaryResponse;
+    editPhone.value = card.value.member.phone ?? "";
     editLastName.value = card.value.member.lastName ?? "";
     editFirstName.value = card.value.member.firstName ?? "";
     editMiddleName.value = card.value.member.middleName ?? "";
@@ -147,7 +149,9 @@ async function saveData(): Promise<void> {
   editNote.value = "";
   editBusy.value = true;
   try {
+    const phone = editPhone.value.trim();
     await api.patch(`/v1/members/${props.id}`, {
+      ...(phone ? { phone } : {}),
       lastName: editLastName.value || null,
       firstName: editFirstName.value || null,
       middleName: editMiddleName.value || null,
@@ -410,6 +414,10 @@ const canExport = () =>
           </div>
         </div>
         <div class="grid-2">
+          <div class="field">
+            <label for="d-phone">Телефон</label>
+            <input id="d-phone" v-model="editPhone" autocomplete="off" inputmode="tel" />
+          </div>
           <div class="field">
             <label for="d-last">Фамилия</label>
             <input id="d-last" v-model="editLastName" autocomplete="off" />

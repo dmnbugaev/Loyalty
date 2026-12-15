@@ -6,6 +6,7 @@ import { api } from '../api.js';
 import {
   auth,
   FULL_ACCESS_ROLES,
+  HISTORY_ROLES,
   logout,
   OFFICE_ROLES,
 } from '../auth.js';
@@ -15,10 +16,11 @@ const router = useRouter();
 /**
  * Sidebar follows the Teyca cabinet layout (stage H): Клиенты, Аналитика,
  * Акции, Интеграция, Точки продаж. Обзор stays on top as the home screen.
- * Full-access roles (super_admin, tenant_admin, director) see everything;
- * marketer/smm get the overview, analytics, aggregated RFM, promotions and
- * stores, but no members, operations, rules, employees, imports,
- * integrations or audit. Cashiers live in the РМК and never see this shell.
+ * Full-access roles (super_admin, tenant_admin, director, marketer) see
+ * everything except the action history, which stays with the top rank
+ * (super_admin, tenant_admin, director). smm gets overview, analytics,
+ * aggregated RFM, promotions and stores. Cashiers live in the РМК and
+ * never see this shell.
  */
 interface NavLink {
   to: string;
@@ -30,6 +32,7 @@ interface NavLink {
 
 const OFFICE = OFFICE_ROLES as string[];
 const FULL = FULL_ACCESS_ROLES as string[];
+const HISTORY = HISTORY_ROLES as string[];
 
 const links: NavLink[] = [
   { to: '/', label: 'Обзор', icon: 'dashboard', group: '', roles: OFFICE },
@@ -66,7 +69,7 @@ const links: NavLink[] = [
     label: 'Журнал действий',
     icon: 'audit',
     group: 'Аналитика',
-    roles: FULL,
+    roles: HISTORY,
   },
   {
     to: '/rfm',

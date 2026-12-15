@@ -27,6 +27,12 @@ export class CreateMemberDto {
 }
 
 export class UpdateMemberDto {
+  /** Raw phone as typed; normalized to 7XXXXXXXXXX in the service. */
+  @IsOptional()
+  @IsString()
+  @Length(6, 20)
+  phone?: string;
+
   @IsOptional()
   @IsString()
   @MaxLength(80)

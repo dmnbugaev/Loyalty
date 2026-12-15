@@ -2,6 +2,7 @@ import { createRouter, createWebHistory } from "vue-router";
 import {
   auth,
   FULL_ACCESS_ROLES,
+  HISTORY_ROLES,
   homePathFor,
   OFFICE_ROLES,
   RMK_ROLES,
@@ -28,7 +29,7 @@ export const router = createRouter({
     { path: "/stats", component: () => import("./pages/StatsPage.vue"), meta: { roles: OFFICE_ROLES } },
     { path: "/operations", component: () => import("./pages/OperationsPage.vue"), meta: { roles: FULL_ACCESS_ROLES } },
     { path: "/rfm", component: () => import("./pages/RfmPage.vue"), meta: { roles: OFFICE_ROLES } },
-    { path: "/audit", component: () => import("./pages/AuditPage.vue"), meta: { roles: FULL_ACCESS_ROLES } },
+    { path: "/audit", component: () => import("./pages/AuditPage.vue"), meta: { roles: HISTORY_ROLES } },
     { path: "/:pathMatch(.*)*", redirect: "/" },
   ],
 });

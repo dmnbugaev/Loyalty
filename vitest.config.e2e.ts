@@ -5,7 +5,7 @@ export default defineConfig({
   test: {
     globals: true,
     root: './',
-    include: ['**/*.e2e-spec.ts'],
+    include: ['test/**/*.e2e-spec.ts'],
     setupFiles: ['./test/setup-e2e.ts'],
     // One shared test database: files must not run in parallel.
     fileParallelism: false,

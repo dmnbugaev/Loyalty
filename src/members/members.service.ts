@@ -553,16 +553,28 @@ export class MembersService {
 
   async update(id: string, dto: UpdateMemberDto): Promise<void> {
     await this.mustExist(id);
-    await this.db
-      .update(members)
-      .set({
-        ...(dto.lastName !== undefined ? { lastName: dto.lastName } : {}),
-        ...(dto.firstName !== undefined ? { firstName: dto.firstName } : {}),
-        ...(dto.middleName !== undefined ? { middleName: dto.middleName } : {}),
-        ...(dto.birthDate !== undefined ? { birthDate: dto.birthDate } : {}),
-        updatedAt: new Date(),
-      })
-      .where(eq(members.id, id));
+    // normalizePhone throws BadRequest on invalid input, so an unparseable
+    // phone never reaches the UPDATE; the per-tenant unique index guards the
+    // race-free uniqueness check below.
+    const phone = dto.phone !== undefined ? normalizePhone(dto.phone) : undefined;
+    try {
+      await this.db
+        .update(members)
+        .set({
+          ...(phone !== undefined ? { phone } : {}),
+          ...(dto.lastName !== undefined ? { lastName: dto.lastName } : {}),
+          ...(dto.firstName !== undefined ? { firstName: dto.firstName } : {}),
+          ...(dto.middleName !== undefined ? { middleName: dto.middleName } : {}),
+          ...(dto.birthDate !== undefined ? { birthDate: dto.birthDate } : {}),
+          updatedAt: new Date(),
+        })
+        .where(eq(members.id, id));
+    } catch (error) {
+      if (uniqueViolationConstraint(error) === "members_tenant_phone_key") {
+        throw new ConflictException("Member with this phone already exists in the network");
+      }
+      throw error;
+    }
   }
 
   /** Blocks/unblocks the member and their account together. */
