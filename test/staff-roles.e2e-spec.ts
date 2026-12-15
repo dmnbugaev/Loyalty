@@ -111,72 +111,55 @@ describe("Staff roles and least privilege (e2e)", () => {
     await authorized(token).get("/v1/stores").expect(200);
   });
 
-  it.each(["smm"] as const)("%s cannot read personal or administrative data", async (role) => {
-    const token = await addEmployee(role);
+  it.each(["marketer", "smm"] as const)(
+    "%s manages clients and balances but never sees the action history",
+    async (role) => {
+      const token = await addEmployee(role);
+      const card = await members.create(
+        { phone: "79005556677", firstName: "Мария", lastName: "Иванова" },
+        prohookId,
+        "import_teyca",
+      );
 
-    await authorized(token).get("/v1/members/search").expect(403);
-    await authorized(token).get("/v1/employees").expect(403);
-    await authorized(token).get("/v1/admin/operations").expect(403);
-    await authorized(token).get("/v1/admin/export/members").expect(403);
-    await authorized(token).get("/v1/admin/rfm/members?segment=champions").expect(403);
-    await authorized(token).get("/v1/loyalty-rules").expect(403);
-    await authorized(token).get("/v1/audit-logs").expect(403);
-    await authorized(token)
-      .post("/v1/admin/rfm/settings")
-      .send({ days: 365, mode: "auto" })
-      .expect(403);
-    await authorized(token)
-      .post(`/v1/ops/redemptions/${crypto.randomUUID()}/confirm`)
-      .send({ code: "123456" })
-      .expect(403);
-  });
+      await authorized(token)
+        .get("/v1/members/search?name=Мария")
+        .expect(200);
+      await authorized(token).get(`/v1/members/${card.member.id}`).expect(200);
 
-  it("marketer manages clients and balances but never sees the action history", async () => {
-    const token = await addEmployee("marketer");
-    const card = await members.create(
-      { phone: "79005556677", firstName: "Мария", lastName: "Иванова" },
-      prohookId,
-      "import_teyca",
-    );
+      await authorized(token)
+        .patch(`/v1/members/${card.member.id}`)
+        .send({ phone: "+7 (900) 555-66-88", firstName: "Маря" })
+        .expect(200);
+      const updated = await authorized(token)
+        .get(`/v1/members/${card.member.id}`)
+        .expect(200);
+      expect(updated.body.member.phone).toBe("79005556688");
+      expect(updated.body.member.firstName).toBe("Маря");
 
-    await authorized(token)
-      .get("/v1/members/search?name=Мария")
-      .expect(200);
-    await authorized(token).get(`/v1/members/${card.member.id}`).expect(200);
+      await authorized(token)
+        .patch(`/v1/members/${card.member.id}`)
+        .send({ phone: "not-a-phone" })
+        .expect(400);
+      const other = await members.create({ phone: "79005556699" }, prohookId, "import_teyca");
+      await authorized(token)
+        .patch(`/v1/members/${card.member.id}`)
+        .send({ phone: other.member.phone })
+        .expect(409);
 
-    await authorized(token)
-      .patch(`/v1/members/${card.member.id}`)
-      .send({ phone: "+7 (900) 555-66-88", firstName: "Маря" })
-      .expect(200);
-    const updated = await authorized(token)
-      .get(`/v1/members/${card.member.id}`)
-      .expect(200);
-    expect(updated.body.member.phone).toBe("79005556688");
-    expect(updated.body.member.firstName).toBe("Маря");
-
-    await authorized(token)
-      .patch(`/v1/members/${card.member.id}`)
-      .send({ phone: "not-a-phone" })
-      .expect(400);
-    const other = await members.create({ phone: "79005556699" }, prohookId, "import_teyca");
-    await authorized(token)
-      .patch(`/v1/members/${card.member.id}`)
-      .send({ phone: other.member.phone })
-      .expect(409);
-
-    await authorized(token)
-      .post("/v1/ops/adjustments")
-      .send({ memberId: card.member.id, points: 10, reason: "Ошибка кассира — допначисление" })
-      .expect(201);
-    await authorized(token)
-      .post("/v1/ops/adjustments")
-      .send({ memberId: card.member.id, points: -5, reason: "Ошибочное начисление" })
-      .expect(201);
-    await authorized(token).get("/v1/admin/operations").expect(200);
-    await authorized(token).get("/v1/admin/export/members").expect(200);
-    await authorized(token).get("/v1/employees").expect(200);
-    await authorized(token).get("/v1/audit-logs").expect(403);
-  });
+      await authorized(token)
+        .post("/v1/ops/adjustments")
+        .send({ memberId: card.member.id, points: 10, reason: "Ошибка кассира — допначисление" })
+        .expect(201);
+      await authorized(token)
+        .post("/v1/ops/adjustments")
+        .send({ memberId: card.member.id, points: -5, reason: "Ошибочное начисление" })
+        .expect(201);
+      await authorized(token).get("/v1/admin/operations").expect(200);
+      await authorized(token).get("/v1/admin/export/members").expect(200);
+      await authorized(token).get("/v1/employees").expect(200);
+      await authorized(token).get("/v1/audit-logs").expect(403);
+    },
+  );
 
   it("promotion slots do not expose another tenant to marketing", async () => {
     const token = await addEmployee("marketer");

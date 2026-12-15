@@ -16,10 +16,9 @@ const router = useRouter();
 /**
  * Sidebar follows the Teyca cabinet layout (stage H): Клиенты, Аналитика,
  * Акции, Интеграция, Точки продаж. Обзор stays on top as the home screen.
- * Full-access roles (super_admin, tenant_admin, director, marketer) see
- * everything except the action history, which stays with the top rank
- * (super_admin, tenant_admin, director). smm gets overview, analytics,
- * aggregated RFM, promotions and stores. Cashiers live in the РМК and
+ * Full-access roles (super_admin, tenant_admin, director, marketer, smm)
+ * see everything except the action history, which stays with the top rank
+ * (super_admin, tenant_admin, director). Cashiers live in the РМК and
  * never see this shell.
  */
 interface NavLink {
