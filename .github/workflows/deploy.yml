@@ -19,6 +19,11 @@ on:
         required: false
         default: false
         type: boolean
+      list_ms_stores:
+        description: List MoySklad warehouses with archived flags (read-only diagnostic)
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: deploy-production
@@ -66,3 +71,9 @@ jobs:
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
             "cd /var/www/Loyalty && node --env-file=.env scripts/sync-store-directory.mjs && \
              node --env-file=.env scripts/sync-store-directory.mjs --apply"
+
+      - name: List MoySklad warehouses (read-only diagnostic)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.list_ms_stores == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/list-moysklad-stores.mjs"
