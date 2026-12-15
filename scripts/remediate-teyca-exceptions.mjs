@@ -672,10 +672,10 @@ async function main() {
     }
 
     const plan = JSON.parse(await readFile(planPath, 'utf8'));
-    // Reject stale/unreviewed/conflicting artifacts before even an admin login.
-    const current = await dryRunRemediation({ sql, csvText });
-    assertApplyAllowed(plan, current);
     const adminToken = await login(apiUrl);
+    // Authentication is required for both execution and operation replay.
+    // applyRemediation owns fresh validation and stale-plan crash recovery;
+    // rejecting a changed source here would make repeated --apply unusable.
     const results = await applyRemediation({
       sql,
       csvText,
