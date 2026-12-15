@@ -303,15 +303,15 @@ describe('MoySklad automatic receipt discounts (e2e, ADR 0016)', () => {
     const entries = (await client`select points from ledger_entries`) as {
       points: number;
     }[];
-    const applications =
-      (await client`select count(*)::int as n from promotion_applications`) as {
-        n: number;
-      }[];
+    const applications = (await client`
+      select count(*)::int as n from promotion_applications
+      where ledger_entry_id is null and receipt_key = ${`ms:retaildemand:${saleId}`}
+    `) as { n: number }[];
     expect(entries).toHaveLength(1);
     expect(entries[0].points).toBe(45);
-    // Discount promotions change the price, not the points — they never
-    // appear in promotion_applications.
-    expect(applications[0].n).toBe(0);
+    // Discount promotions land in promotion_applications with a null entry
+    // and a receipt key (ADR 0023) — that is what per-member limits count.
+    expect(applications[0].n).toBe(1);
     const discountAudit =
       (await client`select action, entity_id, details, event_key from audit_logs where action = 'promotion.discount_applied'`) as {
         action: string;
@@ -322,6 +322,7 @@ describe('MoySklad automatic receipt discounts (e2e, ADR 0016)', () => {
     expect(discountAudit).toHaveLength(1);
     expect(discountAudit[0].details).toMatchObject({
       promotionVersion: 1,
+      kind: 'percent',
       percent: 10,
       totalPercent: 10,
       entity: 'retaildemand',

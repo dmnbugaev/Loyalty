@@ -97,6 +97,17 @@ export class AccrualPreviewDto {
   @IsInt()
   @Min(1)
   amountMinor!: number;
+
+  /**
+   * Basket lines for the promotion preview — the same lines the accrual will
+   * record, so product-conditional promotions (ADR 0023) preview exactly as
+   * they will commit.
+   */
+  @IsOptional()
+  @ArrayMaxSize(100)
+  @ValidateNested({ each: true })
+  @Type(() => BasketLineDto)
+  basket?: BasketLineDto[];
 }
 
 /** One basket line for the minimum-price check (ADR 0008). */

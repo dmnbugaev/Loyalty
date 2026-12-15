@@ -751,6 +751,14 @@ export const promotions = pgTable(
     audience: jsonb()
       .notNull()
       .default(sql`'{}'::jsonb`),
+    /**
+     * Receipt-level trigger conditions (ADR 0023): product presence with a
+     * per-item quantity threshold and purchase weekdays. Validated in
+     * PromotionsService, consumed by both the accrual and discount engines.
+     */
+    conditions: jsonb()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
     version: integer().notNull().default(1),
     createdBy: uuid().references(() => employees.id, { onDelete: 'set null' }),
     createdAt: createdAt(),
@@ -833,9 +841,12 @@ export const promotionApplications = pgTable(
       .references(() => promotions.id, { onDelete: 'restrict' }),
     /** Promotion version at the moment of application (historical truth). */
     promotionVersion: integer().notNull(),
-    ledgerEntryId: uuid()
-      .notNull()
-      .references(() => ledgerEntries.id, { onDelete: 'restrict' }),
+    /** Ledger entry for accrual applications; null for discount-only ones. */
+    ledgerEntryId: uuid().references(() => ledgerEntries.id, {
+      onDelete: 'restrict',
+    }),
+    /** Receipt identity (e.g. the MoySklad document ref) deduping replays. */
+    receiptKey: text(),
     memberId: uuid()
       .notNull()
       .references(() => members.id, { onDelete: 'restrict' }),
@@ -847,6 +858,9 @@ export const promotionApplications = pgTable(
     index('promotion_applications_entry_idx').on(t.ledgerEntryId),
     index('promotion_applications_promotion_idx').on(t.promotionId, t.memberId),
     index('promotion_applications_member_idx').on(t.memberId),
+    uniqueIndex('promotion_applications_receipt_key_idx')
+      .on(t.promotionId, t.memberId, t.receiptKey)
+      .where(sql`${t.receiptKey} is not null`),
   ],
 );
 

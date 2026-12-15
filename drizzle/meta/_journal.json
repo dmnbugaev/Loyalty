@@ -113,6 +113,13 @@
       "when": 1797333532401,
       "tag": "0015_repair_loyalty_rule_jsonb",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1797355598336,
+      "tag": "0016_whole_doctor_doom",
+      "breakpoints": true
     }
   ]
 }

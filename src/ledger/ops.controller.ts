@@ -38,6 +38,7 @@ import {
   RefundPurchaseDto,
 } from './dto/ops.dto.js';
 import { minPriceCapPoints } from './rules-engine.js';
+import type { ReceiptItem } from '../promotions/promotion-conditions.js';
 import { IsString, Matches } from 'class-validator';
 import { VerificationService } from '../verification/verification.service.js';
 import { Ip } from '@nestjs/common';
@@ -89,6 +90,33 @@ export class OpsController {
     );
   }
 
+  /**
+   * Receipt items for promotion conditions (ADR 0023): basket lines mapped to
+   * their MoySklad product ids. Null when the basket is absent or references
+   * a product missing from the catalog — product-conditional promotions then
+   * honestly do not apply instead of guessing.
+   */
+  private async itemsFromBasket(
+    tenantId: string,
+    basket?: BasketLineDto[] | null,
+  ): Promise<ReceiptItem[] | null> {
+    if (!basket?.length) return null;
+    const products = await this.catalog.byIdsForTenant(
+      tenantId,
+      basket.map((line) => line.productId),
+    );
+    const externalIds = new Map(
+      products.map((product) => [product.id, product.externalId]),
+    );
+    const items: ReceiptItem[] = [];
+    for (const line of basket) {
+      const externalId = externalIds.get(line.productId);
+      if (!externalId) return null;
+      items.push({ externalId, quantity: line.qty });
+    }
+    return items;
+  }
+
   @Post('accruals')
   @Roles(...RMK_ROLES)
   async accrue(
@@ -117,6 +145,7 @@ export class OpsController {
       amountMinor: dto.amountMinor,
       externalRef: dto.externalRef ?? null,
       basket: dto.basket ?? null,
+      items: await this.itemsFromBasket(card.member.tenantId, dto.basket),
       redemptionRequestId: dto.redemptionRequestId ?? null,
       purchasedAt: dto.purchasedAt ? new Date(dto.purchasedAt) : undefined,
       idempotencyKey: dto.idempotencyKey ?? null,
@@ -166,6 +195,7 @@ export class OpsController {
       memberId: card.member.id,
       storeId: dto.storeId,
       amountMinor: dto.amountMinor,
+      items: await this.itemsFromBasket(card.member.tenantId, dto.basket),
     });
   }
 

@@ -123,6 +123,11 @@ export class CreatePromotionDto {
   @IsObject()
   audience?: Record<string, unknown>;
 
+  /** Receipt-level trigger conditions (ADR 0023). */
+  @IsOptional()
+  @IsObject()
+  conditions?: Record<string, unknown>;
+
   /** Empty array = all stores of the network. */
   @IsOptional()
   @IsArray()
@@ -185,6 +190,11 @@ export class UpdatePromotionDto {
   @IsOptional()
   @IsObject()
   audience?: Record<string, unknown>;
+
+  /** Receipt-level trigger conditions (ADR 0023). */
+  @IsOptional()
+  @IsObject()
+  conditions?: Record<string, unknown>;
 
   @IsOptional()
   @IsArray()

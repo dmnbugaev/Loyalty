@@ -24,6 +24,10 @@ import {
   type MsCounterparty,
   type MsSaleDocument,
 } from './moysklad.client.js';
+import {
+  needsReceiptPositions,
+} from '../promotions/promotion-position-probe.js';
+import type { ReceiptItem } from '../promotions/promotion-conditions.js';
 
 interface WebhookEvent {
   entity: string;
@@ -359,6 +363,26 @@ export class MoyskladWebhookService implements OnModuleInit {
       parsedSaleAt && !Number.isNaN(parsedSaleAt.getTime())
         ? parsedSaleAt
         : new Date();
+    // Product-conditional promotions (ADR 0023) need the receipt lines even
+    // when no discount promotion would fire — one extra GET, only when such
+    // promotions are active.
+    let items: ReceiptItem[] | null = null;
+    if (await needsReceiptPositions(this.db, tenant.id, store.id, saleAt)) {
+      const detailed = await this.moysklad.saleDocumentById(
+        tenant.slug,
+        entity,
+        id,
+        'expand=positions',
+      );
+      const positions = detailed?.positions?.rows ?? [];
+      items = positions.flatMap((position) => {
+        const assortmentId = uuidFromHref(position.assortment?.meta?.href);
+        const quantity = Number(position.quantity ?? 0);
+        return assortmentId && Number.isFinite(quantity) && quantity > 0
+          ? [{ externalId: assortmentId, quantity }]
+          : [];
+      });
+    }
     let effectiveSum = sum;
     try {
       const patch = await this.discount.applyForSaleDoc(
@@ -410,6 +434,7 @@ export class MoyskladWebhookService implements OnModuleInit {
       employeeId: null,
       amountMinor: effectiveSum,
       externalRef: `ms:${entity}:${id}`,
+      items,
       purchasedAt: saleAt,
       idempotencyKey: `moysklad:${entity}:${id}`,
       source: 'system',

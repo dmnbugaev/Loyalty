@@ -188,6 +188,8 @@ export class PromotionsService implements OnModuleInit {
     this.validatePeriod(startsAt, endsAt);
     this.validateCombination(dto.combinationMode ?? 'none', dto.combinesWith);
     this.validateRules(dto.rules);
+    this.validateLimits(dto.limits ?? {});
+    if (dto.conditions !== undefined) this.validateConditions(dto.conditions);
     return this.db.transaction(async (tx) => {
       const [row] = await tx
         .insert(promotions)
@@ -202,6 +204,7 @@ export class PromotionsService implements OnModuleInit {
           combinationMode: dto.combinationMode ?? 'none',
           limits: (dto.limits ?? {}) as Record<string, unknown>,
           audience: (dto.audience ?? {}) as Record<string, unknown>,
+          conditions: (dto.conditions ?? {}) as Record<string, unknown>,
           createdBy: createdBy || null,
         })
         .returning();
@@ -356,6 +359,8 @@ export class PromotionsService implements OnModuleInit {
       }
       this.validateCombination(mode, partners);
       if (dto.rules !== undefined) this.validateRules(dto.rules);
+      if (dto.limits !== undefined) this.validateLimits(dto.limits);
+      if (dto.conditions !== undefined) this.validateConditions(dto.conditions);
 
       const candidate: PromotionDetail = {
         ...current,
@@ -368,6 +373,10 @@ export class PromotionsService implements OnModuleInit {
         combinationMode: mode,
         limits: (dto.limits ?? current.limits) as Record<string, unknown>,
         audience: (dto.audience ?? current.audience) as Record<string, unknown>,
+        conditions: (dto.conditions ?? current.conditions) as Record<
+          string,
+          unknown
+        >,
         storeIds: [...(dto.storeIds ?? current.storeIds)].sort(),
         rules: dto.rules ?? current.rules,
         combinesWith: [...(partners ?? current.combinesWith)].sort(),
@@ -386,6 +395,7 @@ export class PromotionsService implements OnModuleInit {
           combinationMode: candidate.combinationMode,
           limits: candidate.limits,
           audience: candidate.audience,
+          conditions: candidate.conditions,
           version: current.version + 1,
           updatedAt: new Date(),
         })
@@ -641,6 +651,7 @@ export class PromotionsService implements OnModuleInit {
       combinationMode: detail.combinationMode,
       limits: detail.limits,
       audience: detail.audience,
+      conditions: detail.conditions,
       version: detail.version,
       createdBy: detail.createdBy,
       createdAt: detail.createdAt.toISOString(),
@@ -667,6 +678,7 @@ export class PromotionsService implements OnModuleInit {
       'combinationMode',
       'limits',
       'audience',
+      'conditions',
       'storeIds',
       'rules',
       'combinesWith',
@@ -708,8 +720,16 @@ export class PromotionsService implements OnModuleInit {
         this.validateAccrualPercentParameters(rule.parameters ?? {});
         continue;
       }
+      if (rule.ruleType === 'accrual_fixed') {
+        this.validateAccrualFixedParameters(rule.parameters ?? {});
+        continue;
+      }
       if (rule.ruleType === 'discount_percent') {
         this.validateDiscountPercentParameters(rule.parameters ?? {});
+        continue;
+      }
+      if (rule.ruleType === 'discount_fixed') {
+        this.validateDiscountFixedParameters(rule.parameters ?? {});
         continue;
       }
       throw new BadRequestException(
@@ -722,6 +742,154 @@ export class PromotionsService implements OnModuleInit {
     return typeof value === 'number' && Number.isInteger(value)
       ? value
       : undefined;
+  }
+
+  private stringList(value: unknown, max: number): string[] | undefined {
+    if (value === undefined) return undefined;
+    if (
+      !Array.isArray(value) ||
+      value.length === 0 ||
+      value.length > max ||
+      !value.every((item) => typeof item === 'string' && item.length > 0)
+    ) {
+      return undefined;
+    }
+    return value as string[];
+  }
+
+  private validateAccrualFixedParameters(
+    params: Record<string, unknown>,
+  ): void {
+    const points = this.integer(params.points);
+    if (points === undefined || points < 1 || points > 1_000_000) {
+      throw new BadRequestException(
+        'accrual_fixed: параметр points должен быть целым числом от 1 до 1 000 000',
+      );
+    }
+    const expiresAfterDays = this.integer(params.expiresAfterDays);
+    if (expiresAfterDays !== undefined && expiresAfterDays < 1) {
+      throw new BadRequestException(
+        'accrual_fixed: параметр expiresAfterDays должен быть целым числом не меньше 1',
+      );
+    }
+  }
+
+  private validateDiscountFixedParameters(
+    params: Record<string, unknown>,
+  ): void {
+    const amountMinor = this.integer(params.amountMinor);
+    if (amountMinor === undefined || amountMinor < 1 || amountMinor > 10_000_000) {
+      throw new BadRequestException(
+        'discount_fixed: параметр amountMinor должен быть целым числом от 1 до 10 000 000 (копейки)',
+      );
+    }
+    const targets = this.stringList(params.targetExternalIds, 200);
+    if (params.targetExternalIds !== undefined && targets === undefined) {
+      throw new BadRequestException(
+        'discount_fixed: targetExternalIds должен быть непустым массивом строк (до 200 позиций)',
+      );
+    }
+  }
+
+  /**
+   * Per-member usage limits (ADR 0023). Unknown keys are rejected so a typo
+   * like "perMenber" never silently disables the limit.
+   */
+  private validateLimits(limits: Record<string, unknown>): void {
+    const keys = Object.keys(limits ?? {});
+    for (const key of keys) {
+      if (key !== 'perMember') {
+        throw new BadRequestException(
+          `limits: неизвестный ключ ${key} (допустимо perMember)`,
+        );
+      }
+    }
+    if (limits?.perMember === undefined) return;
+    const perMember = limits.perMember as Record<string, unknown> | null;
+    if (perMember === null || typeof perMember !== 'object') {
+      throw new BadRequestException('limits.perMember должен быть объектом');
+    }
+    for (const key of Object.keys(perMember)) {
+      if (key !== 'count' && key !== 'period') {
+        throw new BadRequestException(
+          `limits.perMember: неизвестный ключ ${key} (допустимы count, period)`,
+        );
+      }
+    }
+    const count = this.integer(perMember.count);
+    if (count === undefined || count < 1) {
+      throw new BadRequestException(
+        'limits.perMember.count должен быть целым числом не меньше 1',
+      );
+    }
+    if (
+      perMember.period !== undefined &&
+      (typeof perMember.period !== 'string' ||
+        !['all_time', 'per_day', 'per_week', 'per_month'].includes(
+          perMember.period,
+        ))
+    ) {
+      throw new BadRequestException(
+        'limits.perMember.period должен быть all_time, per_day, per_week или per_month',
+      );
+    }
+  }
+
+  /**
+   * Receipt-level trigger conditions (ADR 0023): product presence with a
+   * per-item quantity threshold and purchase weekdays. Unknown keys are
+   * rejected the same way as limits.
+   */
+  private validateConditions(conditions: Record<string, unknown>): void {
+    const keys = Object.keys(conditions ?? {});
+    for (const key of keys) {
+      if (key !== 'products' && key !== 'daysOfWeek') {
+        throw new BadRequestException(
+          `conditions: неизвестный ключ ${key} (допустимы products, daysOfWeek)`,
+        );
+      }
+    }
+    if (conditions?.products !== undefined) {
+      const products = conditions.products as Record<string, unknown> | null;
+      if (products === null || typeof products !== 'object') {
+        throw new BadRequestException('conditions.products должен быть объектом');
+      }
+      for (const key of Object.keys(products)) {
+        if (key !== 'externalIds' && key !== 'minQtyPerItem') {
+          throw new BadRequestException(
+            `conditions.products: неизвестный ключ ${key} (допустимы externalIds, minQtyPerItem)`,
+          );
+        }
+      }
+      const externalIds = this.stringList(products.externalIds, 200);
+      if (externalIds === undefined) {
+        throw new BadRequestException(
+          'conditions.products.externalIds должен быть непустым массивом строк (до 200 позиций)',
+        );
+      }
+      const minQtyPerItem = this.integer(products.minQtyPerItem);
+      if (minQtyPerItem === undefined || minQtyPerItem < 1) {
+        throw new BadRequestException(
+          'conditions.products.minQtyPerItem должен быть целым числом не меньше 1',
+        );
+      }
+    }
+    if (conditions?.daysOfWeek !== undefined) {
+      const days = conditions.daysOfWeek;
+      const valid =
+        Array.isArray(days) &&
+        days.length > 0 &&
+        days.length <= 7 &&
+        days.every((day) => this.integer(day) !== undefined && day >= 1 && day <= 7);
+      if (!valid) {
+        throw new BadRequestException(
+          'conditions.daysOfWeek должен быть непустым массивом чисел 1..7 (ISO: 1 = понедельник)',
+        );
+      }
+    }
+    if (keys.length === 0) {
+      throw new BadRequestException('conditions не может быть пустым объектом');
+    }
   }
 
   private validateAccrualPercentParameters(

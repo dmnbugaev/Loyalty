@@ -2,15 +2,18 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { AuditService } from '../audit/audit.service.js';
 import { DB, type Db } from '../database/database.module.js';
-import { moyskladProducts } from '../database/schema.js';
+import { moyskladProducts, promotionApplications } from '../database/schema.js';
 import { MoySkladClient, type MsSalePosition } from './moysklad.client.js';
 import {
+  hasActiveDiscountPromotions,
+  positionFixedDiscountMinor,
   selectActiveDiscount,
   targetPositionPriceMinor,
   type DiscountPromotionSelection,
   type DiscountSelection,
   type RejectedDiscountPromotion,
 } from '../promotions/discount-engine.js';
+import type { ReceiptItem } from '../promotions/promotion-conditions.js';
 
 export const MOYSKLAD_DISCOUNT_APPLY_EVENT = 'moysklad.discount_apply';
 
@@ -90,14 +93,17 @@ export class MoyskladDiscountService {
     };
     let changes: DiscountPositionChange[] = [];
     try {
-      discount = await selectActiveDiscount(
-        this.db,
-        tenant.id,
-        loyaStoreId,
-        context.saleAt ?? new Date(),
-      );
-      await this.recordRejected(tenant.id, discount.rejected);
-      if (discount.percent <= 0) return empty('no active discount promotions');
+      // Cheap probe first: no active discount promotions — no MoySklad GET.
+      if (
+        !(await hasActiveDiscountPromotions(
+          this.db,
+          tenant.id,
+          loyaStoreId,
+          context.saleAt ?? new Date(),
+        ))
+      ) {
+        return empty('no active discount promotions');
+      }
 
       const doc = await this.moysklad.saleDocumentById(
         tenant.slug,
@@ -110,7 +116,29 @@ export class MoyskladDiscountService {
       const positions = doc.positions?.rows ?? [];
       if (positions.length === 0)
         throw new Error('sale document has no positions');
+      const items: ReceiptItem[] = positions.flatMap((position) => {
+        const assortmentId = uuidFromHref(position.assortment?.meta?.href);
+        const quantity = Number(position.quantity ?? 0);
+        return assortmentId && Number.isFinite(quantity) && quantity > 0
+          ? [{ externalId: assortmentId, quantity }]
+          : [];
+      });
 
+      discount = await selectActiveDiscount(
+        this.db,
+        tenant.id,
+        loyaStoreId,
+        context.saleAt ?? new Date(),
+        { memberId: context.memberId ?? null, items },
+      );
+      await this.recordRejected(tenant.id, discount.rejected);
+      if (discount.promotions.length === 0)
+        return empty('no active discount promotions');
+
+      const percentTotal = discount.promotions.reduce(
+        (sum, promotion) => sum + promotion.percent,
+        0,
+      );
       const minPrices = await this.minPriceMap(tenant.id, positions);
       for (const position of positions) {
         const priceMinor = Math.round(Number(position.price ?? 0));
@@ -127,7 +155,8 @@ export class MoyskladDiscountService {
           priceMinor,
           currentMinor,
           minPriceMinor,
-          discount.percent,
+          percentTotal,
+          positionFixedDiscountMinor(discount.promotions, assortmentId),
         );
         if (target !== null) {
           changes.push({
@@ -165,13 +194,17 @@ export class MoyskladDiscountService {
         );
       }
 
+      const fixedSummary = discount.promotions
+        .filter((promotion) => promotion.kind === 'fixed')
+        .map((promotion) => `${promotion.amountMinor / 100}₽`)
+        .join('+');
       const result: DiscountPatchResult = {
         patchedCount: changes.length,
         updatedSumMinor,
-        percent: discount.percent,
+        percent: percentTotal,
         note:
           changes.length > 0
-            ? `${discount.percent}% on ${changes.length} positions`
+            ? `${percentTotal}%${fixedSummary ? ` + ${fixedSummary}` : ''} on ${changes.length} positions`
             : 'prices already at or below the promotion target',
         promotions: discount.promotions,
         positions: changes,
@@ -185,7 +218,7 @@ export class MoyskladDiscountService {
         context,
       );
       this.logger.log(
-        `discount ${tenant.slug}: ${discount.percent}% confirmed for ${entity}/${docId}; changed=${changes.length}`,
+        `discount ${tenant.slug}: ${percentTotal}%${fixedSummary ? `+${fixedSummary}` : ''} confirmed for ${entity}/${docId}; changed=${changes.length}`,
       );
       return result;
     } catch (error) {
@@ -212,16 +245,34 @@ export class MoyskladDiscountService {
     context: DiscountApplyContext,
   ): Promise<void> {
     for (const promotion of result.promotions) {
+      // Per-member limit bookkeeping (ADR 0023): one application per receipt,
+      // deduped by the receipt key so webhook/poller/outbox replays never
+      // double-count against the limit.
+      if (context.memberId) {
+        await this.db
+          .insert(promotionApplications)
+          .values({
+            promotionId: promotion.id,
+            promotionVersion: promotion.version,
+            ledgerEntryId: null,
+            receiptKey: `ms:${entity}:${docId}`,
+            memberId: context.memberId,
+          })
+          .onConflictDoNothing();
+      }
       await this.audit.recordAsync({
         actor: { system: true },
         tenantId: tenant.id,
         action: 'promotion.discount_applied',
         entityType: 'promotion',
         entityId: promotion.id,
-        eventKey: `promotion.discount_applied:${entity}:${docId}:${promotion.id}:${promotion.version}:${promotion.percent}`,
+        eventKey: `promotion.discount_applied:${entity}:${docId}:${promotion.id}:${promotion.version}:${promotion.kind}`,
         details: {
           promotionVersion: promotion.version,
+          kind: promotion.kind,
           percent: promotion.percent,
+          amountMinor: promotion.amountMinor,
+          targetExternalIds: promotion.targetExternalIds,
           totalPercent: result.percent,
           entity,
           documentId: docId,
@@ -295,10 +346,10 @@ export class MoyskladDiscountService {
         action: 'promotion.rule_rejected',
         entityType: 'promotion',
         entityId: promotion.id,
-        eventKey: `promotion.rule_rejected:${promotion.id}:${promotion.version}`,
+        eventKey: `promotion.rule_rejected:${promotion.id}:${promotion.version}:${promotion.reason}`,
         details: {
           promotionVersion: promotion.version,
-          reason: 'invalid_rule_parameters',
+          reason: promotion.reason,
           parameters: promotion.ruleParameters,
         },
       });

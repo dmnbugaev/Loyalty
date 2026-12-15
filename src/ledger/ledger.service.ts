@@ -44,10 +44,19 @@ import {
   type StackCandidate,
 } from '../promotions/promotion-combination.js';
 import {
+  matchesReceiptConditions,
+  parseConditions,
+  parsePerMemberLimit,
+  zonedWindowStart,
+  type ReceiptItem,
+} from '../promotions/promotion-conditions.js';
+import {
   checkRedemptionLimits,
   computeAccrualPoints,
   computeCashbackPercent,
+  isValidAccrualFixedParams,
   isValidAccrualParams,
+  type AccrualFixedParams,
   type AccrualParams,
   type BasketLine,
   type RedemptionCapParams,
@@ -62,6 +71,7 @@ type RejectedPromotionRule = {
   title: string;
   version: number;
   ruleParameters: unknown;
+  reason?: string;
 };
 
 export interface AccrualInput {
@@ -75,6 +85,12 @@ export interface AccrualInput {
   externalRef?: string | null;
   /** Basket lines recorded with the purchase, for product refunds. */
   basket?: BasketLine[] | null;
+  /**
+   * Receipt lines by MoySklad product id — the position data the promotion
+   * conditions (ADR 0023) match against; null = unknown (product-conditional
+   * promotions then do not apply).
+   */
+  items?: ReceiptItem[] | null;
   /** Confirmed redemption of the same sale; linked to the new purchase. */
   redemptionRequestId?: string | null;
   purchasedAt?: Date;
@@ -93,13 +109,22 @@ export interface AccrualPreview {
   /** "promotion" when active promotions override the base rule, else "rule". */
   source: 'promotion' | 'rule';
   points: number;
-  ruleType: 'promotion.accrual_percent' | 'tiered_cashback' | 'accrual_percent';
+  ruleType:
+    | 'promotion.accrual_percent'
+    | 'promotion.accrual_fixed'
+    | 'tiered_cashback'
+    | 'accrual_percent';
   /** True when stacked promotions were capped at 100% of the purchase (ADR 0011). */
   capped: boolean;
   promotions: {
     promotionId: string;
     title: string;
+    /** Whole-receipt percent contribution (0 for fixed-point promotions). */
     percent: number;
+    /** Fixed-point contribution (0 for percent promotions, ADR 0023). */
+    fixedPoints: number;
+    /** Expiry override in days when the promotion carries one (ADR 0023). */
+    expiresAfterDays: number | null;
     points: number;
   }[];
   /** Effective whole-receipt percent (tiered incl. the current purchase,
@@ -303,6 +328,7 @@ export class LedgerService {
         input.storeId,
         input.purchasedAt ?? new Date(),
         rejectedPromotions,
+        { memberId: input.memberId, items: input.items ?? null },
       );
       await this.recordRejectedPromotionRules(
         tx,
@@ -363,21 +389,30 @@ export class LedgerService {
         spendSoFarMinor: stats.spendMinor,
       };
       // Each stacked promotion computes its own points (its own rounding and
-      // cap), the sum may never exceed 100% of the purchase amount — with
-      // 1 point = 1 ₽ = 100 kopecks that is amountMinor / 100 (ADR 0011).
+      // cap for percents, a fixed grant for accrual_fixed — ADR 0023). The
+      // percent sum may never exceed 100% of the purchase amount — with
+      // 1 point = 1 ₽ = 100 kopecks that is amountMinor / 100 (ADR 0011);
+      // fixed-point grants are absolute and sit on top of that cap.
       const stackedPoints = stacked.map((promotion) => ({
         promotion,
-        points: computeAccrualPoints(
-          input.amountMinor,
-          promotion.ruleParameters as AccrualParams,
-        ),
+        isFixed: (promotion as { ruleType?: string }).ruleType === 'accrual_fixed',
+        points:
+          (promotion as { ruleType?: string }).ruleType === 'accrual_fixed'
+            ? (promotion.ruleParameters as AccrualFixedParams).points
+            : computeAccrualPoints(
+                input.amountMinor,
+                promotion.ruleParameters as AccrualParams,
+              ),
       }));
       if (stacked.length > 0) {
         const amountCap = Math.floor(input.amountMinor / 100);
-        points = Math.min(
-          stackedPoints.reduce((sum, row) => sum + row.points, 0),
-          amountCap,
-        );
+        const percentTotal = stackedPoints
+          .filter((row) => !row.isFixed)
+          .reduce((sum, row) => sum + row.points, 0);
+        const fixedTotal = stackedPoints
+          .filter((row) => row.isFixed)
+          .reduce((sum, row) => sum + row.points, 0);
+        points = Math.min(percentTotal, amountCap) + fixedTotal;
       } else if (rule.ruleType === 'tiered_cashback') {
         // Personal percent includes the current purchase: the very purchase
         // that completes a step is already paid out at the higher percent.
@@ -436,6 +471,25 @@ export class LedgerService {
         return { replay: false, points: 0, entry: null };
       }
 
+      // Promotions may shorten the lot lifetime (ADR 0023, accrual_fixed
+      // expiresAfterDays): the strictest override wins, one entry carries
+      // one lot.
+      const expiryDays = stackedPoints
+        .filter((row) => row.isFixed)
+        .map(
+          (row) =>
+            (row.promotion.ruleParameters as AccrualFixedParams)
+              .expiresAfterDays,
+        )
+        .filter((days): days is number => typeof days === 'number' && days >= 1);
+      const lotExpiresAt =
+        expiryDays.length > 0
+          ? new Date(
+              (input.purchasedAt ?? new Date()).getTime() +
+                Math.min(...expiryDays) * 24 * 60 * 60 * 1000,
+            )
+          : null;
+
       const entry = await this.insertEntry(tx, {
         tenantId: input.tenantId,
         accountId: account.id,
@@ -448,10 +502,13 @@ export class LedgerService {
         purchaseId,
         idempotencyKey: input.idempotencyKey ?? null,
         lotEarnedPeriod: stats.period,
+        lotExpiresAt,
         ruleSnapshot:
           stacked.length > 0
             ? {
-                ruleType: 'promotion.accrual_percent',
+                ruleType: stackedPoints.some((row) => row.isFixed)
+                  ? 'promotion.accrual_fixed'
+                  : 'promotion.accrual_percent',
                 promotions: stackedPoints.map(
                   ({ promotion, points: promotionPoints }) => ({
                     promotionId: promotion.id,
@@ -528,6 +585,7 @@ export class LedgerService {
     memberId: string;
     storeId: string;
     amountMinor: number;
+    items?: ReceiptItem[] | null;
   }): Promise<AccrualPreview> {
     return this.db.transaction(async (tx) => {
       await this.mustStore(tx, input.storeId, input.tenantId);
@@ -541,26 +599,53 @@ export class LedgerService {
         tx,
         input.tenantId,
         input.storeId,
+        new Date(),
+        undefined,
+        { memberId: input.memberId, items: input.items ?? null },
       );
       if (stacked.length > 0) {
-        const rows = stacked.map((promotion) => ({
-          promotion,
-          points: computeAccrualPoints(
-            input.amountMinor,
-            promotion.ruleParameters as AccrualParams,
-          ),
-        }));
+        const rows = stacked.map((promotion) => {
+          const isFixed =
+            (promotion as { ruleType?: string }).ruleType === 'accrual_fixed';
+          return {
+            promotion,
+            isFixed,
+            points: isFixed
+              ? (promotion.ruleParameters as AccrualFixedParams).points
+              : computeAccrualPoints(
+                  input.amountMinor,
+                  promotion.ruleParameters as AccrualParams,
+                ),
+            expiresAfterDays: isFixed
+              ? ((promotion.ruleParameters as AccrualFixedParams)
+                  .expiresAfterDays ?? null)
+              : null,
+          };
+        });
         const amountCap = Math.floor(input.amountMinor / 100);
-        const rawSum = rows.reduce((sum, row) => sum + row.points, 0);
+        const percentSum = rows
+          .filter((row) => !row.isFixed)
+          .reduce((sum, row) => sum + row.points, 0);
+        const fixedSum = rows
+          .filter((row) => row.isFixed)
+          .reduce((sum, row) => sum + row.points, 0);
         return {
           source: 'promotion' as const,
-          points: Math.min(rawSum, amountCap),
-          ruleType: 'promotion.accrual_percent',
-          capped: rawSum > amountCap,
-          promotions: rows.map(({ promotion, points }) => ({
+          points: Math.min(percentSum, amountCap) + fixedSum,
+          ruleType: rows.some((row) => row.isFixed)
+            ? ('promotion.accrual_fixed' as const)
+            : ('promotion.accrual_percent' as const),
+          capped: percentSum > amountCap,
+          promotions: rows.map(({ promotion, points, isFixed, expiresAfterDays }) => ({
             promotionId: promotion.id,
             title: promotion.title,
-            percent: (promotion.ruleParameters as AccrualParams).percent ?? 0,
+            percent: isFixed
+              ? 0
+              : ((promotion.ruleParameters as AccrualParams).percent ?? 0),
+            fixedPoints: isFixed
+              ? (promotion.ruleParameters as AccrualFixedParams).points
+              : 0,
+            expiresAfterDays,
             points,
           })),
           percent: null,
@@ -1987,6 +2072,7 @@ export class LedgerService {
     storeId: string,
     at = new Date(),
     rejected?: RejectedPromotionRule[],
+    args: { memberId?: string | null; items?: ReceiptItem[] | null } = {},
   ) {
     const candidateRows = await tx
       .select({
@@ -1994,7 +2080,11 @@ export class LedgerService {
         title: promotions.title,
         version: promotions.version,
         combinationMode: promotions.combinationMode,
+        ruleType: promotionRules.ruleType,
         ruleParameters: promotionRules.parameters,
+        conditions: promotions.conditions,
+        limits: promotions.limits,
+        timezone: promotions.timezone,
       })
       .from(promotions)
       .innerJoin(promotionRules, eq(promotionRules.promotionId, promotions.id))
@@ -2002,7 +2092,10 @@ export class LedgerService {
         and(
           eq(promotions.tenantId, tenantId),
           eq(promotions.status, 'active'),
-          eq(promotionRules.ruleType, 'accrual_percent'),
+          inArray(promotionRules.ruleType, [
+            'accrual_percent',
+            'accrual_fixed',
+          ]),
           or(isNull(promotions.startsAt), lte(promotions.startsAt, at)),
           or(isNull(promotions.endsAt), gte(promotions.endsAt, at)),
           sql`(
@@ -2016,11 +2109,23 @@ export class LedgerService {
       )
       .orderBy(promotions.priority, promotions.createdAt);
 
-    // A promotion may carry several rules; keep only its first accrual row.
+    // A promotion may carry several rules; keep only its first valid accrual
+    // row (percent or fixed, ADR 0023). Invalid parameters/config are audited
+    // rejections; unmet receipt conditions silently exclude the promotion.
     const rows: (typeof candidateRows)[number][] = [];
     const seen = new Set<string>();
+    const conditionsById = new Map<string, ReturnType<typeof parseConditions>>();
     for (const row of candidateRows) {
-      if (!isValidAccrualParams(row.ruleParameters as AccrualParams)) {
+      const params = row.ruleParameters as Record<string, unknown> | null;
+      const validPercent =
+        row.ruleType === 'accrual_percent' &&
+        params !== null &&
+        isValidAccrualParams(params as unknown as AccrualParams);
+      const validFixed =
+        row.ruleType === 'accrual_fixed' &&
+        params !== null &&
+        isValidAccrualFixedParams(params as unknown as AccrualFixedParams);
+      if (!validPercent && !validFixed) {
         rejected?.push({
           id: row.id,
           title: row.title,
@@ -2029,14 +2134,86 @@ export class LedgerService {
         });
         continue;
       }
-      if (!seen.has(row.id)) {
-        seen.add(row.id);
-        rows.push(row);
+      if (seen.has(row.id)) continue;
+      const conditions = parseConditions(row.conditions);
+      if (conditions === null) {
+        rejected?.push({
+          id: row.id,
+          title: row.title,
+          version: row.version,
+          ruleParameters: row.ruleParameters,
+        });
+        continue;
+      }
+      conditionsById.set(row.id, conditions);
+      seen.add(row.id);
+      rows.push(row);
+    }
+
+    // Receipt-level conditions (ADR 0023).
+    const applicableRows = rows.filter((row) =>
+      matchesReceiptConditions(conditionsById.get(row.id)!, {
+        at,
+        timezone: row.timezone,
+        items: args.items ?? null,
+      }),
+    );
+    if (applicableRows.length === 0) return [];
+
+    // Per-member limits (ADR 0023), counted over promotion_applications.
+    const limitedRows = [];
+    if (args.memberId) {
+      const limitedIds = applicableRows
+        .filter((row) => parsePerMemberLimit(row.limits) !== null)
+        .map((row) => row.id);
+      const applicationRows = limitedIds.length
+        ? await tx
+            .select({
+              promotionId: promotionApplications.promotionId,
+              appliedAt: promotionApplications.appliedAt,
+            })
+            .from(promotionApplications)
+            .where(
+              and(
+                inArray(promotionApplications.promotionId, limitedIds),
+                eq(promotionApplications.memberId, args.memberId),
+              ),
+            )
+        : [];
+      for (const row of applicableRows) {
+        const limit = parsePerMemberLimit(row.limits);
+        if (limit === null) {
+          limitedRows.push(row);
+          continue;
+        }
+        const windowStart = zonedWindowStart(at, row.timezone, limit.period);
+        const used = applicationRows.filter(
+          (application) =>
+            application.promotionId === row.id &&
+            (windowStart === null ||
+              new Date(application.appliedAt).getTime() >=
+                windowStart.getTime()),
+        ).length;
+        if (used < limit.count) {
+          limitedRows.push(row);
+        } else {
+          rejected?.push({
+            id: row.id,
+            title: row.title,
+            version: row.version,
+            ruleParameters: row.ruleParameters,
+            reason: 'member_limit_reached',
+          });
+        }
+      }
+    } else {
+      for (const row of applicableRows) {
+        if (parsePerMemberLimit(row.limits) === null) limitedRows.push(row);
       }
     }
-    if (rows.length === 0) return [];
+    if (limitedRows.length === 0) return [];
 
-    const ids = rows.map((row) => row.id);
+    const ids = limitedRows.map((row) => row.id);
     const partnerRows = await tx
       .select({
         promotionId: promotionCombinations.promotionId,
@@ -2056,7 +2233,7 @@ export class LedgerService {
     }
 
     return selectStackablePromotions(
-      rows.map((row) => ({
+      limitedRows.map((row) => ({
         ...row,
         combinationMode:
           row.combinationMode as StackCandidate['combinationMode'],
@@ -2071,6 +2248,7 @@ export class LedgerService {
     rejected: RejectedPromotionRule[],
   ): Promise<void> {
     for (const promotion of rejected) {
+      const reason = promotion.reason ?? 'invalid_rule_parameters';
       await tx
         .insert(auditLogs)
         .values({
@@ -2080,10 +2258,10 @@ export class LedgerService {
           action: 'promotion.rule_rejected',
           entityType: 'promotion',
           entityId: promotion.id,
-          eventKey: `promotion.rule_rejected:${promotion.id}:${promotion.version}`,
+          eventKey: `promotion.rule_rejected:${promotion.id}:${promotion.version}:${reason}`,
           details: {
             promotionVersion: promotion.version,
-            reason: 'invalid_rule_parameters',
+            reason,
             parameters: promotion.ruleParameters,
           } as Record<string, unknown>,
         })
@@ -2176,6 +2354,8 @@ export class LedgerService {
       ruleSnapshot?: unknown;
       /** Earned period for the lot of a positive entry ('YYYY-MM'). */
       lotEarnedPeriod?: string | null;
+      /** Lot lifetime override (ADR 0023); null/omitted = the global policy. */
+      lotExpiresAt?: Date | null;
     },
   ): Promise<LedgerEntryRow> {
     const balanceAfter = values.balanceBefore + values.points;
@@ -2242,6 +2422,7 @@ export class LedgerService {
         entry,
         values.points,
         values.lotEarnedPeriod,
+        values.lotExpiresAt ?? null,
       );
     } else if (values.points < 0 && values.entryType !== 'expire') {
       // 'expire' entries burn their lots inside expireDueLots itself.
@@ -2270,6 +2451,7 @@ export class LedgerService {
     entry: LedgerEntryRow,
     points: number,
     earnedPeriod?: string | null,
+    expiresAtOverride?: Date | null,
   ): Promise<void> {
     const period = earnedPeriod ?? periodOf(entry.createdAt);
     await tx.insert(pointLots).values({
@@ -2277,7 +2459,9 @@ export class LedgerService {
       accountId: entry.accountId,
       sourceEntryId: entry.id,
       earnedPeriod: period,
-      expiresAt: periodEndExclusive(period, POINT_LOT_LIFETIME_MONTHS),
+      expiresAt:
+        expiresAtOverride ??
+        periodEndExclusive(period, POINT_LOT_LIFETIME_MONTHS),
       originalPoints: points,
       remainingPoints: points,
     });

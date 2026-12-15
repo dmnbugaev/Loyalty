@@ -1,19 +1,32 @@
 /**
- * Price-discount promotions (ADR 0016). While accrual_percent promotions
- * change how many points a sale earns, discount_percent promotions change
- * what the customer pays: the MoySklad sale document gets its positions
- * discounted automatically when a member is punched in.
+ * Price-discount promotions (ADR 0016, extended by ADR 0023). While
+ * accrual_percent promotions change how many points a sale earns, discount
+ * promotions change what the customer pays: the MoySklad sale document gets
+ * its positions discounted automatically when a member is punched in.
  *
- * Pure math here; the DB selection lives in selectActiveDiscount.
+ * Two rule kinds:
+ *   discount_percent — whole-receipt percent, stacked by summation (cap 100%).
+ *   discount_fixed   — fixed kopecks off each matching position (ADR 0023).
+ *
+ * Receipt-level conditions (products/daysOfWeek) and per-member limits gate
+ * both kinds. Pure math here; the DB selection lives in selectActiveDiscount.
  */
 
 import { and, eq, inArray, isNull, lte, gte, or, sql } from 'drizzle-orm';
 import { type Db } from '../database/database.module.js';
 import {
+  promotionApplications,
   promotionCombinations,
   promotions,
   promotionRules,
 } from '../database/schema.js';
+import {
+  matchesReceiptConditions,
+  parseConditions,
+  parsePerMemberLimit,
+  zonedWindowStart,
+  type ReceiptItem,
+} from './promotion-conditions.js';
 import {
   selectStackablePromotions,
   type StackCandidate,
@@ -25,11 +38,25 @@ export interface DiscountPercentParams {
   percent: number;
 }
 
+/** Parameters of a promotion_rules row with ruleType "discount_fixed" (ADR 0023). */
+export interface DiscountFixedParams {
+  /** Kopecks off each matching position, integer 1..10_000_000. */
+  amountMinor: number;
+  /** Matched positions; omitted = every position of the receipt. */
+  targetExternalIds?: string[];
+}
+
 export interface DiscountPromotionSelection {
   id: string;
   title: string;
   version: number;
+  kind: 'percent' | 'fixed';
+  /** Stacked percent contribution (0 for fixed-kind promotions). */
   percent: number;
+  /** Fixed kopecks per matching position (0 for percent-kind promotions). */
+  amountMinor: number;
+  /** Position filter of a fixed promotion; null = all positions. */
+  targetExternalIds: string[] | null;
 }
 
 export interface RejectedDiscountPromotion {
@@ -37,12 +64,20 @@ export interface RejectedDiscountPromotion {
   title: string;
   version: number;
   ruleParameters: unknown;
+  reason: string;
 }
 
 export interface DiscountSelection {
   percent: number;
   promotions: DiscountPromotionSelection[];
   rejected: RejectedDiscountPromotion[];
+}
+
+export interface SelectDiscountArgs {
+  /** Member the sale belongs to; null = anonymous (limits cannot be checked). */
+  memberId?: string | null;
+  /** Receipt lines reduced to product id + quantity; null = unknown. */
+  items?: ReceiptItem[] | null;
 }
 
 export const DISCOUNT_PERCENT_MAX = 100;
@@ -55,6 +90,34 @@ export function validDiscountPercent(parameters: unknown): number | null {
     percent <= 100
     ? percent
     : null;
+}
+
+export function validDiscountFixed(
+  parameters: unknown,
+): DiscountFixedParams | null {
+  if (parameters === null || typeof parameters !== 'object') return null;
+  const params = parameters as DiscountFixedParams;
+  const amountMinor = params.amountMinor;
+  if (
+    typeof amountMinor !== 'number' ||
+    !Number.isInteger(amountMinor) ||
+    amountMinor < 1 ||
+    amountMinor > 10_000_000
+  ) {
+    return null;
+  }
+  const targets = params.targetExternalIds;
+  if (
+    targets !== undefined &&
+    (!Array.isArray(targets) ||
+      targets.length === 0 ||
+      !targets.every((id) => typeof id === 'string' && id.length > 0))
+  ) {
+    return null;
+  }
+  return targets === undefined
+    ? { amountMinor }
+    : { amountMinor, targetExternalIds: targets };
 }
 
 /**
@@ -81,7 +144,10 @@ export function stackDiscountPercent(
  * - `currentMinor` is what the position costs right now (discountedPrice or
  *   price when no discount is set yet);
  * - `minPriceMinor` is the MoySklad "минимальная цена" of the product — the
- *   same floor bonus redemptions respect (ADR 0008); unknown = no clamp.
+ *   same floor bonus redemptions respect (ADR 0008); unknown = no clamp;
+ * - `discountPercent` is the stacked whole-receipt percent;
+ * - `discountFixedMinor` sums fixed-amount promotions matching this position
+ *   (ADR 0023); the fixed amount is subtracted after the percent.
  *
  * Returns null when nothing has to change. Loya discounts but never raises:
  * when the cashier already went deeper than the promotion, the position
@@ -93,10 +159,13 @@ export function targetPositionPriceMinor(
   currentMinor: number,
   minPriceMinor: number | null,
   discountPercent: number,
+  discountFixedMinor = 0,
 ): number | null {
   if (priceMinor <= 0) return null;
   const capped = Math.min(Math.max(discountPercent, 0), DISCOUNT_PERCENT_MAX);
-  const target = Math.floor((priceMinor * (100 - capped)) / 100);
+  let target = Math.floor((priceMinor * (100 - capped)) / 100);
+  target -= Math.max(discountFixedMinor, 0);
+  if (target < 0) target = 0;
   const clamped =
     minPriceMinor !== null ? Math.max(target, minPriceMinor) : target;
   const final = Math.min(currentMinor, clamped);
@@ -104,15 +173,73 @@ export function targetPositionPriceMinor(
 }
 
 /**
- * Active discount_percent promotions for the store (no store rows = all
- * stores), priority asc with createdAt tie-break, stacked per combination
- * modes — mirrors applicableAccrualPromotions in ledger.service (ADR 0011).
+ * Fixed kopecks off a specific position from the stacked selections (ADR 0023):
+ * every fixed-kind promotion whose targets include the product (or that has
+ * no target filter) contributes its amount.
+ */
+export function positionFixedDiscountMinor(
+  promotions: DiscountPromotionSelection[],
+  externalId: string | null,
+): number {
+  let total = 0;
+  for (const promotion of promotions) {
+    if (promotion.kind !== 'fixed') continue;
+    if (
+      externalId !== null &&
+      (promotion.targetExternalIds === null ||
+        promotion.targetExternalIds.includes(externalId))
+    ) {
+      total += promotion.amountMinor;
+    }
+  }
+  return total;
+}
+
+/** Cheap probe: does any active discount promotion exist for this receipt? */
+export async function hasActiveDiscountPromotions(
+  db: Db,
+  tenantId: string,
+  storeId: string,
+  at = new Date(),
+): Promise<boolean> {
+  const [row] = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(promotions)
+    .innerJoin(promotionRules, eq(promotionRules.promotionId, promotions.id))
+    .where(
+      and(
+        eq(promotions.tenantId, tenantId),
+        eq(promotions.status, 'active'),
+        inArray(promotionRules.ruleType, [
+          'discount_percent',
+          'discount_fixed',
+        ]),
+        or(isNull(promotions.startsAt), lte(promotions.startsAt, at)),
+        or(isNull(promotions.endsAt), gte(promotions.endsAt, at)),
+        sql`(
+          not exists (select 1 from promotion_stores ps where ps.promotion_id = ${promotions.id})
+          or exists (
+            select 1 from promotion_stores ps2
+            where ps2.promotion_id = ${promotions.id} and ps2.store_id = ${storeId}
+          )
+        )`,
+      ),
+    );
+  return (row?.count ?? 0) > 0;
+}
+
+/**
+ * Active discount promotions for the receipt (no store rows = all stores),
+ * priority asc with createdAt tie-break, stacked per combination modes —
+ * mirrors applicableAccrualPromotions in ledger.service (ADR 0011). Receipt
+ * conditions and per-member limits filter the result (ADR 0023).
  */
 export async function selectActiveDiscount(
   db: Db,
   tenantId: string,
   storeId: string,
   at = new Date(),
+  args: SelectDiscountArgs = {},
 ): Promise<DiscountSelection> {
   const candidateRows = await db
     .select({
@@ -120,7 +247,11 @@ export async function selectActiveDiscount(
       title: promotions.title,
       version: promotions.version,
       combinationMode: promotions.combinationMode,
+      ruleType: promotionRules.ruleType,
       ruleParameters: promotionRules.parameters,
+      conditions: promotions.conditions,
+      limits: promotions.limits,
+      timezone: promotions.timezone,
     })
     .from(promotions)
     .innerJoin(promotionRules, eq(promotionRules.promotionId, promotions.id))
@@ -128,7 +259,10 @@ export async function selectActiveDiscount(
       and(
         eq(promotions.tenantId, tenantId),
         eq(promotions.status, 'active'),
-        eq(promotionRules.ruleType, 'discount_percent'),
+        inArray(promotionRules.ruleType, [
+          'discount_percent',
+          'discount_fixed',
+        ]),
         or(isNull(promotions.startsAt), lte(promotions.startsAt, at)),
         or(isNull(promotions.endsAt), gte(promotions.endsAt, at)),
         sql`(
@@ -142,28 +276,129 @@ export async function selectActiveDiscount(
     )
     .orderBy(promotions.priority, promotions.createdAt);
 
-  // A promotion may carry several rules; keep only its first discount row.
+  // A promotion may carry several rules; keep only its first valid discount
+  // row (either kind). Invalid parameters and config are audited rejections;
+  // unmet receipt conditions just mean the promotion does not apply here.
   const rows: (typeof candidateRows)[number][] = [];
   const rejected: RejectedDiscountPromotion[] = [];
   const seen = new Set<string>();
+  const conditionsById = new Map<
+    string,
+    ReturnType<typeof parseConditions>
+  >();
   for (const row of candidateRows) {
-    if (validDiscountPercent(row.ruleParameters) === null) {
+    const percent =
+      row.ruleType === 'discount_percent'
+        ? validDiscountPercent(row.ruleParameters)
+        : null;
+    const fixed =
+      percent === null && row.ruleType === 'discount_fixed'
+        ? validDiscountFixed(row.ruleParameters)
+        : null;
+    if (percent === null && fixed === null) {
       rejected.push({
         id: row.id,
         title: row.title,
         version: row.version,
         ruleParameters: row.ruleParameters,
+        reason: 'invalid_rule_parameters',
       });
       continue;
     }
-    if (!seen.has(row.id)) {
-      seen.add(row.id);
-      rows.push(row);
+    if (seen.has(row.id)) continue;
+    const conditions = parseConditions(row.conditions);
+    if (conditions === null) {
+      rejected.push({
+        id: row.id,
+        title: row.title,
+        version: row.version,
+        ruleParameters: row.ruleParameters,
+        reason: 'invalid_conditions',
+      });
+      continue;
+    }
+    conditionsById.set(row.id, conditions);
+    seen.add(row.id);
+    rows.push(row);
+  }
+
+  // Receipt-level conditions (ADR 0023).
+  const applicableRows = rows.filter((row) => {
+    const conditions = conditionsById.get(row.id)!;
+    return matchesReceiptConditions(conditions, {
+      at,
+      timezone: row.timezone,
+      items: args.items ?? null,
+    });
+  });
+  if (applicableRows.length === 0) return { percent: 0, promotions: [], rejected };
+
+  // Per-member limits (ADR 0023): applications of the same promotion count
+  // against the limit inside the window; anonymous receipts cannot be
+  // checked, so a limited promotion never applies to them.
+  const limitedRows = [];
+  if (args.memberId) {
+    const limitedIds = applicableRows
+      .filter((row) => parsePerMemberLimit(row.limits) !== null)
+      .map((row) => row.id);
+    const applicationRows = limitedIds.length
+      ? await db
+          .select({
+            promotionId: promotionApplications.promotionId,
+            appliedAt: promotionApplications.appliedAt,
+          })
+          .from(promotionApplications)
+          .where(
+            and(
+              inArray(promotionApplications.promotionId, limitedIds),
+              eq(promotionApplications.memberId, args.memberId),
+            ),
+          )
+      : [];
+    for (const row of applicableRows) {
+      const limit = parsePerMemberLimit(row.limits);
+      if (limit === null) {
+        limitedRows.push(row);
+        continue;
+      }
+      const windowStart = zonedWindowStart(at, row.timezone, limit.period);
+      const used = applicationRows.filter(
+        (application) =>
+          application.promotionId === row.id &&
+          (windowStart === null ||
+            new Date(application.appliedAt).getTime() >= windowStart.getTime()),
+      ).length;
+      if (used < limit.count) {
+        limitedRows.push(row);
+      } else {
+        rejected.push({
+          id: row.id,
+          title: row.title,
+          version: row.version,
+          ruleParameters: row.ruleParameters,
+          reason: 'member_limit_reached',
+        });
+      }
+    }
+  } else {
+    // Anonymous receipt: only unlimited promotions may apply.
+    for (const row of applicableRows) {
+      if (parsePerMemberLimit(row.limits) === null) {
+        limitedRows.push(row);
+      } else {
+        rejected.push({
+          id: row.id,
+          title: row.title,
+          version: row.version,
+          ruleParameters: row.ruleParameters,
+          reason: 'member_unknown',
+        });
+      }
     }
   }
-  if (rows.length === 0) return { percent: 0, promotions: [], rejected };
+  if (limitedRows.length === 0) return { percent: 0, promotions: [], rejected };
 
-  const ids = rows.map((row) => row.id);
+  const ids = limitedRows.map((row) => row.id);
   const partnerRows = await db
     .select({
       promotionId: promotionCombinations.promotionId,
@@ -183,21 +418,41 @@ export async function selectActiveDiscount(
   }
 
   const stacked = selectStackablePromotions(
-    rows.map((row) => ({
+    limitedRows.map((row) => ({
       ...row,
       combinationMode: row.combinationMode as StackCandidate['combinationMode'],
     })),
     (id) => partners.get(id) ?? new Set<string>(),
   );
 
-  return {
-    percent: stackDiscountPercent(stacked),
-    promotions: stacked.map((row) => ({
+  const selections: DiscountPromotionSelection[] = stacked.map((row) => {
+    const percent = validDiscountPercent(row.ruleParameters);
+    if (percent !== null) {
+      return {
+        id: row.id,
+        title: row.title,
+        version: row.version,
+        kind: 'percent' as const,
+        percent,
+        amountMinor: 0,
+        targetExternalIds: null,
+      };
+    }
+    const fixed = validDiscountFixed(row.ruleParameters)!;
+    return {
       id: row.id,
       title: row.title,
       version: row.version,
-      percent: validDiscountPercent(row.ruleParameters)!,
-    })),
+      kind: 'fixed' as const,
+      percent: 0,
+      amountMinor: fixed.amountMinor,
+      targetExternalIds: fixed.targetExternalIds ?? null,
+    };
+  });
+
+  return {
+    percent: stackDiscountPercent(stacked),
+    promotions: selections,
     rejected,
   };
 }

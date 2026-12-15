@@ -54,8 +54,18 @@ export interface WelcomeBonusParams {
   points: number;
 }
 
+/** Promotion rule granting a fixed number of points per qualifying receipt (ADR 0023). */
+export interface AccrualFixedParams {
+  ruleType: 'accrual_fixed';
+  /** Points granted, integer 1..1_000_000. */
+  points: number;
+  /** Lot lifetime override in days (e.g. 90); default is the global lot policy. */
+  expiresAfterDays?: number;
+}
+
 export type LoyaltyRuleParameters =
   | AccrualParams
+  | AccrualFixedParams
   | RedemptionCapParams
   | TieredCashbackParams
   | WelcomeBonusParams;
@@ -79,6 +89,23 @@ export function isValidAccrualParams(params: AccrualParams): boolean {
       ['floor', 'round', 'ceil'].includes(params.rounding)) &&
     (cap === undefined ||
       (typeof cap === 'number' && Number.isInteger(cap) && cap >= 0))
+  );
+}
+
+export function isValidAccrualFixedParams(
+  params: AccrualFixedParams,
+): boolean {
+  const points = params?.points;
+  const expiresAfterDays = params?.expiresAfterDays;
+  return (
+    typeof points === 'number' &&
+    Number.isInteger(points) &&
+    points >= 1 &&
+    points <= 1_000_000 &&
+    (expiresAfterDays === undefined ||
+      (typeof expiresAfterDays === 'number' &&
+        Number.isInteger(expiresAfterDays) &&
+        expiresAfterDays >= 1))
   );
 }
 

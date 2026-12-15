@@ -1018,6 +1018,8 @@ describe('Accrual preview for the cashier workstation (e2e)', () => {
         promotionId: expect.any(String),
         title: 'Среда 10%',
         percent: 10,
+        fixedPoints: 0,
+        expiresAfterDays: null,
         points: 100,
       },
     ]);
