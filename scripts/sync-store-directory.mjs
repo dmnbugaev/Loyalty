@@ -109,6 +109,7 @@ const REOPEN = {
   prohook: [
     {
       matchName: 'МСК. ЖК Студио - Аэропорта 8',
+      alsoMatch: ['ЖК Студио (Аэропорта, 8)'],
       city: 'Москва',
       name: 'ЖК Студио - Аэропорта 8',
       address: 'ЖК Студио - Аэропорта 8',
@@ -175,7 +176,10 @@ try {
     const reopenedIds = new Set();
     for (const entry of REOPEN[slug] ?? []) {
       const row = rows.find(
-        (candidate) => candidate.name === entry.matchName || candidate.name === entry.name,
+        (candidate) =>
+          candidate.name === entry.matchName ||
+          candidate.name === entry.name ||
+          entry.alsoMatch?.includes(candidate.name),
       );
       if (!row) {
         console.log(
