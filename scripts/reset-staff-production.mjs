@@ -13,7 +13,7 @@ const NETWORKS = [
   { slug: "prohook", name: "ProHook", cashiers: 31 },
   { slug: "bunker", name: "Бункер", cashiers: 18 },
 ];
-const EXCLUDED_STORE = /склад|доставка|рц|ожидает|шаблон|брак|ремонт|самовывоз|прохук|бункер|даня|илья/i;
+const EXCLUDED_STORE = /^брак|^даня|^илья|^прохук|^бункер|^рц|^ремонт|^ожидает|^шаблон|^доставка|^самовывоз|^склад\s+(доставка|анастасия|елена|юлия|виктора|техническая)\b/i;
 
 function arg(name) {
   const index = process.argv.indexOf(`--${name}`);
