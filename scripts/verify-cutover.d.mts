@@ -52,6 +52,8 @@ export interface RetryOptions {
   random?: () => number;
   /** Name used in the final error, e.g. "MoySklad". */
   label?: string;
+  /** Sanitized URL shown in the final error (secrets masked). */
+  errorUrl?: string;
 }
 
 /**
@@ -64,6 +66,15 @@ export function fetchWithRetries(
   init?: { headers?: Record<string, string> },
   options?: RetryOptions,
 ): Promise<ResponseLike>;
+
+/** Masks the instance token in /v1/{token}/… paths — errors never leak it. */
+export function sanitizeTeycaPath(path: string): string;
+
+/**
+ * Throws when the variable is absent — never process.exit, so buffered
+ * stdout and finally blocks (DB cleanup) survive the failure.
+ */
+export function requireEnv(name: string): string;
 
 /* ------------------------------ fixtures ------------------------------ */
 
@@ -96,7 +107,8 @@ export interface MemberSnapshotRow {
   phone: string;
   firstName: string | null;
   lastName: string | null;
-  balancePoints: number;
+  /** NULL when the LEFT JOIN found no account row — a blocking finding. */
+  balancePoints: number | null;
   /** external_refs->'teycaBalances': teyca userId → mirrored bonus. */
   teycaBalances: Record<string, number>;
   legacyTeycaUserId: string | null;
@@ -112,6 +124,7 @@ export type ExceptionSection =
   | "extra_card"
   | "duplicate_owner"
   | "owner_mismatch"
+  | "mirror_value_mismatch"
   | "balance_mismatch"
   | "duplicate_ms_link"
   | "unlinked_member"
@@ -147,6 +160,8 @@ export interface TeycaTotals {
   duplicateSource: number;
   duplicateOwners: number;
   ownerMismatch: number;
+  /** Stored teycaBalances[userId] ≠ source bonus on a uniquely-owned card. */
+  mirrorMismatch: number;
   balanceMismatch: number;
   invalidPhone: number;
   invalidBonus: number;
@@ -246,6 +261,8 @@ export interface TenantVerification {
   issues: number;
   blockers: string[];
   sourceSize: SourceSizeWatch;
+  /** Members without an accounts row (LEFT JOIN gap) — always blocking. */
+  membersWithoutAccount: number;
   teyca: TeycaTotals | null;
   moysklad: LinkTotals | null;
   stores: StoresCheck | null;
@@ -266,6 +283,8 @@ export function finalizeTenant(input: {
   ledger: LedgerCounts;
   outbox: OutboxCounts;
   sourceSize: SourceSizeWatch;
+  /** Count of members whose LEFT JOIN found no account row. */
+  membersWithoutAccount?: number;
 }): TenantVerification;
 
 /** 0 when every tenant is clean, EXIT_ISSUES otherwise. */
@@ -273,3 +292,18 @@ export function exitCodeFor(tenants: TenantVerification[]): number;
 
 /** One CSV row per exception, `section` first (contains PII — opt-in file). */
 export function buildExceptionsCsv(exceptions: VerifyException[]): string;
+
+/** Exception view without PII: phones masked, names omitted entirely. */
+export interface MaskedSample {
+  section: ExceptionSection;
+  memberId: string | null;
+  phone: string;
+  sourceId: string | null;
+  sourceValue: number | null;
+  loyValue: number | null;
+  delta: number | null;
+  details: string;
+}
+
+/** PII-free sample view of exceptions for the aggregate JSON (≤ 100 rows). */
+export function maskedSamples(exceptions: VerifyException[]): MaskedSample[];
