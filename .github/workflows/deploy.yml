@@ -8,6 +8,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      reset_staff:
+        description: Replace all staff accounts after a fresh backup (destructive)
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: deploy-production
@@ -36,3 +42,15 @@ jobs:
         run: |
           git remote add production "ssh://admin@5.63.158.22:22222/home/admin/repos/loyalty.git"
           git push production main
+
+      - name: Reset staff accounts (explicit destructive operation)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.reset_staff == 'true'
+        env:
+          GIT_SSH_COMMAND: ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes
+        run: |
+          stamp="$(date +%Y%m%d-%H%M%S)"
+          ssh admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/reset-staff-production.mjs \
+            --confirm-production-reset \
+            --backup-file /var/backups/loyalty/loyalty-manual-20261215-094520.dump \
+            --credentials-output /var/backups/loyalty/staff-production-credentials-${stamp}.csv"
