@@ -3,13 +3,16 @@ import { LedgerModule } from "../../ledger/ledger.module.js";
 import { TEYCA_FETCH, TeycaClient } from "./teyca.client.js";
 import { TeycaSyncService } from "./teyca-sync.service.js";
 import { TeycaSyncAdminController } from "./teyca-sync-admin.controller.js";
+import { TeycaRemediationAdminController } from "./teyca-remediation-admin.controller.js";
+import { TeycaRemediationService } from "./teyca-remediation.service.js";
 
 @Module({
   imports: [LedgerModule],
-  controllers: [TeycaSyncAdminController],
+  controllers: [TeycaSyncAdminController, TeycaRemediationAdminController],
   providers: [
     TeycaClient,
     TeycaSyncService,
+    TeycaRemediationService,
     {
       provide: TEYCA_FETCH,
       useValue: async (

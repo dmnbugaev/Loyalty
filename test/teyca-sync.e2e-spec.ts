@@ -8,6 +8,7 @@ import { RateLimitService } from '../src/auth/rate-limit.service.js';
 import { EmployeesService } from '../src/employees/employees.service.js';
 import { TenantsService } from '../src/tenants/tenants.service.js';
 import { LedgerService } from '../src/ledger/ledger.service.js';
+import { CutoverReadinessService } from '../src/cutover/cutover-readiness.service.js';
 import {
   TEYCA_FETCH,
   TeycaClient,
@@ -18,6 +19,10 @@ import {
   type TeycaSyncReport,
 } from '../src/integrations/teyca/teyca-sync.service.js';
 import { bootApp, truncateAll } from './helpers.js';
+import {
+  applyRemediation,
+  dryRunRemediation,
+} from '../scripts/remediate-teyca-exceptions.mjs';
 
 // Герметичность: пиним тестовый ключ, чтобы реальный .env не мешал.
 process.env.TEYCA_API_KEY_PROHOOK = 'teyca-test-key';
@@ -29,7 +34,7 @@ const TOKEN = 't-sync';
 
 interface StubPass {
   user_id: number;
-  bonus: number;
+  bonus: unknown;
   phone: string;
   first_name?: string | null;
   last_name?: string | null;
@@ -115,14 +120,6 @@ describe('Teyca mirror sync (e2e)', () => {
     app.get(RateLimitService).reset();
     const tenants = app.get(TenantsService);
     prohookId = (await tenants.create({ slug: 'prohook', name: 'ProHook' })).id;
-    const employees = app.get(EmployeesService);
-    await employees.create({
-      login: 'ph-admin',
-      password: PASSWORD,
-      fullName: 'Admin',
-      role: 'tenant_admin',
-      tenantId: prohookId,
-    });
     stubState.passes = [
       {
         user_id: 101,
@@ -135,6 +132,39 @@ describe('Teyca mirror sync (e2e)', () => {
       { user_id: 102, bonus: 0, phone: '89271112244' },
     ];
   });
+
+  async function createAdmin(): Promise<void> {
+    await app.get(EmployeesService).create({
+      login: 'ph-admin',
+      password: PASSWORD,
+      fullName: 'Admin',
+      role: 'tenant_admin',
+      tenantId: prohookId,
+    });
+  }
+
+  async function remediationApi(): Promise<{
+    apiUrl: string;
+    adminToken: string;
+  }> {
+    await createAdmin();
+    const login = await request(app.getHttpServer())
+      .post('/v1/auth/login')
+      .send({ login: 'ph-admin', password: PASSWORD });
+    const httpServer = app.getHttpServer() as unknown as {
+      listening?: boolean;
+      address(): { port: number } | string | null;
+    };
+    if (!httpServer.listening) await app.listen(0, '127.0.0.1');
+    const address = httpServer.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('No test HTTP address');
+    }
+    return {
+      apiUrl: `http://127.0.0.1:${address.port}`,
+      adminToken: login.body.accessToken as string,
+    };
+  }
 
   it('first pass creates members with opening balances', async () => {
     const sync = app.get(TeycaSyncService);
@@ -165,6 +195,117 @@ describe('Teyca mirror sync (e2e)', () => {
       where m.external_refs->>'teycaUserId' = '101'`;
     expect(account.balance_points).toBe(500);
     await client.end();
+  });
+
+  it.each([
+    ['non-numeric string', '12oops'],
+    ['fractional string', '12.5'],
+    ['fractional number', 12.5],
+    ['negative string', '-12'],
+    ['negative number', -12],
+    ['empty string', ''],
+    ['null', null],
+    ['object', { value: 12 }],
+  ])(
+    'quarantines a card with a %s bonus instead of importing zero',
+    async (_label, bonus) => {
+      stubState.passes = [{ user_id: 103, bonus, phone: '79271112255' }];
+      const report = await app.get(TeycaSyncService).syncAll();
+      expect(report).toMatchObject({
+        passes: 1,
+        invalidBonus: 1,
+        membersCreated: 0,
+        openingGiven: 0,
+        adjusted: 0,
+        skippedPhone: 0,
+        errors: 0,
+        complete: false,
+      });
+      expect(await readCardState('79271112255')).toBeUndefined();
+    },
+  );
+
+  it('accepts an integer string bonus without weakening validation', async () => {
+    stubState.passes = [{ user_id: 103, bonus: '500', phone: '79271112255' }];
+    const report = await app.get(TeycaSyncService).syncAll();
+    expect(report).toMatchObject({
+      invalidBonus: 0,
+      membersCreated: 1,
+      openingGiven: 1,
+    });
+    expect(await readCardState('79271112255')).toMatchObject({
+      balance_points: 500,
+      balances: { '103': 500 },
+    });
+  });
+
+  it('keeps the previous ledger and mirror untouched when a known card bonus becomes invalid', async () => {
+    const sync = app.get(TeycaSyncService);
+    await sync.syncAll();
+    const before = await readCardState('79271112233');
+    stubState.passes = [
+      { user_id: 101, bonus: '500rub', phone: '79271112233' },
+      { user_id: 102, bonus: 0, phone: '79271112244' },
+    ];
+
+    const report = await sync.syncAll();
+    expect(report).toMatchObject({
+      invalidBonus: 1,
+      adjusted: 0,
+      unchanged: 1,
+      complete: false,
+      staleCardsRemoved: 0,
+      errors: 0,
+    });
+    expect(await readCardState('79271112233')).toEqual(before);
+  });
+
+  it('surfaces quarantined bonuses as a cutover readiness blocker', async () => {
+    stubState.passes = [
+      { user_id: 101, bonus: 500, phone: '79271112233' },
+      { user_id: 102, bonus: '25руб', phone: '79271112244' },
+    ];
+    const report = await app.get(TeycaSyncService).syncAll();
+    expect(report.invalidBonus).toBe(1);
+
+    process.env.TEYCA_SYNC_ENABLED = 'true';
+    try {
+      const readiness = await app
+        .get(CutoverReadinessService)
+        .forTenant({ id: prohookId, slug: 'prohook' });
+      expect(readiness.mirror.lastSyncReport?.invalidBonus).toBe(1);
+      expect(readiness.ready).toBe(false);
+      expect(readiness.blockers).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining('некорректным бонусом'),
+        ]),
+      );
+    } finally {
+      process.env.TEYCA_SYNC_ENABLED = 'false';
+    }
+  });
+
+  it('scopes Teyca configuration and reports to ProHook only', async () => {
+    await app.get(TeycaSyncService).syncAll();
+    const bunker = await app
+      .get(TenantsService)
+      .create({ slug: 'bunker', name: 'Бункер' });
+
+    const readiness = await app
+      .get(CutoverReadinessService)
+      .forTenant({ id: bunker.id, slug: bunker.slug });
+    expect(readiness.mirror).toEqual({
+      configured: false,
+      enabled: false,
+      lastSyncReport: null,
+      duplicateTeycaCards: 0,
+      drift: { checked: 0, mismatchCount: 0, mirrorSum: 0, balanceSum: 0 },
+    });
+    expect(readiness.blockers).not.toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/Тейки|зеркала|дубликатов карт/i),
+      ]),
+    );
   });
 
   it('later passes mirror balance changes through idempotent adjustments', async () => {
@@ -1117,7 +1258,461 @@ describe('Teyca mirror sync (e2e)', () => {
     expect(owners).toEqual([{ phone: '79271112266' }]);
   });
 
+  it('remediates reviewed exceptions idempotently through ledger operations with audit', async () => {
+    stubState.passes = [
+      { user_id: 101, bonus: 500, phone: '79271112233' },
+      { user_id: 201, bonus: 'not-a-number', phone: '79271112233' },
+      { user_id: 103, bonus: -1, phone: '79271112255' },
+    ];
+    const sync = app.get(TeycaSyncService);
+    const initialReport = await sync.syncAll();
+    expect(initialReport).toMatchObject({
+      invalidBonus: 2,
+      membersCreated: 1,
+      errors: 0,
+    });
+    expect(await readCardState('79271112233')).toMatchObject({
+      balance_points: 500,
+      balances: { '101': 500 },
+    });
+
+    const csv = [
+      'userId,phone,acceptedBonus,reviewed',
+      '201,79271112233,200,yes',
+      '103,79271112255,75,yes',
+      '',
+    ].join('\n');
+    const sql = postgres(process.env.DATABASE_URL!, { max: 1 });
+    try {
+      const plan = await dryRunRemediation({ sql, csvText: csv });
+      expect(plan.applyEligible).toBe(true);
+      expect(plan.rows).toHaveLength(2);
+      expect(plan.rows[0]).toMatchObject({
+        delta: 200,
+        targetBalance: 700,
+        createMember: false,
+      });
+      expect(plan.rows[1]).toMatchObject({
+        delta: 75,
+        targetBalance: 75,
+        createMember: true,
+        createAccount: true,
+      });
+
+      await createAdmin();
+      const login = await request(app.getHttpServer())
+        .post('/v1/auth/login')
+        .send({ login: 'ph-admin', password: PASSWORD });
+      await app.listen(0, '127.0.0.1');
+      const httpServer = app.getHttpServer() as unknown as {
+        address(): { port: number } | string | null;
+      };
+      const address = httpServer.address();
+      if (!address || typeof address === 'string')
+        throw new Error('No test HTTP address');
+      const apiUrl = `http://127.0.0.1:${address.port}`;
+      const applied = await applyRemediation({
+        sql,
+        csvText: csv,
+        plan,
+        apiUrl,
+        adminToken: login.body.accessToken as string,
+      });
+      expect(applied).toHaveLength(2);
+
+      expect(await readCardState('79271112233')).toMatchObject({
+        balance_points: 700,
+        ledger_sum: 700,
+        lots_sum: 700,
+        balances: { '101': 500, '201': 200 },
+      });
+      expect(await readCardState('79271112255')).toMatchObject({
+        balance_points: 75,
+        ledger_sum: 75,
+        lots_sum: 75,
+        balances: { '103': 75 },
+      });
+      const firstAudit = await sql`
+        select action, details from audit_logs
+        where action = 'teyca.exception_remediated' order by created_at`;
+      expect(firstAudit).toHaveLength(2);
+      expect(
+        firstAudit
+          .map((row) => row.details.userId)
+          .sort((a, b) => a.localeCompare(b)),
+      ).toEqual(['103', '201']);
+      expect(
+        firstAudit.every(
+          (row) => row.details.dryRunInputHash === plan.inputHash,
+        ),
+      ).toBe(true);
+
+      const secondPlan = await dryRunRemediation({ sql, csvText: csv });
+      expect(
+        secondPlan.rows.every((row) => row.delta === 0 && !row.mirrorChanged),
+      ).toBe(true);
+      await applyRemediation({
+        sql,
+        csvText: csv,
+        plan: secondPlan,
+        apiUrl,
+        adminToken: login.body.accessToken as string,
+      });
+      const counts = await sql`
+        select
+          (select count(*)::int from ledger_entries where idempotency_key like 'teyca-remediate:%') as entries,
+          (select count(*)::int from audit_logs where action = 'teyca.exception_remediated') as audits,
+          (select count(*)::int from members where phone in ('79271112233', '79271112255')) as members`;
+      expect(counts[0]).toEqual({ entries: 2, audits: 2, members: 2 });
+
+      const changedCsv =
+        'userId,phone,acceptedBonus,reviewed\n104,79271112255,25,yes\n';
+      const stalePlan = await dryRunRemediation({ sql, csvText: changedCsv });
+      const account = await readCardState('79271112255');
+      await app.get(LedgerService).syncAdjustment({
+        tenantId: prohookId,
+        accountId: account.account_id,
+        points: 5,
+        reason: 'Concurrent source change before remediation apply',
+        idempotencyKey: 'test:remediation-source-changed',
+      });
+      await expect(
+        applyRemediation({
+          sql,
+          csvText: changedCsv,
+          plan: stalePlan,
+          apiUrl,
+          adminToken: login.body.accessToken as string,
+        }),
+      ).rejects.toThrow(/source changed/i);
+      const [quarantined] = await sql`
+        select external_refs->'teycaBalances' as balances from members where phone = '79271112255'`;
+      expect(quarantined.balances).not.toHaveProperty('104');
+    } finally {
+      await sql.end();
+    }
+  });
+
+  it('review remediation applies only freshly validated rows when plan rows are mutated or added', async () => {
+    await app.get(TeycaSyncService).syncAll();
+    const csv =
+      'userId,phone,acceptedBonus,reviewed\n201,79271112233,200,yes\n';
+    const sql = postgres(process.env.DATABASE_URL!, { max: 1 });
+    try {
+      const plan = await dryRunRemediation({ sql, csvText: csv });
+      plan.rows[0].acceptedBonus = 999;
+      plan.rows[0].delta = 999;
+      plan.rows[0].targetBalance = 1499;
+      plan.rows.push({
+        ...plan.rows[0],
+        userId: 'injected',
+        phone: '79271112255',
+        acceptedBonus: 100,
+        memberId: null,
+        accountId: null,
+        createMember: true,
+        createAccount: true,
+        balanceBefore: 0,
+        targetBalance: 100,
+        delta: 100,
+        externalRefsBefore: {},
+      });
+      const auth = await remediationApi();
+      const results = await applyRemediation({
+        sql,
+        csvText: csv,
+        plan,
+        ...auth,
+      });
+
+      expect(results).toHaveLength(1);
+      expect(results[0]).toMatchObject({ userId: '201', delta: 200 });
+      expect(await readCardState('79271112233')).toMatchObject({
+        balance_points: 700,
+        balances: { '101': 500, '201': 200 },
+      });
+      expect(await readCardState('79271112255')).toBeUndefined();
+    } finally {
+      await sql.end();
+    }
+  });
+
+  it('review remediation reuses one new member for several reviewed cards', async () => {
+    const csv = [
+      'userId,phone,acceptedBonus,reviewed',
+      '103,79271112255,75,yes',
+      '104,79271112255,25,yes',
+      '',
+    ].join('\n');
+    const sql = postgres(process.env.DATABASE_URL!, { max: 1 });
+    try {
+      const plan = await dryRunRemediation({ sql, csvText: csv });
+      expect(plan.rows[1]).toMatchObject({
+        createMember: true,
+        balanceBefore: 75,
+        targetBalance: 100,
+        delta: 25,
+        mirrorAfter: { '103': 75, '104': 25 },
+      });
+      const auth = await remediationApi();
+      await applyRemediation({ sql, csvText: csv, plan, ...auth });
+
+      expect(await readCardState('79271112255')).toMatchObject({
+        balance_points: 100,
+        ledger_sum: 100,
+        lots_sum: 100,
+        balances: { '103': 75, '104': 25 },
+      });
+      const [counts] = await sql`
+        select count(*)::int as members,
+          (select count(*)::int from audit_logs where action = 'teyca.exception_remediated') as audits
+        from members where phone = '79271112255'`;
+      expect(counts).toEqual({ members: 1, audits: 2 });
+    } finally {
+      await sql.end();
+    }
+  });
+
+  it('review remediation resumes persisted operations after a lost response and replays the same CSV', async () => {
+    await app.get(TeycaSyncService).syncAll();
+    const csv = [
+      'userId,phone,acceptedBonus,reviewed',
+      '201,79271112233,200,yes',
+      '103,79271112255,75,yes',
+      '',
+    ].join('\n');
+    const sql = postgres(process.env.DATABASE_URL!, { max: 1 });
+    try {
+      const plan = await dryRunRemediation({ sql, csvText: csv });
+      const auth = await remediationApi();
+      let responseLost = false;
+      const fetchImpl: typeof fetch = async (input, init) => {
+        const response = await fetch(input, init);
+        const url = input instanceof Request ? input.url : input.toString();
+        if (
+          !responseLost &&
+          init?.method === 'POST' &&
+          url.endsWith('/v1/teyca/remediations')
+        ) {
+          responseLost = true;
+          throw new Error('simulated client disconnect after commit');
+        }
+        return response;
+      };
+      await expect(
+        applyRemediation({ sql, csvText: csv, plan, ...auth, fetchImpl }),
+      ).rejects.toThrow('simulated client disconnect');
+      expect(responseLost).toBe(true);
+
+      const resumed = await applyRemediation({
+        sql,
+        csvText: csv,
+        plan,
+        ...auth,
+      });
+      expect(resumed).toHaveLength(2);
+      await applyRemediation({ sql, csvText: csv, plan, ...auth });
+      const [counts] = await sql`
+        select
+          (select count(*)::int from ledger_entries where idempotency_key like 'teyca-remediate:%') as entries,
+          (select count(*)::int from audit_logs where action = 'teyca.exception_remediated') as audits`;
+      expect(counts).toEqual({ entries: 2, audits: 2 });
+      const operationTenantId = plan.tenantId;
+      if (!operationTenantId) throw new Error('Dry-run has no tenantId');
+      const operations = await sql`
+        select value from system_settings
+        where key like 'teyca:remediationOperation:%'
+          and value->'operation'->>'inputHash' = ${plan.inputHash}
+          and value->'operation'->>'tenantId' = ${operationTenantId}
+        order by key`;
+      expect(operations).toHaveLength(2);
+      expect(
+        operations.every(
+          (row) =>
+            row.value.status === 'completed' &&
+            row.value.operation.balanceBefore !== null &&
+            row.value.operation.delta !== 0 &&
+            row.value.operation.idempotencyKey,
+        ),
+      ).toBe(true);
+      expect(await readCardState('79271112233')).toMatchObject({
+        balance_points: 700,
+        ledger_sum: 700,
+        lots_sum: 700,
+      });
+      expect(await readCardState('79271112255')).toMatchObject({
+        balance_points: 75,
+        ledger_sum: 75,
+        lots_sum: 75,
+      });
+    } finally {
+      await sql.end();
+    }
+  });
+
+  it('review remediation gives a later legitimate operation a distinct audit and ledger key', async () => {
+    await app.get(TeycaSyncService).syncAll();
+    const csv =
+      'userId,phone,acceptedBonus,reviewed\n201,79271112233,200,yes\n';
+    const sql = postgres(process.env.DATABASE_URL!, { max: 1 });
+    try {
+      const plan = await dryRunRemediation({ sql, csvText: csv });
+      const auth = await remediationApi();
+      const [first] = await applyRemediation({
+        sql,
+        csvText: csv,
+        plan,
+        ...auth,
+      });
+      const account = await readCardState('79271112233');
+      await app.get(LedgerService).syncAdjustment({
+        tenantId: prohookId,
+        accountId: account.account_id,
+        points: 50,
+        reason: 'Legitimate later points movement',
+        idempotencyKey: 'test:review-remediation-later-operation',
+      });
+      const laterPlan = await dryRunRemediation({ sql, csvText: csv });
+      const [later] = await applyRemediation({
+        sql,
+        csvText: csv,
+        plan: laterPlan,
+        ...auth,
+      });
+      expect(later.delta).toBe(-50);
+      expect(later.eventKey).not.toBe(first.eventKey);
+      expect(later.idempotencyKey).not.toBe(first.idempotencyKey);
+      await applyRemediation({ sql, csvText: csv, plan: laterPlan, ...auth });
+      const [counts] = await sql`
+        select
+          (select count(*)::int from ledger_entries where idempotency_key like 'teyca-remediate:%') as entries,
+          (select count(*)::int from audit_logs where action = 'teyca.exception_remediated') as audits`;
+      expect(counts).toEqual({ entries: 2, audits: 2 });
+    } finally {
+      await sql.end();
+    }
+  });
+
+  it('review remediation rejects a concurrent balance change without partial writes', async () => {
+    await app.get(TeycaSyncService).syncAll();
+    const sql = postgres(process.env.DATABASE_URL!, { max: 1 });
+    try {
+      const [member] = await sql`
+        select id, external_refs from members where phone = '79271112233'`;
+      const account = await readCardState('79271112233');
+      await app.get(LedgerService).syncAdjustment({
+        tenantId: prohookId,
+        accountId: account.account_id,
+        points: 50,
+        reason: 'Concurrent balance precondition change',
+        idempotencyKey: 'test:review-remediation-precondition-change',
+      });
+      const { TeycaRemediationService } =
+        await import('../src/integrations/teyca/teyca-remediation.service.js');
+      const operationId = 'teyca-op-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      await expect(
+        app.get(TeycaRemediationService).execute({
+          tenantId: prohookId,
+          operationId,
+          idempotencyKey: 'teyca-remediate:concurrent-balance',
+          inputHash: 'a'.repeat(64),
+          userId: '201',
+          phone: '79271112233',
+          acceptedBonus: 200,
+          memberId: member.id,
+          createMember: false,
+          expectedBalance: 500,
+          targetBalance: 700,
+          delta: 200,
+          expectedExternalRefs: member.external_refs,
+          mirrorAfter: { '101': 500, '201': 200 },
+        }),
+      ).rejects.toThrow(/expected balance/i);
+      expect(await readCardState('79271112233')).toMatchObject({
+        balance_points: 550,
+        ledger_sum: 550,
+        lots_sum: 550,
+        balances: { '101': 500 },
+      });
+      const [writes] = await sql`
+        select
+          (select count(*)::int from audit_logs where action = 'teyca.exception_remediated') as audits,
+          (select count(*)::int from system_settings where key = ${`teyca:remediationOperation:${operationId}`}) as operations`;
+      expect(writes).toEqual({ audits: 0, operations: 0 });
+    } finally {
+      await sql.end();
+    }
+  });
+
+  it('review remediation rolls back ledger when a concurrent mirror change fails the commit', async () => {
+    await app.get(TeycaSyncService).syncAll();
+    const sql = postgres(process.env.DATABASE_URL!, { max: 1 });
+    const key = 'teyca-remediate:atomic-mirror-rollback';
+    const original = Object.getOwnPropertyDescriptor(
+      LedgerService.prototype,
+      'syncAdjustment',
+    )!.value as LedgerService['syncAdjustment'];
+    const spy = vi
+      .spyOn(LedgerService.prototype, 'syncAdjustment')
+      .mockImplementation(async function (this: LedgerService, input) {
+        const result = await original.call(this, input);
+        if (input.idempotencyKey === key) {
+          await sql`
+            update members
+            set external_refs = external_refs || '{"msCounterpartyId":"cp-concurrent-remediation"}'::jsonb
+            where phone = '79271112233'`;
+        }
+        return result;
+      });
+    try {
+      const [member] = await sql`
+        select id, external_refs from members where phone = '79271112233'`;
+      const { TeycaRemediationService } =
+        await import('../src/integrations/teyca/teyca-remediation.service.js');
+      const operationId = 'teyca-op-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+      await expect(
+        app.get(TeycaRemediationService).execute({
+          tenantId: prohookId,
+          operationId,
+          idempotencyKey: key,
+          inputHash: 'b'.repeat(64),
+          userId: '201',
+          phone: '79271112233',
+          acceptedBonus: 200,
+          memberId: member.id,
+          createMember: false,
+          expectedBalance: 500,
+          targetBalance: 700,
+          delta: 200,
+          expectedExternalRefs: member.external_refs,
+          mirrorAfter: { '101': 500, '201': 200 },
+        }),
+      ).rejects.toThrow(/mirror/i);
+      const state = await readCardState('79271112233');
+      expect(state).toMatchObject({
+        balance_points: 500,
+        ledger_sum: 500,
+        lots_sum: 500,
+        balances: { '101': 500 },
+      });
+      const [after] = await sql`
+        select m.external_refs->>'msCounterpartyId' as ms_id,
+          (select count(*)::int from audit_logs where action = 'teyca.exception_remediated') as audits,
+          (select count(*)::int from system_settings where key = ${`teyca:remediationOperation:${operationId}`}) as operations
+        from members m where phone = '79271112233'`;
+      expect(after).toEqual({
+        ms_id: 'cp-concurrent-remediation',
+        audits: 0,
+        operations: 0,
+      });
+    } finally {
+      spy.mockRestore();
+      await sql.end();
+    }
+  });
+
   it('manual admin trigger returns the report', async () => {
+    await createAdmin();
     const login = await request(app.getHttpServer())
       .post('/v1/auth/login')
       .send({ login: 'ph-admin', password: PASSWORD });

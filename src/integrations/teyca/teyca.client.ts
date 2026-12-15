@@ -9,8 +9,10 @@ export type TeycaFetch = (
 
 export interface TeycaPass {
   userId: string;
-  /** Current bonus balance, integer. */
+  /** Current bonus balance; zero is only a placeholder when invalidBonus is true. */
   bonus: number;
+  /** Invalid source values are quarantined by the sync, never coerced to zero. */
+  invalidBonus?: boolean;
   phone: string;
   firstName: string | null;
   lastName: string | null;
@@ -29,6 +31,18 @@ function parseBirthDate(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const match = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(value.trim());
   return match ? `${match[3]}-${match[2]}-${match[1]}` : null;
+}
+
+/** Strict integer points accepted by PostgreSQL integer; no prefix parsing or clamping. */
+function parseBonus(value: unknown): number | null {
+  if (typeof value === "number") {
+    return Number.isInteger(value) && value >= 0 && value <= 2_147_483_647
+      ? value
+      : null;
+  }
+  if (typeof value !== "string" || !/^\d+$/.test(value.trim())) return null;
+  const parsed = Number(value.trim());
+  return Number.isSafeInteger(parsed) && parsed <= 2_147_483_647 ? parsed : null;
 }
 
 /**
@@ -143,16 +157,11 @@ export class TeycaClient {
       const userId = entry.user_id;
       if (typeof userId !== "number" && typeof userId !== "string") continue;
       const phone = typeof entry.phone === "string" ? entry.phone.trim() : "";
-      let bonus = 0;
-      if (typeof entry.bonus === "number" && Number.isFinite(entry.bonus)) {
-        bonus = Math.max(0, Math.trunc(entry.bonus));
-      } else if (typeof entry.bonus === "string") {
-        const parsed = Number.parseInt(entry.bonus, 10);
-        if (Number.isFinite(parsed)) bonus = Math.max(0, parsed);
-      }
+      const bonus = parseBonus(entry.bonus);
       passes.push({
         userId: String(userId).trim(),
-        bonus: Number.isFinite(bonus) ? Math.max(0, bonus) : 0,
+        bonus: bonus ?? 0,
+        invalidBonus: bonus === null,
         phone,
         firstName: typeof entry.first_name === "string" && entry.first_name ? entry.first_name.trim() : null,
         lastName: typeof entry.last_name === "string" && entry.last_name ? entry.last_name.trim() : null,

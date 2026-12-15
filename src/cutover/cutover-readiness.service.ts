@@ -366,6 +366,17 @@ export class CutoverReadinessService {
     tenant: { id: string; slug: string },
     blockers: string[],
   ): Promise<MirrorReadiness> {
+    // Teyca is ProHook's source only. Never inherit its global key/report or
+    // mirror blockers into Bunker (whose source is MoySklad bonusPoints).
+    if (tenant.slug !== 'prohook') {
+      return {
+        configured: false,
+        enabled: false,
+        lastSyncReport: null,
+        duplicateTeycaCards: 0,
+        drift: { checked: 0, mismatchCount: 0, mirrorSum: 0, balanceSum: 0 },
+      };
+    }
     const configured = this.teycaSync.configured;
     const enabled = this.teycaSync.enabled;
 
@@ -463,6 +474,11 @@ export class CutoverReadinessService {
         if (lastSyncReport.skippedPhone > 0) {
           blockers.push(
             `Пропущено ${lastSyncReport.skippedPhone} карт с некорректным телефоном — перенос неполный`,
+          );
+        }
+        if ((lastSyncReport.invalidBonus ?? 0) > 0) {
+          blockers.push(
+            `Пропущено ${lastSyncReport.invalidBonus} карт с некорректным бонусом — они в карантине, перенос неполный`,
           );
         }
         if (lastSyncReport.passes === 0 || drift.checked === 0) {

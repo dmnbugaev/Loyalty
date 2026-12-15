@@ -36,6 +36,8 @@ export interface TeycaSyncReport {
   reconciled: number;
   unchanged: number;
   skippedPhone: number;
+  /** Cards quarantined without any member/ledger/mirror writes. */
+  invalidBonus: number;
   errors: number;
   errorSamples: string[];
 }
@@ -154,6 +156,7 @@ export class TeycaSyncService implements OnModuleInit, OnModuleDestroy {
       reconciled: 0,
       unchanged: 0,
       skippedPhone: 0,
+      invalidBonus: 0,
       errors: 0,
       errorSamples: [],
     };
@@ -226,6 +229,7 @@ export class TeycaSyncService implements OnModuleInit, OnModuleDestroy {
         report.passes === size &&
         report.errors === 0 &&
         report.skippedPhone === 0 &&
+        report.invalidBonus === 0 &&
         report.duplicateCards === 0;
       if (report.complete && seenCards.size === report.passes) {
         await this.removeStaleCards(tenant, seenCards, report);
@@ -268,6 +272,11 @@ export class TeycaSyncService implements OnModuleInit, OnModuleDestroy {
     pass: TeycaPass,
     report: TeycaSyncReport,
   ): Promise<string | null> {
+    // Quarantine before phone mapping, ownership moves, ledger or mirror writes.
+    if (pass.invalidBonus) {
+      report.invalidBonus += 1;
+      return null;
+    }
     let phone: string;
     try {
       phone = normalizePhone(pass.phone);
