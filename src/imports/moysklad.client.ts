@@ -102,6 +102,19 @@ export function counterpartyPhoneDigits(
   return digits;
 }
 
+/**
+ * HTTP 412 on counterparty creation: MoySklad rejects a phone it already
+ * keeps (its own duplicate check normalizes the number). Recoverable — the
+ * caller re-searches and links the existing row instead of retrying blindly.
+ */
+export class MoyskladCounterpartyConflictError extends Error {
+  readonly status = 412;
+  constructor(detail: string) {
+    super(`МойСклад отклонил создание контрагента: HTTP 412 (${detail})`);
+    this.name = "MoyskladCounterpartyConflictError";
+  }
+}
+
 /** Maps a MoySklad product row to the catalog snapshot shape. */
 export function toCatalogProduct(row: MsProduct): {
   externalId: string;
@@ -186,6 +199,43 @@ export const WEBHOOK_TARGETS: { entityType: string; action: string }[] = [
   { entityType: 'demand', action: 'UPDATE' },
   { entityType: 'retaildemand', action: 'UPDATE' },
 ];
+
+/**
+ * Number formats a counterparty phone may be stored in, derived from the
+ * canonical 7XXXXXXXXXX digits: bare and "+7", the 8-prefixed form staff
+ * enters, and the 10-digit local form without any country code. Deduped.
+ */
+function phoneNumberCandidates(phone: string): string[] {
+  const candidates = new Set<string>();
+  if (phone.length === 11 && phone.startsWith("7")) {
+    candidates.add(phone);
+    candidates.add(`+${phone}`);
+    candidates.add(`8${phone.slice(1)}`);
+    candidates.add(phone.slice(1));
+  } else {
+    candidates.add(phone);
+    candidates.add(`+${phone}`);
+  }
+  return [...candidates];
+}
+
+/**
+ * Exact-equality filter variants for a counterparty phone lookup. MoySklad
+ * keeps phones as typed, so every normalized candidate is tried in BOTH
+ * phone fields (phone and actualMobilePhone); a row is accepted only when
+ * its normalized digits equal the query.
+ */
+function phoneFilterVariants(phone: string): string[] {
+  const variants: string[] = [];
+  for (const field of ["phone", "actualMobilePhone"]) {
+    for (const candidate of phoneNumberCandidates(phone)) {
+      variants.push(
+        `filter=${encodeURIComponent(`${field}=${candidate}`)}`,
+      );
+    }
+  }
+  return variants;
+}
 
 /**
  * Reads counterparties with bonus points from MoySklad JSON API (remap 1.2).
@@ -487,21 +537,29 @@ export class MoySkladClient {
   /**
    * Finds a counterparty by canonical phone digits. MoySklad keeps phones as
    * typed, so exact-equality filters are tried in the formats the accounts
-   * actually store; a row is accepted only when its normalized digits equal
-   * the query. Staff-entered formatted numbers that no exact filter matches
-   * are picked up by the backfill walk instead.
+   * actually store (see phoneFilterVariants); a row is accepted only when its
+   * normalized digits equal the query. Staff-entered formatted numbers that
+   * no exact filter matches are picked up by the backfill walk instead.
    */
   async searchCounterpartyByPhone(
     slug: string,
     phone: string,
   ): Promise<MsCounterparty | null> {
+    return (await this.searchAllCounterpartiesByPhone(slug, phone))[0] ?? null;
+  }
+
+  /**
+   * Every counterparty whose normalized digits equal the phone, deduped by
+   * id across the filter variants. The create-412 recovery uses this to tell
+   * one recoverable match apart from duplicates that need manual resolution.
+   */
+  async searchAllCounterpartiesByPhone(
+    slug: string,
+    phone: string,
+  ): Promise<MsCounterparty[]> {
     const token = moyskladToken(slug);
-    const variants = [
-      `filter=${encodeURIComponent(`phone=${phone}`)}`,
-      `filter=${encodeURIComponent(`phone=+${phone}`)}`,
-      `filter=${encodeURIComponent(`actualMobilePhone=+${phone}`)}`,
-    ];
-    for (const variant of variants) {
+    const found = new Map<string, MsCounterparty>();
+    for (const variant of phoneFilterVariants(phone)) {
       const url =
         `https://api.moysklad.ru/api/remap/1.2/entity/counterparty` +
         `?limit=10&${variant}`;
@@ -518,12 +576,11 @@ export class MoySkladClient {
       const body = JSON.parse(await response.text()) as {
         rows?: MsCounterparty[];
       };
-      const hit = (body.rows ?? []).find(
-        (row) => counterpartyPhoneDigits(row) === phone,
-      );
-      if (hit) return hit;
+      for (const row of body.rows ?? []) {
+        if (counterpartyPhoneDigits(row) === phone) found.set(row.id, row);
+      }
     }
-    return null;
+    return [...found.values()];
   }
 
   /** Creates a counterparty (ADR 0014). Returns the created row. */
@@ -550,6 +607,11 @@ export class MoySkladClient {
       token,
       body,
     );
+    if (response.status === 412) {
+      // Duplicate phone (MoySklad's own check normalizes): recoverable —
+      // the sync service re-searches and links the existing counterparty.
+      throw new MoyskladCounterpartyConflictError(await response.text());
+    }
     if (!response.ok) {
       throw new ServiceUnavailableException(
         `МойСклад отклонил создание контрагента: HTTP ${response.status}`,
