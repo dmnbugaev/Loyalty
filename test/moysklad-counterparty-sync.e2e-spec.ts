@@ -559,6 +559,12 @@ describe("MoySklad counterparty push (e2e)", () => {
     await request(app.getHttpServer())
       .post("/v1/moysklad/member-sync/retry")
       .set("Authorization", `Bearer ${adminToken}`)
+      .send({})
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .post("/v1/moysklad/member-sync/retry")
+      .set("Authorization", `Bearer ${adminToken}`)
       .send({ tenantId: crypto.randomUUID() })
       .expect(404);
   });
