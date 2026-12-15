@@ -60,7 +60,7 @@ export class UpdateProfileDto extends MiniAppRequestDto {
 const NOT_BOUND = {
   status: "not_bound" as const,
   message:
-    "Бонусный счёт не привязан к этому Telegram. Обратитесь на кассу, чтобы привязать карту.",
+    "Бонусный счёт не привязан. Чтобы привязать карту, нажмите «Поделиться номером» в боте — карта создастся автоматически.",
 };
 
 /**

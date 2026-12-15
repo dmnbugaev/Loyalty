@@ -25,7 +25,8 @@
     "db:studio": "drizzle-kit studio",
     "seed:admin": "node scripts/seed-admin.mjs",
     "reconcile:bunker": "node scripts/reconcile-bunker-bonuspoints.mjs",
-    "seed:loyalty": "node scripts/seed-loyalty.mjs"
+    "seed:loyalty": "node scripts/seed-loyalty.mjs",
+    "reset:staff": "node scripts/reset-staff.mjs"
   },
   "dependencies": {
     "@nestjs/common": "^12.0.1",

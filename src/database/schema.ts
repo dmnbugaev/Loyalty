@@ -100,10 +100,15 @@ export const employees = pgTable(
   },
   (t) => [
     uniqueIndex('employees_login_key').on(t.login),
+    uniqueIndex('employees_singleton_role_active_key')
+      .on(t.tenantId, t.role)
+      .where(
+        sql`${t.status} = 'active' and ${t.role} in ('tenant_admin', 'director', 'marketer', 'smm')`,
+      ),
     index('employees_tenant_idx').on(t.tenantId),
     check(
       'employees_role',
-      sql`${t.role} in ('super_admin', 'tenant_admin', 'manager', 'cashier')`,
+      sql`${t.role} in ('super_admin', 'tenant_admin', 'director', 'marketer', 'smm', 'cashier')`,
     ),
     check('employees_status', sql`${t.status} in ('active', 'disabled')`),
   ],
@@ -195,6 +200,9 @@ export const memberIdentities = pgTable(
     memberId: uuid()
       .notNull()
       .references(() => members.id, { onDelete: 'cascade' }),
+    tenantId: uuid()
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'restrict' }),
     provider: text().notNull(),
     providerUserId: text().notNull(),
     /** When the owner proved control of the messenger account. */
@@ -205,6 +213,11 @@ export const memberIdentities = pgTable(
     uniqueIndex('member_identities_member_provider_key').on(
       t.memberId,
       t.provider,
+    ),
+    uniqueIndex('member_identities_tenant_provider_user_key').on(
+      t.tenantId,
+      t.provider,
+      t.providerUserId,
     ),
     index('member_identities_provider_uid_idx').on(
       t.provider,

@@ -10,6 +10,7 @@ import type { Response } from "express";
 import { IsDateString, IsOptional, IsUUID } from "class-validator";
 import { CurrentEmployee, type AuthenticatedEmployee } from "../auth/decorators/current-employee.decorator.js";
 import { Roles } from "../auth/decorators/roles.decorator.js";
+import { FULL_ACCESS_ROLES } from "../auth/roles.js";
 import { resolveCreationTenant } from "../common/tenant-scope.js";
 import { ExportService } from "./export.service.js";
 
@@ -50,7 +51,7 @@ export class ExportController {
 
   /** Client base as XLSX — the «Экспорт данных» role of the Teyca cabinet. */
   @Get("members")
-  @Roles("super_admin", "tenant_admin", "manager")
+  @Roles(...FULL_ACCESS_ROLES)
   async members(
     @Query("tenantId") tenantId: string | undefined,
     @CurrentEmployee() actor: AuthenticatedEmployee,
@@ -67,7 +68,7 @@ export class ExportController {
 
   /** Operations ledger as XLSX, optionally scoped to one member and period. */
   @Get("operations")
-  @Roles("super_admin", "tenant_admin", "manager")
+  @Roles(...FULL_ACCESS_ROLES)
   async operations(
     @Query() dto: ExportOperationsDto,
     @CurrentEmployee() actor: AuthenticatedEmployee,

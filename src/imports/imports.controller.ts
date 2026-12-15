@@ -18,6 +18,7 @@ import { IsBoolean, IsOptional, IsUUID } from "class-validator";
 import { AuditService } from "../audit/audit.service.js";
 import { CurrentEmployee, type AuthenticatedEmployee } from "../auth/decorators/current-employee.decorator.js";
 import { Roles } from "../auth/decorators/roles.decorator.js";
+import { FULL_ACCESS_ROLES } from "../auth/roles.js";
 import { resolveCreationTenant, listTenantFilter } from "../common/tenant-scope.js";
 import { TenantsService } from "../tenants/tenants.service.js";
 import { ImportService } from "./import.service.js";
@@ -35,7 +36,7 @@ export class MoySkladImportDto {
 }
 
 @Controller("imports")
-@Roles("super_admin", "tenant_admin")
+@Roles(...FULL_ACCESS_ROLES)
 export class ImportsController {
   constructor(
     private readonly imports: ImportService,

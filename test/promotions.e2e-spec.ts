@@ -8,6 +8,7 @@ import { RateLimitService } from '../src/auth/rate-limit.service.js';
 import { EmployeesService } from '../src/employees/employees.service.js';
 import { PromotionsService } from '../src/promotions/promotions.service.js';
 import { LedgerService } from '../src/ledger/ledger.service.js';
+import { MembersService } from '../src/members/members.service.js';
 import { TenantsService } from '../src/tenants/tenants.service.js';
 import { bootApp, truncateAll } from './helpers.js';
 
@@ -42,6 +43,7 @@ describe('Promotions: 20 slots, lifecycle, accrual override (e2e)', () => {
   let employees: EmployeesService;
   let tenants: TenantsService;
   let promotions: PromotionsService;
+  let members: MembersService;
   let prohookId: string;
   let bunkerId: string;
   let storeA: string;
@@ -58,6 +60,7 @@ describe('Promotions: 20 slots, lifecycle, accrual override (e2e)', () => {
     employees = app.get(EmployeesService);
     tenants = app.get(TenantsService);
     promotions = app.get(PromotionsService);
+    members = app.get(MembersService);
   });
 
   afterAll(async () => {
@@ -77,7 +80,7 @@ describe('Promotions: 20 slots, lifecycle, accrual override (e2e)', () => {
       role: 'tenant_admin',
       tenantId: prohookId,
     });
-    await employees.create({
+    const cashier = await employees.create({
       login: 'ph-cashier',
       password: PASSWORD,
       fullName: 'Cashier',
@@ -101,6 +104,7 @@ describe('Promotions: 20 slots, lifecycle, accrual override (e2e)', () => {
     );
     storeA = stores[0].body.id as string;
     storeB = stores[1].body.id as string;
+    await employees.setStoreAccess(cashier.id, [storeA, storeB]);
 
     const rule = await request(app.getHttpServer())
       .post('/v1/loyalty-rules')
@@ -117,12 +121,8 @@ describe('Promotions: 20 slots, lifecycle, accrual override (e2e)', () => {
       .send({ status: 'active' })
       .expect(200);
 
-    const member = await request(app.getHttpServer())
-      .post('/v1/members')
-      .set('Authorization', `Bearer ${cashierToken}`)
-      .send({ phone: '79001112233' })
-      .expect(201);
-    memberId = member.body.member.id as string;
+    const member = await members.create({ phone: '79001112233' }, prohookId, 'import_teyca');
+    memberId = member.member.id;
   });
 
   it('cashier cannot manage promotions', async () => {
@@ -481,6 +481,7 @@ describe('Promotions: stacking and combination modes, ADR 0011 (e2e)', () => {
   let app: INestApplication<App>;
   let tenants: TenantsService;
   let employees: EmployeesService;
+  let members: MembersService;
   let adminToken: string;
   let cashierToken: string;
   let memberId: string;
@@ -493,6 +494,7 @@ describe('Promotions: stacking and combination modes, ADR 0011 (e2e)', () => {
     app = await bootApp(moduleRef);
     tenants = app.get(TenantsService);
     employees = app.get(EmployeesService);
+    members = app.get(MembersService);
   });
 
   afterAll(async () => {
@@ -512,7 +514,7 @@ describe('Promotions: stacking and combination modes, ADR 0011 (e2e)', () => {
       role: 'tenant_admin',
       tenantId,
     });
-    await employees.create({
+    const cashier = await employees.create({
       login: 'ph-cashier',
       password: PASSWORD,
       fullName: 'Cashier',
@@ -543,13 +545,10 @@ describe('Promotions: stacking and combination modes, ADR 0011 (e2e)', () => {
       .send({ name: 'Садовая', address: 'ул. Садовая, 4', city: 'Саратов' })
       .expect(201);
     storeA = store.body.id as string;
+    await employees.setStoreAccess(cashier.id, [storeA]);
 
-    const member = await request(app.getHttpServer())
-      .post('/v1/members')
-      .set('Authorization', `Bearer ${cashierToken}`)
-      .send({ phone: '79001112233' })
-      .expect(201);
-    memberId = member.body.member.id as string;
+    const member = await members.create({ phone: '79001112233' }, tenantId, 'import_teyca');
+    memberId = member.member.id;
   });
 
   async function createActive(
@@ -775,10 +774,12 @@ describe('Promotions: stacking and combination modes, ADR 0011 (e2e)', () => {
 describe('Analytics (e2e)', () => {
   let app: INestApplication<App>;
   let employees: EmployeesService;
+  let members: MembersService;
   let tenants: TenantsService;
   let tenantId: string;
   let adminToken: string;
   let cashierToken: string;
+  let cashierId: string;
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
@@ -786,6 +787,7 @@ describe('Analytics (e2e)', () => {
     }).compile();
     app = await bootApp(moduleRef);
     employees = app.get(EmployeesService);
+    members = app.get(MembersService);
     tenants = app.get(TenantsService);
   });
 
@@ -804,13 +806,14 @@ describe('Analytics (e2e)', () => {
       role: 'tenant_admin',
       tenantId,
     });
-    await employees.create({
+    const cashier = await employees.create({
       login: 'ph-cashier',
       password: PASSWORD,
       fullName: 'Cashier',
       role: 'cashier',
       tenantId,
     });
+    cashierId = cashier.id;
     adminToken = await login(app, 'ph-admin');
     cashierToken = await login(app, 'ph-cashier');
   });
@@ -823,6 +826,7 @@ describe('Analytics (e2e)', () => {
         .send({ name: 'Садовая', address: 'ул. Садовая, 4', city: 'Саратов' })
         .expect(201)
     ).body.id as string;
+    await employees.setStoreAccess(cashierId, [storeId]);
     const rule = await request(app.getHttpServer())
       .post('/v1/loyalty-rules')
       .set('Authorization', `Bearer ${adminToken}`)
@@ -838,12 +842,8 @@ describe('Analytics (e2e)', () => {
       .send({ status: 'active' })
       .expect(200);
 
-    const member = await request(app.getHttpServer())
-      .post('/v1/members')
-      .set('Authorization', `Bearer ${cashierToken}`)
-      .send({ phone: '79001112233' })
-      .expect(201);
-    const memberId = member.body.member.id as string;
+    const member = await members.create({ phone: '79001112233' }, tenantId, 'import_teyca');
+    const memberId = member.member.id;
 
     await request(app.getHttpServer())
       .post('/v1/ops/accruals')
@@ -890,6 +890,7 @@ describe('Accrual preview for the cashier workstation (e2e)', () => {
   let app: INestApplication<App>;
   let tenants: TenantsService;
   let employees: EmployeesService;
+  let members: MembersService;
   let adminToken: string;
   let cashierToken: string;
   let memberId: string;
@@ -903,6 +904,7 @@ describe('Accrual preview for the cashier workstation (e2e)', () => {
     app = await bootApp(moduleRef);
     tenants = app.get(TenantsService);
     employees = app.get(EmployeesService);
+    members = app.get(MembersService);
   });
 
   afterAll(async () => {
@@ -922,7 +924,7 @@ describe('Accrual preview for the cashier workstation (e2e)', () => {
       role: 'tenant_admin',
       tenantId,
     });
-    await employees.create({
+    const cashier = await employees.create({
       login: 'ph-cashier',
       password: PASSWORD,
       fullName: 'Cashier',
@@ -961,13 +963,10 @@ describe('Accrual preview for the cashier workstation (e2e)', () => {
     );
     storeA = stores[0].body.id as string;
     storeB = stores[1].body.id as string;
+    await employees.setStoreAccess(cashier.id, [storeA, storeB]);
 
-    const member = await request(app.getHttpServer())
-      .post('/v1/members')
-      .set('Authorization', `Bearer ${cashierToken}`)
-      .send({ phone: '79001112233' })
-      .expect(201);
-    memberId = member.body.member.id as string;
+    const member = await members.create({ phone: '79001112233' }, tenantId, 'import_teyca');
+    memberId = member.member.id;
   });
 
   function preview(storeId: string, amountMinor = 100_000) {
@@ -1132,7 +1131,7 @@ describe('Accrual preview for the cashier workstation (e2e)', () => {
       .post('/v1/ops/accruals/preview')
       .send({ memberId, storeId: storeA, amountMinor: 100_000 })
       .expect(401);
-    await preview('00000000-0000-7000-8000-000000000000').expect(404);
+    await preview('00000000-0000-7000-8000-000000000000').expect(403);
     await preview(storeA, 0).expect(400);
   });
 });

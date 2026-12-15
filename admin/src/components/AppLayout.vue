@@ -3,14 +3,22 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import AppIcon from './AppIcon.vue';
 import { api } from '../api.js';
-import { auth, logout } from '../auth.js';
+import {
+  auth,
+  FULL_ACCESS_ROLES,
+  logout,
+  OFFICE_ROLES,
+} from '../auth.js';
 
 const router = useRouter();
 
 /**
  * Sidebar follows the Teyca cabinet layout (stage H): Клиенты, Аналитика,
  * Акции, Интеграция, Точки продаж. Обзор stays on top as the home screen.
- * Cashiers live in the РМК (cashier station) and see only these two items.
+ * Full-access roles (super_admin, tenant_admin, director) see everything;
+ * marketer/smm get the overview, analytics, aggregated RFM, promotions and
+ * stores, but no members, operations, rules, employees, imports,
+ * integrations or audit. Cashiers live in the РМК and never see this shell.
  */
 interface NavLink {
   to: string;
@@ -20,103 +28,96 @@ interface NavLink {
   roles?: string[];
 }
 
-const OFFICE_ROLES = ['super_admin', 'tenant_admin', 'manager'];
-const ADMIN_ROLES = ['super_admin', 'tenant_admin'];
+const OFFICE = OFFICE_ROLES as string[];
+const FULL = FULL_ACCESS_ROLES as string[];
 
 const links: NavLink[] = [
-  { to: '/', label: 'Обзор', icon: 'dashboard', group: '' },
+  { to: '/', label: 'Обзор', icon: 'dashboard', group: '', roles: OFFICE },
   {
     to: '/members',
     label: 'Покупатели',
     icon: 'users',
     group: 'Клиенты',
-    roles: OFFICE_ROLES,
-  },
-  {
-    to: '/identity-requests',
-    label: 'Привязки Telegram',
-    icon: 'send',
-    group: 'Клиенты',
-    roles: OFFICE_ROLES,
+    roles: FULL,
   },
   {
     to: '/analytics',
     label: 'Продажи',
     icon: 'chart',
     group: 'Аналитика',
-    roles: OFFICE_ROLES,
+    roles: OFFICE,
   },
   {
     to: '/stats',
     label: 'Статистика',
     icon: 'chart',
     group: 'Аналитика',
-    roles: OFFICE_ROLES,
+    roles: OFFICE,
   },
   {
     to: '/operations',
     label: 'Операции',
     icon: 'audit',
     group: 'Аналитика',
-    roles: OFFICE_ROLES,
+    roles: FULL,
   },
   {
     to: '/audit',
     label: 'Журнал действий',
     icon: 'audit',
     group: 'Аналитика',
-    roles: ADMIN_ROLES,
+    roles: FULL,
   },
   {
     to: '/rfm',
     label: 'RFM-анализ',
     icon: 'users',
     group: 'Сегментация',
-    roles: OFFICE_ROLES,
+    roles: OFFICE,
   },
   {
     to: '/promotions',
     label: 'Акции',
     icon: 'tag',
     group: 'Акции',
-    roles: OFFICE_ROLES,
+    roles: OFFICE,
   },
   {
     to: '/rules',
     label: 'Программа лояльности',
     icon: 'sliders',
     group: 'Интеграция',
-    roles: OFFICE_ROLES,
+    roles: FULL,
   },
   {
     to: '/imports',
     label: 'Импорт и экспорт',
     icon: 'upload',
     group: 'Интеграция',
-    roles: OFFICE_ROLES,
+    roles: FULL,
   },
   {
     to: '/integrations',
     label: 'МойСклад',
     icon: 'plug',
     group: 'Интеграция',
-    roles: ADMIN_ROLES,
+    roles: FULL,
   },
   {
     to: '/stores',
     label: 'Магазины',
     icon: 'pin',
     group: 'Точки продаж',
-    roles: OFFICE_ROLES,
+    roles: OFFICE,
   },
   {
     to: '/employees',
     label: 'Сотрудники',
     icon: 'briefcase',
     group: 'Точки продаж',
-    roles: OFFICE_ROLES,
+    roles: FULL,
   },
-  { to: '/rmk', label: 'РМК кассира', icon: 'ops', group: 'Точки продаж' },
+  { to: '/rmk', label: 'РМК кассира', icon: 'ops', group: 'Точки продаж', roles: FULL },
 ];
 
 const visibleLinks = computed(() =>
@@ -130,10 +131,17 @@ const groups = computed(() => [
   ...new Set(visibleLinks.value.map((link) => link.group)),
 ]);
 
+/** Full access = member data, operations and the РМК shortcut. */
+const hasFullAccess = computed(
+  () => auth.user !== null && FULL_ACCESS_ROLES.includes(auth.user.role),
+);
+
 const roleLabel: Record<string, string> = {
   super_admin: 'Суперадминистратор',
   tenant_admin: 'Администратор сети',
-  manager: 'Менеджер',
+  director: 'Директор',
+  marketer: 'Маркетолог',
+  smm: 'SMM-специалист',
   cashier: 'Кассир',
 };
 
@@ -198,38 +206,18 @@ function memberName(hit: MemberHit): string {
   return [hit.lastName, hit.firstName].filter(Boolean).join(' ') || 'Без имени';
 }
 
-/* --- notifications: pending Telegram pairing requests --- */
-
-const pendingCount = ref(0);
-
-onMounted(() => {
-  void api
-    .get<unknown[]>('/v1/identity-requests?status=pending')
-    .then((items) => {
-      pendingCount.value = items.length;
-    })
-    .catch(() => {
-      pendingCount.value = 0;
-    });
-});
-
 /* --- popovers --- */
 
-const notifOpen = ref(false);
 const userOpen = ref(false);
 
 function closePopovers(): void {
-  notifOpen.value = false;
   userOpen.value = false;
   searchActive.value = false;
 }
 
 function onDocClick(event: MouseEvent): void {
   const target = event.target as HTMLElement;
-  if (!target.closest('.topbar-right')) {
-    notifOpen.value = false;
-    userOpen.value = false;
-  }
+  if (!target.closest('.topbar-right')) userOpen.value = false;
   if (!target.closest('.searchbox')) searchActive.value = false;
 }
 
@@ -313,7 +301,7 @@ function exit(): void {
           <AppIcon name="menu" :size="19" />
         </button>
 
-        <div class="searchbox">
+        <div v-if="hasFullAccess" class="searchbox">
           <AppIcon name="search" :size="16" />
           <input
             v-model="searchQuery"
@@ -350,62 +338,15 @@ function exit(): void {
         </div>
 
         <div class="topbar-right">
-          <router-link to="/rmk" target="_blank" class="btn ghost topbar-rmk">
+          <router-link
+            v-if="hasFullAccess"
+            to="/rmk"
+            target="_blank"
+            class="btn ghost topbar-rmk"
+          >
             <AppIcon name="ops" :size="17" />
             <span>Открыть РМК</span>
           </router-link>
-
-          <div class="topbar-action-wrap">
-            <button
-              type="button"
-              class="icon-btn header-action"
-              :class="{ active: notifOpen }"
-              :aria-label="`Уведомления${pendingCount ? `, ${pendingCount} заявок` : ''}`"
-              aria-controls="notifications-popover"
-              :aria-expanded="notifOpen"
-              @click="
-                notifOpen = !notifOpen;
-                userOpen = false;
-              "
-            >
-              <AppIcon name="bell" :size="20" />
-              <span v-if="pendingCount" class="badge">{{
-                pendingCount > 99 ? '99+' : pendingCount
-              }}</span>
-            </button>
-            <Transition name="popover">
-              <div
-                v-if="notifOpen"
-                id="notifications-popover"
-                class="notif-pop"
-              >
-                <header>Уведомления</header>
-                <router-link
-                  v-if="pendingCount"
-                  class="notif-item"
-                  to="/identity-requests"
-                  @click="notifOpen = false"
-                >
-                  <i aria-hidden="true" />
-                  <span>
-                    <b>{{ pendingCount }}</b>
-                    {{
-                      pendingCount === 1
-                        ? 'заявка'
-                        : pendingCount < 5
-                          ? 'заявки'
-                          : 'заявок'
-                    }}
-                    на привязку Telegram
-                    {{ pendingCount === 1 ? 'ждёт' : 'ждут' }} решения
-                  </span>
-                </router-link>
-                <div v-else class="notif-empty">
-                  Новых заявок нет — всё обработано
-                </div>
-              </div>
-            </Transition>
-          </div>
 
           <div v-if="auth.user" class="topbar-action-wrap">
             <button
@@ -414,10 +355,7 @@ function exit(): void {
               :class="{ active: userOpen }"
               aria-controls="account-popover"
               :aria-expanded="userOpen"
-              @click="
-                userOpen = !userOpen;
-                notifOpen = false;
-              "
+              @click="userOpen = !userOpen"
             >
               <span class="avatar" aria-hidden="true">{{ initials }}</span>
               <span class="who">

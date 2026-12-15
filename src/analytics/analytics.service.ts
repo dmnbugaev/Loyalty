@@ -58,7 +58,11 @@ export class AnalyticsService {
     private readonly promotionsService: PromotionsService,
   ) {}
 
-  async overview(tenantId: string | null, range: AnalyticsRange) {
+  async overview(
+    tenantId: string | null,
+    range: AnalyticsRange,
+    includeRecentEntries = true,
+  ) {
     const tenant = tenantId ? eq(ledgerEntries.tenantId, tenantId) : undefined;
     const period = and(
       gte(ledgerEntries.createdAt, range.from),
@@ -107,10 +111,12 @@ export class AnalyticsService {
               ? and(promoTenant, eq(promotions.status, "active"))
               : eq(promotions.status, "active"),
           ),
-        this.promotionsService.slotsReport(),
+        this.promotionsService.slotsReport(tenantId),
       ]);
 
-    const recentEntries = await this.recentEntries(tenantId);
+    const recentEntries = includeRecentEntries
+      ? await this.recentEntries(tenantId)
+      : [];
     const dailySeries = await this.dailySeries(tenantId, range);
 
     const byType = new Map(entryRows.map((r) => [r.entryType, r]));

@@ -7,6 +7,7 @@ import { AppModule } from "../src/app.module.js";
 import { RateLimitService } from "../src/auth/rate-limit.service.js";
 import { EmployeesService } from "../src/employees/employees.service.js";
 import { LedgerService } from "../src/ledger/ledger.service.js";
+import { MembersService } from "../src/members/members.service.js";
 import { TenantsService } from "../src/tenants/tenants.service.js";
 import { bootApp, truncateAll } from "./helpers.js";
 
@@ -25,6 +26,7 @@ describe("Ledger engine (e2e)", () => {
   let employees: EmployeesService;
   let tenants: TenantsService;
   let ledger: LedgerService;
+  let members: MembersService;
   let tenantId: string;
   let storeId: string;
   let adminToken: string;
@@ -39,6 +41,7 @@ describe("Ledger engine (e2e)", () => {
     employees = app.get(EmployeesService);
     tenants = app.get(TenantsService);
     ledger = app.get(LedgerService);
+    members = app.get(MembersService);
   });
 
   afterAll(async () => {
@@ -76,6 +79,7 @@ describe("Ledger engine (e2e)", () => {
         .send({ name: "Садовая", address: "ул. Садовая, 4", city: "Саратов" })
         .expect(201)
     ).body.id as string;
+    await employees.setStoreAccess(cashierId, [storeId]);
 
     const rule = await request(app.getHttpServer())
       .post("/v1/loyalty-rules")
@@ -92,13 +96,13 @@ describe("Ledger engine (e2e)", () => {
       .send({ status: "active" })
       .expect(200);
 
-    const member = await request(app.getHttpServer())
-      .post("/v1/members")
-      .set("Authorization", `Bearer ${cashierToken}`)
-      .send({ phone: "79001112233", firstName: "Тест" })
-      .expect(201);
-    memberId = member.body.member.id as string;
-    accountId = member.body.account.id as string;
+    const member = await members.create(
+      { phone: "79001112233", firstName: "Тест" },
+      tenantId,
+      "import_teyca",
+    );
+    memberId = member.member.id;
+    accountId = member.account.id;
 
     // Stage C: redemptions require a bound messenger identity.
     await bindTelegramIdentity(memberId);
@@ -107,8 +111,8 @@ describe("Ledger engine (e2e)", () => {
   async function bindTelegramIdentity(memberId: string): Promise<void> {
     const client = postgres(process.env.DATABASE_URL!, { max: 1 });
     await client`
-      insert into member_identities (member_id, provider, provider_user_id, verified_at)
-      values (${memberId}, 'telegram', ${`tg-${memberId.slice(0, 8)}`}, now())`;
+      insert into member_identities (member_id, tenant_id, provider, provider_user_id, verified_at)
+      values (${memberId}, (select tenant_id from members where id = ${memberId}), 'telegram', ${`tg-${memberId}`}, now())`;
     await client.end();
   }
 
@@ -192,16 +196,12 @@ describe("Ledger engine (e2e)", () => {
       .send({ memberId, storeId, amountMinor: 100_000, externalRef: "ЧЕК-003" })
       .expect(201);
 
-    const other = await request(app.getHttpServer())
-      .post("/v1/members")
-      .set("Authorization", `Bearer ${cashierToken}`)
-      .send({ phone: "79004445566" })
-      .expect(201);
+    const other = await members.create({ phone: "79004445566" }, tenantId, "import_teyca");
 
     await request(app.getHttpServer())
       .post("/v1/ops/accruals")
       .set("Authorization", `Bearer ${cashierToken}`)
-      .send({ memberId: other.body.member.id, storeId, amountMinor: 50_000, externalRef: "ЧЕК-003" })
+      .send({ memberId: other.member.id, storeId, amountMinor: 50_000, externalRef: "ЧЕК-003" })
       .expect(409);
   });
 
@@ -912,12 +912,8 @@ describe("Ledger engine (e2e)", () => {
 
   it("rejects linking a redemption from another member or an unconfirmed one", async () => {
     await accrueViaApi(100_000, "СВЯЗЬ-001");
-    const other = await request(app.getHttpServer())
-      .post("/v1/members")
-      .set("Authorization", `Bearer ${cashierToken}`)
-      .send({ phone: "79005556677" })
-      .expect(201);
-    await bindTelegramIdentity(other.body.member.id);
+    const other = await members.create({ phone: "79005556677" }, tenantId, "import_teyca");
+    await bindTelegramIdentity(other.member.id);
 
     const pending = await request(app.getHttpServer())
       .post("/v1/ops/redemptions")
@@ -944,7 +940,7 @@ describe("Ledger engine (e2e)", () => {
       .post("/v1/ops/accruals")
       .set("Authorization", `Bearer ${cashierToken}`)
       .send({
-        memberId: other.body.member.id,
+        memberId: other.member.id,
         storeId,
         amountMinor: 10_000,
         externalRef: "СВЯЗЬ-003",

@@ -10,6 +10,7 @@ import { TenantsService } from '../src/tenants/tenants.service.js';
 import { TEYCA_FETCH } from '../src/integrations/teyca/teyca.client.js';
 import { TeycaSyncService } from '../src/integrations/teyca/teyca-sync.service.js';
 import { MOYSKLAD_FETCH } from '../src/imports/moysklad.client.js';
+import { MembersService } from '../src/members/members.service.js';
 import { bootApp, truncateAll } from './helpers.js';
 
 // Герметичность: пиним тестовые ключи, чтобы реальный .env не мешал.
@@ -26,7 +27,7 @@ const STORE2_UUID = '44444444-4444-4444-4444-444444444444';
 
 /** Одна карта Тейки: участник без связи с контрагентом МойСклада. */
 const stubState: {
-  passes: { user_id: number; bonus: number; phone: string }[];
+  passes: { user_id: number; bonus: unknown; phone: string }[];
 } = {
   passes: [{ user_id: 301, bonus: 400, phone: '79271117700' }],
 };
@@ -134,6 +135,7 @@ async function login(
 
 describe('Cutover readiness (e2e)', () => {
   let app: INestApplication<App>;
+  let members: MembersService;
   let prohookId: string;
   let adminToken: string;
 
@@ -145,6 +147,7 @@ describe('Cutover readiness (e2e)', () => {
       .useValue(moyskladStub())
       .compile();
     app = await bootApp(moduleRef);
+    members = app.get(MembersService);
   });
 
   afterAll(async () => {
@@ -255,11 +258,11 @@ describe('Cutover readiness (e2e)', () => {
   });
 
   it('blocks readiness when several members share one MoySklad counterparty', async () => {
-    await request(app.getHttpServer())
-      .post('/v1/members')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ phone: '79001112233', firstName: 'Дубликат' })
-      .expect(201);
+    await members.create(
+      { phone: '79001112233', firstName: 'Дубликат' },
+      prohookId,
+      'import_teyca',
+    );
     const client = postgres(process.env.DATABASE_URL!, { max: 1 });
     await client`
       update members set external_refs = jsonb_set(external_refs, '{msCounterpartyId}', '"cp-duplicate"'::jsonb)`;
@@ -283,7 +286,9 @@ describe('Cutover readiness (e2e)', () => {
     expect(prohook.ready).toBe(false);
     expect(prohook.members.duplicateMsCounterparty).toBe(1);
     expect(prohook.blockers).toEqual(
-      expect.arrayContaining([expect.stringContaining('Дубли msCounterpartyId')]),
+      expect.arrayContaining([
+        expect.stringContaining('Дубли msCounterpartyId'),
+      ]),
     );
   });
 
@@ -354,7 +359,9 @@ describe('Cutover readiness (e2e)', () => {
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(200);
     expect(response.body.tenants[0].blockers).toEqual(
-      expect.arrayContaining([expect.stringContaining('дубликатов карт в источнике')]),
+      expect.arrayContaining([
+        expect.stringContaining('дубликатов карт в источнике'),
+      ]),
     );
   });
 
@@ -390,11 +397,11 @@ describe('Cutover readiness (e2e)', () => {
   });
 
   it('blocks readiness when one Teyca card is mirrored on two members', async () => {
-    await request(app.getHttpServer())
-      .post('/v1/members')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ phone: '79001112233', firstName: 'Дубликат карты' })
-      .expect(201);
+    await members.create(
+      { phone: '79001112233', firstName: 'Дубликат карты' },
+      prohookId,
+      'import_teyca',
+    );
     const client = postgres(process.env.DATABASE_URL!, { max: 1 });
     await client`
       update members
@@ -412,11 +419,11 @@ describe('Cutover readiness (e2e)', () => {
   });
 
   it('does not treat a historical teycaUserId as an active duplicate after a move', async () => {
-    await request(app.getHttpServer())
-      .post('/v1/members')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ phone: '79001112233', firstName: 'Новый владелец' })
-      .expect(201);
+    await members.create(
+      { phone: '79001112233', firstName: 'Новый владелец' },
+      prohookId,
+      'import_teyca',
+    );
     const client = postgres(process.env.DATABASE_URL!, { max: 1 });
     await client`
       update members set external_refs = '{"teycaUserId":"301"}'::jsonb

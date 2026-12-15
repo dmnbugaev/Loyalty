@@ -6,6 +6,7 @@ import { AppModule } from "../src/app.module.js";
 import { RateLimitService } from "../src/auth/rate-limit.service.js";
 import { EmployeesService } from "../src/employees/employees.service.js";
 import { ImportService } from "../src/imports/import.service.js";
+import { MembersService } from "../src/members/members.service.js";
 import { TenantsService } from "../src/tenants/tenants.service.js";
 import { bootApp, truncateAll } from "./helpers.js";
 
@@ -24,10 +25,12 @@ async function login(app: INestApplication<App>, loginName: string): Promise<str
 describe("Member card numbers (e2e, ADR 0010)", () => {
   let app: INestApplication<App>;
   let employees: EmployeesService;
+  let members: MembersService;
   let tenants: TenantsService;
   let imports: ImportService;
   let prohookId: string;
   let bunkerId: string;
+  let cashierId: string;
   let cashierToken: string;
   let adminToken: string;
 
@@ -35,6 +38,7 @@ describe("Member card numbers (e2e, ADR 0010)", () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = await bootApp(moduleRef);
     employees = app.get(EmployeesService);
+    members = app.get(MembersService);
     tenants = app.get(TenantsService);
     imports = app.get(ImportService);
   });
@@ -57,56 +61,49 @@ describe("Member card numbers (e2e, ADR 0010)", () => {
       role: "tenant_admin",
       tenantId: prohookId,
     });
-    await employees.create({
+    const cashier = await employees.create({
       login: "ph-cashier",
       password: PASSWORD,
       fullName: "ProHook Cashier",
       role: "cashier",
       tenantId: prohookId,
     });
+    cashierId = cashier.id;
     adminToken = await login(app, "ph-admin");
     cashierToken = await login(app, "ph-cashier");
   });
 
   it("numbers are sequential per tenant and independent across tenants", async () => {
-    const first = await request(app.getHttpServer())
-      .post("/v1/members")
-      .set("Authorization", `Bearer ${cashierToken}`)
-      .send({ phone: "79001000001", firstName: "Анна" })
-      .expect(201);
-    const second = await request(app.getHttpServer())
-      .post("/v1/members")
-      .set("Authorization", `Bearer ${cashierToken}`)
-      .send({ phone: "79001000002", firstName: "Борис" })
-      .expect(201);
+    const first = await members.create(
+      { phone: "79001000001", firstName: "Анна" },
+      prohookId,
+      "import_teyca",
+    );
+    const second = await members.create(
+      { phone: "79001000002", firstName: "Борис" },
+      prohookId,
+      "import_teyca",
+    );
 
-    expect(first.body.member.cardNumber).toBe(1_000_001);
-    expect(second.body.member.cardNumber).toBe(1_000_002);
+    expect(first.member.cardNumber).toBe(1_000_001);
+    expect(second.member.cardNumber).toBe(1_000_002);
 
     // Same person joins Bunker: numbering restarts there.
-    await employees.create({
-      login: "bn-admin",
-      password: PASSWORD,
-      fullName: "Bunker Admin",
-      role: "tenant_admin",
-      tenantId: bunkerId,
-    });
-    const bunkerToken = await login(app, "bn-admin");
-    const bunkerMember = await request(app.getHttpServer())
-      .post(`/v1/members?tenantId=${bunkerId}`)
-      .set("Authorization", `Bearer ${bunkerToken}`)
-      .send({ phone: "79001000001", firstName: "Анна" })
-      .expect(201);
-    expect(bunkerMember.body.member.cardNumber).toBe(1_000_001);
+    const bunkerMember = await members.create(
+      { phone: "79001000001", firstName: "Анна" },
+      bunkerId,
+      "import_teyca",
+    );
+    expect(bunkerMember.member.cardNumber).toBe(1_000_001);
   });
 
   it("search by card number finds the member and respects tenant isolation", async () => {
-    const created = await request(app.getHttpServer())
-      .post("/v1/members")
-      .set("Authorization", `Bearer ${cashierToken}`)
-      .send({ phone: "79002000001", firstName: "Вера" })
-      .expect(201);
-    const cardNumber = created.body.member.cardNumber as number;
+    const created = await members.create(
+      { phone: "79002000001", firstName: "Вера" },
+      prohookId,
+      "import_teyca",
+    );
+    const cardNumber = created.member.cardNumber as number;
 
     const found = await request(app.getHttpServer())
       .get(`/v1/members/search?card=${cardNumber}`)
@@ -150,12 +147,13 @@ describe("Member card numbers (e2e, ADR 0010)", () => {
       .send({ status: "active" })
       .expect(200);
 
-    const created = await request(app.getHttpServer())
-      .post("/v1/members")
-      .set("Authorization", `Bearer ${cashierToken}`)
-      .send({ phone: "79003000001", firstName: "Глеб" })
-      .expect(201);
-    const cardNumber = created.body.member.cardNumber as number;
+    await employees.setStoreAccess(cashierId, [storeId]);
+    const created = await members.create(
+      { phone: "79003000001", firstName: "Глеб" },
+      prohookId,
+      "import_teyca",
+    );
+    const cardNumber = created.member.cardNumber as number;
 
     const accrual = await request(app.getHttpServer())
       .post("/v1/ops/accruals")
@@ -173,18 +171,18 @@ describe("Member card numbers (e2e, ADR 0010)", () => {
   });
 
   it("imports assign card numbers continuing the tenant sequence", async () => {
-    const created = await request(app.getHttpServer())
-      .post("/v1/members")
-      .set("Authorization", `Bearer ${cashierToken}`)
-      .send({ phone: "79004000001", firstName: "Дарья" })
-      .expect(201);
-    expect(created.body.member.cardNumber).toBe(1_000_001);
+    const created = await members.create(
+      { phone: "79004000001", firstName: "Дарья" },
+      prohookId,
+      "import_teyca",
+    );
+    expect(created.member.cardNumber).toBe(1_000_001);
 
     const staff = await employees.create({
       login: "ph-import",
       password: PASSWORD,
       fullName: "ProHook Import",
-      role: "manager",
+      role: "marketer",
       tenantId: prohookId,
     });
     await imports.run({
@@ -218,11 +216,11 @@ describe("Member card numbers (e2e, ADR 0010)", () => {
     expect(imported.body.items).toHaveLength(1);
     expect(imported.body.items[0].cardNumber).toBe(1_000_002);
 
-    const next = await request(app.getHttpServer())
-      .post("/v1/members")
-      .set("Authorization", `Bearer ${cashierToken}`)
-      .send({ phone: "79004000009", firstName: "Зина" })
-      .expect(201);
-    expect(next.body.member.cardNumber).toBe(1_000_004);
+    const next = await members.create(
+      { phone: "79004000009", firstName: "Зина" },
+      prohookId,
+      "import_teyca",
+    );
+    expect(next.member.cardNumber).toBe(1_000_004);
   });
 });

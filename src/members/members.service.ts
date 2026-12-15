@@ -10,6 +10,7 @@ import {
 import { and, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import { DB, type Db } from "../database/database.module.js";
 import { isUniqueViolation, uniqueViolationConstraint } from "../common/pg-errors.js";
+import { AuditService } from "../audit/audit.service.js";
 import {
   accounts,
   loyaltyRules,
@@ -38,6 +39,20 @@ export interface MemberListStats {
 }
 
 export type MemberListItem = MemberRow & MemberListStats;
+
+export interface TelegramContactRegistration {
+  tenantId: string;
+  /** Telegram user id of the contact owner, as passed by the trusted bot. */
+  providerUserId: string;
+  username?: string | null;
+  phone: string;
+}
+
+export interface TelegramRegistrationResult {
+  status: "created" | "linked_existing" | "already_bound";
+  memberId: string;
+  cardNumber: number | null;
+}
 
 export interface MemberCard {
   member: MemberRow;
@@ -75,6 +90,7 @@ export class MembersService {
     @Inject(DB) private readonly db: Db,
     @Inject(forwardRef(() => LedgerService))
     private readonly ledger: LedgerService,
+    private readonly audit: AuditService,
   ) {}
 
   /** Creates the member and its account in one transaction. */
@@ -169,6 +185,202 @@ export class MembersService {
         }`,
       );
     }
+  }
+
+  /**
+   * Self-service registration from a Telegram contact shared in the bot (the
+   * trusted bot server already checked that the contact belongs to the
+   * sender). One Telegram account may hold one card per network: an existing
+   * binding is answered idempotently, an existing member found by phone is
+   * linked instead of duplicated, otherwise a new member with an account and
+   * a card number is created atomically with the MoySklad counterparty
+   * outbox event. No welcome bonus — that is for staff-created cards only.
+   * Unique races under concurrent calls resolve to already_bound/linked
+   * results or a safe conflict, never to duplicates.
+   */
+  async registerTelegramContact(
+    input: TelegramContactRegistration,
+  ): Promise<TelegramRegistrationResult> {
+    const phone = normalizePhone(input.phone);
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const outcome = await this.tryRegisterTelegramContact(
+        input.tenantId,
+        input.providerUserId,
+        input.username ?? null,
+        phone,
+      );
+      if (outcome !== "retry") return outcome;
+    }
+    throw new ConflictException("Не удалось завершить регистрацию — повторите попытку");
+  }
+
+  private async tryRegisterTelegramContact(
+    tenantId: string,
+    providerUserId: string,
+    username: string | null,
+    phone: string,
+  ): Promise<TelegramRegistrationResult | "retry"> {
+    // 1. This Telegram account already holds a card in this network.
+    const [bound] = await this.db
+      .select({ member: members })
+      .from(memberIdentities)
+      .innerJoin(members, eq(members.id, memberIdentities.memberId))
+      .where(
+        and(
+          eq(memberIdentities.tenantId, tenantId),
+          eq(memberIdentities.provider, "telegram"),
+          eq(memberIdentities.providerUserId, providerUserId),
+        ),
+      )
+      .limit(1);
+    if (bound) {
+      return {
+        status: "already_bound",
+        memberId: bound.member.id,
+        cardNumber: bound.member.cardNumber,
+      };
+    }
+
+    // 2. A member with this phone exists — link instead of duplicating.
+    const [existing] = await this.db
+      .select()
+      .from(members)
+      .where(and(eq(members.tenantId, tenantId), eq(members.phone, phone)))
+      .limit(1);
+    if (existing) {
+      return this.linkTelegramIdentity(existing, tenantId, providerUserId, username);
+    }
+
+    // 3. Brand-new member: account, card number, identity and the
+    //    counterparty outbox event commit in one transaction.
+    try {
+      const created = await this.insertWithTelegramIdentity(
+        tenantId,
+        providerUserId,
+        phone,
+      );
+      this.auditIdentityBound(tenantId, created.memberId, providerUserId, username, phone);
+      return created;
+    } catch (error) {
+      const constraint = uniqueViolationConstraint(error);
+      // A concurrent call won the phone or the binding — re-resolve.
+      if (
+        constraint === "members_tenant_phone_key" ||
+        constraint === "member_identities_tenant_provider_user_key"
+      ) {
+        return "retry";
+      }
+      throw error;
+    }
+  }
+
+  private async linkTelegramIdentity(
+    member: MemberRow,
+    tenantId: string,
+    providerUserId: string,
+    username: string | null,
+  ): Promise<TelegramRegistrationResult | "retry"> {
+    const [telegramIdentity] = await this.db
+      .select()
+      .from(memberIdentities)
+      .where(
+        and(
+          eq(memberIdentities.memberId, member.id),
+          eq(memberIdentities.provider, "telegram"),
+        ),
+      )
+      .limit(1);
+    if (telegramIdentity) {
+      if (telegramIdentity.providerUserId === providerUserId) {
+        return { status: "already_bound", memberId: member.id, cardNumber: member.cardNumber };
+      }
+      throw new ConflictException(
+        "К этому участнику уже привязан другой Telegram-аккаунт",
+      );
+    }
+    try {
+      await this.db.insert(memberIdentities).values({
+        memberId: member.id,
+        tenantId,
+        provider: "telegram",
+        providerUserId,
+        verifiedAt: new Date(),
+      });
+    } catch (error) {
+      const constraint = uniqueViolationConstraint(error);
+      // Another call bound this Telegram concurrently — re-resolve to
+      // already_bound; a different Telegram won this member meanwhile.
+      if (constraint === "member_identities_tenant_provider_user_key") return "retry";
+      if (constraint === "member_identities_member_provider_key") {
+        throw new ConflictException(
+          "К этому участнику уже привязан другой Telegram-аккаунт",
+        );
+      }
+      throw error;
+    }
+    this.auditIdentityBound(tenantId, member.id, providerUserId, username, member.phone);
+    return { status: "linked_existing", memberId: member.id, cardNumber: member.cardNumber };
+  }
+
+  /** Same card-number retry policy as staff creation (ADR 0010). */
+  private async insertWithTelegramIdentity(
+    tenantId: string,
+    providerUserId: string,
+    phone: string,
+  ): Promise<TelegramRegistrationResult> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.db.transaction(async (tx) => {
+          const cardNumber = await nextCardNumber(tx, tenantId);
+          const [member] = await tx
+            .insert(members)
+            .values({ tenantId, phone, cardNumber, source: "miniapp_telegram" })
+            .returning();
+          await tx.insert(accounts).values({ memberId: member.id, tenantId });
+          await tx.insert(memberIdentities).values({
+            memberId: member.id,
+            tenantId,
+            provider: "telegram",
+            providerUserId,
+            verifiedAt: new Date(),
+          });
+          // ADR 0014: the counterparty push commits with the registration.
+          await enqueueCounterpartySync(tx, member.id, tenantId);
+          return { status: "created" as const, memberId: member.id, cardNumber };
+        });
+      } catch (error) {
+        if (
+          uniqueViolationConstraint(error) === "members_tenant_card_number_key" &&
+          attempt < 3
+        ) {
+          continue;
+        }
+        throw error;
+      }
+    }
+  }
+
+  private auditIdentityBound(
+    tenantId: string,
+    memberId: string,
+    providerUserId: string,
+    username: string | null,
+    phone: string,
+  ): void {
+    this.audit.record({
+      actor: { system: true },
+      tenantId,
+      action: "identity.bound",
+      entityType: "member",
+      entityId: memberId,
+      details: {
+        provider: "telegram",
+        providerUserId,
+        username,
+        phone,
+        channel: "telegram_contact",
+      },
+    });
   }
 
   async findById(id: string): Promise<MemberCard> {

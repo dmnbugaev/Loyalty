@@ -6,6 +6,7 @@ import postgres from "postgres";
 import { AppModule } from "../src/app.module.js";
 import { RateLimitService } from "../src/auth/rate-limit.service.js";
 import { EmployeesService } from "../src/employees/employees.service.js";
+import { MembersService } from "../src/members/members.service.js";
 import { TenantsService } from "../src/tenants/tenants.service.js";
 import { bootApp, truncateAll } from "./helpers.js";
 
@@ -22,6 +23,7 @@ async function login(app: INestApplication<App>, loginName: string): Promise<str
 describe("Reconciliation and audit logs (e2e)", () => {
   let app: INestApplication<App>;
   let employees: EmployeesService;
+  let members: MembersService;
   let tenants: TenantsService;
   let tenantId: string;
   let adminToken: string;
@@ -30,6 +32,7 @@ describe("Reconciliation and audit logs (e2e)", () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = await bootApp(moduleRef);
     employees = app.get(EmployeesService);
+    members = app.get(MembersService);
     tenants = app.get(TenantsService);
   });
 
@@ -67,12 +70,8 @@ describe("Reconciliation and audit logs (e2e)", () => {
   });
 
   it("reconciliation detects a tampered balance", async () => {
-    const member = await request(app.getHttpServer())
-      .post("/v1/members")
-      .set("Authorization", `Bearer ${adminToken}`)
-      .send({ phone: "79001112233" })
-      .expect(201);
-    const accountId = member.body.account.id as string;
+    const member = await members.create({ phone: "79001112233" }, tenantId, "import_teyca");
+    const accountId = member.account.id;
 
     const client = postgres(process.env.DATABASE_URL!, { max: 1 });
     await client`update accounts set balance_points = 999 where id = ${accountId}`;

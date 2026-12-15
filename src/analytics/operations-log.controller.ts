@@ -14,6 +14,7 @@ import exceljs from "exceljs";
 const { Workbook } = exceljs;
 import { CurrentEmployee, type AuthenticatedEmployee } from "../auth/decorators/current-employee.decorator.js";
 import { Roles } from "../auth/decorators/roles.decorator.js";
+import { FULL_ACCESS_ROLES } from "../auth/roles.js";
 import { listTenantFilter } from "../common/tenant-scope.js";
 import {
   OPERATIONS_ACTIONS,
@@ -58,7 +59,7 @@ export class OperationsLogController {
   constructor(private readonly operations: OperationsLogService) {}
 
   @Get()
-  @Roles("super_admin", "tenant_admin", "manager")
+  @Roles(...FULL_ACCESS_ROLES)
   async list(
     @CurrentEmployee() actor: AuthenticatedEmployee,
     @Query("tenantId") tenantId: string | undefined,
@@ -87,7 +88,7 @@ export class OperationsLogController {
 
   /** The log as XLSX — Teyca's «Действия» Excel button. */
   @Get("export")
-  @Roles("super_admin", "tenant_admin", "manager")
+  @Roles(...FULL_ACCESS_ROLES)
   async export(
     @CurrentEmployee() actor: AuthenticatedEmployee,
     @Query("tenantId") tenantId: string | undefined,

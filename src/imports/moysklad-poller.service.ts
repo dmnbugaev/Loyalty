@@ -102,11 +102,11 @@ export class MoyskladPollerService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * One pass over all active networks. Reused by the manual admin trigger;
-   * guarded by the same mutex as the scheduled pass — overlapping walks would
+   * One pass over all active networks or one requested tenant. Reused by the
+   * manual admin trigger; guarded by the same mutex as the scheduled pass — overlapping walks would
    * just burn the shared MoySklad request budget (HTTP 429).
    */
-  async pollOnce(): Promise<PollReport> {
+  async pollOnce(tenantId?: string): Promise<PollReport> {
     if (this.running) {
       throw new ConflictException("Опрос МойСклад уже выполняется — попробуйте позже");
     }
@@ -118,7 +118,10 @@ export class MoyskladPollerService implements OnModuleInit, OnModuleDestroy {
           .select({ id: tenants.id, slug: tenants.slug })
           .from(tenants)
           .where(eq(tenants.status, "active"))
-      ).filter((tenant) => !allow || allow.has(tenant.slug));
+      ).filter(
+        (tenant) =>
+          (!tenantId || tenant.id === tenantId) && (!allow || allow.has(tenant.slug)),
+      );
       const report: PollReport = { ranAt: new Date().toISOString(), tenants: [] };
       for (const tenant of active) {
         report.tenants.push(await this.pollTenant(tenant));

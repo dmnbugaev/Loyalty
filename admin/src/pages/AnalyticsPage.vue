@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from "vue";
 import AppLayout from "../components/AppLayout.vue";
 import AppIcon from "../components/AppIcon.vue";
 import { api } from "../api.js";
-import { auth } from "../auth.js";
+import { auth, OFFICE_ROLES } from "../auth.js";
 
 interface SeriesPoint {
   bucket: string;
@@ -53,8 +53,9 @@ function isoDaysAgo(days: number): string {
 const from = ref(isoDaysAgo(7));
 const to = ref(new Date().toISOString().slice(0, 10));
 
+/** Every cabinet role reads stores, so all of them can filter sales by store. */
 const canPickStore = () =>
-  auth.user?.role === "super_admin" || auth.user?.role === "tenant_admin" || auth.user?.role === "manager";
+  auth.user !== null && OFFICE_ROLES.includes(auth.user.role);
 
 async function load(): Promise<void> {
   busy.value = true;

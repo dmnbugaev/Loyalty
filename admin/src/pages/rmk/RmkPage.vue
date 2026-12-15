@@ -7,7 +7,6 @@ import RmkAccountMenu from '../../components/rmk/RmkAccountMenu.vue';
 import RmkClientPanel from '../../components/rmk/RmkClientPanel.vue';
 import RmkSaleWorkspace from '../../components/rmk/RmkSaleWorkspace.vue';
 import RmkRefundWorkspace from '../../components/rmk/RmkRefundWorkspace.vue';
-import RmkRegisterPanel from '../../components/rmk/RmkRegisterPanel.vue';
 import { api } from '../../api.js';
 import { auth, logout } from '../../auth.js';
 import { scanQr, scanSupported } from './scan.js';
@@ -15,8 +14,9 @@ import type { Card, Progress, Store } from './types.js';
 
 /**
  * РМК — единый рабочий стол кассира. Один маршрут (/rmk), постоянная
- * навигация режимов (Продажа · Возврат · Новый клиент) и общий блок
- * покупателя: найденный клиент используется и в продаже, и в возврате.
+ * навигация режимов (Продажа · Возврат) и общий блок покупателя: найденный
+ * клиент используется и в продаже, и в возврате. Новых покупателей кассир
+ * не регистрирует — карту покупатель сам заводит через Telegram Contact.
  * Активное списание (ожидающее код или подтверждённое) координируется
  * рабочей областью: смена режима/покупателя/точки и выход блокируются, пока
  * заявка не отменена с возвратом баллов или продажа не проведена; черновик
@@ -27,7 +27,9 @@ const router = useRouter();
 const roleLabel: Record<string, string> = {
   super_admin: 'Суперадминистратор',
   tenant_admin: 'Администратор сети',
-  manager: 'Менеджер',
+  director: 'Директор',
+  marketer: 'Маркетолог',
+  smm: 'SMM-специалист',
   cashier: 'Кассир',
 };
 
@@ -35,7 +37,7 @@ const roleLabel: Record<string, string> = {
 /* Режимы рабочего стола                                               */
 /* ------------------------------------------------------------------ */
 
-type Mode = 'sale' | 'refund' | 'create';
+type Mode = 'sale' | 'refund';
 
 const MODES: { id: Mode; label: string; icon: string; hint: string }[] = [
   {
@@ -49,12 +51,6 @@ const MODES: { id: Mode; label: string; icon: string; hint: string }[] = [
     label: 'Возврат',
     icon: 'refresh',
     hint: 'чеки покупателя и возврат по ним',
-  },
-  {
-    id: 'create',
-    label: 'Новый клиент',
-    icon: 'plus',
-    hint: 'регистрация покупателя прямо на кассе',
   },
 ];
 
@@ -208,7 +204,7 @@ async function searchClient(): Promise<void> {
     const found = await findClient(clientQuery.value);
     if (!found) {
       clientError.value =
-        'Покупатель не найден. Проверьте телефон или зарегистрируйте его в режиме «Новый клиент»';
+        'Покупатель не найден. Проверьте телефон — карту покупатель заводит сам в Telegram';
       return;
     }
     await selectClient(found);
@@ -236,12 +232,6 @@ async function clearClient(): Promise<void> {
   client.value = null;
   clientProgress.value = null;
   clientError.value = '';
-}
-
-/** «Провести продажу» сразу после регистрации покупателя. */
-function onRegisteredSell(card: Card): void {
-  void selectClient(card);
-  mode.value = 'sale';
 }
 
 async function exitRmk(): Promise<void> {
@@ -299,7 +289,6 @@ async function exitRmk(): Promise<void> {
       <p class="mode-hint">{{ modeHint }}</p>
 
       <RmkClientPanel
-        v-if="mode !== 'create'"
         v-model:query="clientQuery"
         :client="client"
         :progress="clientProgress"
@@ -323,10 +312,6 @@ async function exitRmk(): Promise<void> {
         v-else-if="mode === 'refund' && client"
         :key="`refund-${client.member.id}`"
         :client="client"
-      />
-      <RmkRegisterPanel
-        v-else-if="mode === 'create'"
-        @sell="onRegisteredSell"
       />
     </main>
   </div>
@@ -450,7 +435,7 @@ async function exitRmk(): Promise<void> {
 @media (max-width: 480px) {
   .mode-nav {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     overflow: visible;
   }
   .mode-btn {

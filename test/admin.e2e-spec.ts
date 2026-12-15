@@ -170,12 +170,20 @@ describe("Tenants, stores, employees admin API (e2e)", () => {
       .expect(403);
   });
 
-  it("tenant admin cannot create admins; super admin can", async () => {
+  it("tenant admin cannot create super admins or a second active tenant admin; super admin can", async () => {
+    // Privilege escalation to platform admin is forbidden.
+    await request(app.getHttpServer())
+      .post("/v1/employees")
+      .set("Authorization", `Bearer ${prohookAdminToken}`)
+      .send({ login: "evil-root", password: PASSWORD, fullName: "Evil Root", role: "super_admin" })
+      .expect(403);
+
+    // ph-admin already holds the single active tenant_admin slot in ProHook.
     await request(app.getHttpServer())
       .post("/v1/employees")
       .set("Authorization", `Bearer ${prohookAdminToken}`)
       .send({ login: "evil", password: PASSWORD, fullName: "Evil Admin", role: "tenant_admin" })
-      .expect(403);
+      .expect(409);
 
     const cashier = await request(app.getHttpServer())
       .post("/v1/employees")

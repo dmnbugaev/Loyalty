@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  NotFoundException,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -14,6 +15,7 @@ import {
   type AuthenticatedEmployee,
 } from '../auth/decorators/current-employee.decorator.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
+import { FULL_ACCESS_ROLES } from '../auth/roles.js';
 import { assertTenantAccess } from '../common/tenant-scope.js';
 import { CreateTenantDto, UpdateTenantDto } from './dto/tenant.dto.js';
 import { TenantsService } from './tenants.service.js';
@@ -43,7 +45,7 @@ export class TenantsController {
   }
 
   @Get()
-  @Roles('super_admin', 'tenant_admin', 'manager')
+  @Roles(...FULL_ACCESS_ROLES)
   async list(@CurrentEmployee() actor: AuthenticatedEmployee) {
     const rows = await this.tenants.list();
     // Tenant employees see only their own network.
@@ -55,7 +57,7 @@ export class TenantsController {
   }
 
   @Get(':id')
-  @Roles('super_admin', 'tenant_admin', 'manager')
+  @Roles(...FULL_ACCESS_ROLES)
   async getById(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentEmployee() actor: AuthenticatedEmployee,
@@ -66,12 +68,17 @@ export class TenantsController {
   }
 
   @Patch(':id')
-  @Roles('super_admin')
+  @Roles(...FULL_ACCESS_ROLES)
   async update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateTenantDto,
     @CurrentEmployee() actor: AuthenticatedEmployee,
   ) {
+    await this.tenants.findById(id);
+    assertTenantAccess(actor, id);
+    if (actor.role !== 'super_admin' && dto.status !== undefined) {
+      throw new NotFoundException('Resource not found');
+    }
     const tenant = await this.tenants.update(id, dto);
     this.audit.record({
       actor,

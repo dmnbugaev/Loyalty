@@ -8,6 +8,7 @@ import { RateLimitService } from "../src/auth/rate-limit.service.js";
 import { EmployeesService } from "../src/employees/employees.service.js";
 import { LedgerService } from "../src/ledger/ledger.service.js";
 import { MOYSKLAD_FETCH } from "../src/imports/moysklad.client.js";
+import { MembersService } from "../src/members/members.service.js";
 import { TenantsService } from "../src/tenants/tenants.service.js";
 import { bootApp, truncateAll } from "./helpers.js";
 
@@ -42,6 +43,7 @@ async function login(app: INestApplication<App>, loginName: string): Promise<str
 describe("MoySklad catalog and minimum prices (e2e)", () => {
   let app: INestApplication<App>;
   let employees: EmployeesService;
+  let members: MembersService;
   let tenants: TenantsService;
   let ledger: LedgerService;
   let bunkerId: string;
@@ -69,6 +71,7 @@ describe("MoySklad catalog and minimum prices (e2e)", () => {
       .compile();
     app = await bootApp(moduleRef);
     employees = app.get(EmployeesService);
+    members = app.get(MembersService);
     tenants = app.get(TenantsService);
     ledger = app.get(LedgerService);
   });
@@ -95,7 +98,7 @@ describe("MoySklad catalog and minimum prices (e2e)", () => {
       role: "tenant_admin",
       tenantId: bunkerId,
     });
-    await employees.create({
+    const cashier = await employees.create({
       login: "b-cashier",
       password: PASSWORD,
       fullName: "Cashier",
@@ -112,6 +115,7 @@ describe("MoySklad catalog and minimum prices (e2e)", () => {
         .send({ name: "Бункер-1", address: "ул. Лоя, 1", city: "Саратов" })
         .expect(201)
     ).body.id as string;
+    await employees.setStoreAccess(cashier.id, [storeId]);
 
     const rule = await request(app.getHttpServer())
       .post("/v1/loyalty-rules")
@@ -128,17 +132,17 @@ describe("MoySklad catalog and minimum prices (e2e)", () => {
       .send({ status: "active" })
       .expect(200);
 
-    const member = await request(app.getHttpServer())
-      .post("/v1/members")
-      .set("Authorization", `Bearer ${cashierToken}`)
-      .send({ phone: "79001112233", firstName: "Тест" })
-      .expect(201);
-    memberId = member.body.member.id as string;
+    const member = await members.create(
+      { phone: "79001112233", firstName: "Тест" },
+      bunkerId,
+      "import_teyca",
+    );
+    memberId = member.member.id;
 
     const client = postgres(process.env.DATABASE_URL!, { max: 1 });
     await client`
-      insert into member_identities (member_id, provider, provider_user_id, verified_at)
-      values (${memberId}, 'telegram', ${`tg-${memberId.slice(0, 8)}`}, now())`;
+      insert into member_identities (member_id, tenant_id, provider, provider_user_id, verified_at)
+      values (${memberId}, (select tenant_id from members where id = ${memberId}), 'telegram', ${`tg-${memberId}`}, now())`;
     await client.end();
   });
 

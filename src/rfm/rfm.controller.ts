@@ -22,6 +22,7 @@ import {
   type AuthenticatedEmployee,
 } from '../auth/decorators/current-employee.decorator.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
+import { FULL_ACCESS_ROLES, OFFICE_ROLES } from '../auth/roles.js';
 import { AuditService } from '../audit/audit.service.js';
 import { resolveCreationTenant } from '../common/tenant-scope.js';
 import { RFM_SEGMENTS, RfmService, type RfmThresholds } from './rfm.service.js';
@@ -78,7 +79,7 @@ export class RfmController {
   ) {}
 
   @Get()
-  @Roles('super_admin', 'tenant_admin', 'manager')
+  @Roles(...OFFICE_ROLES)
   async report(
     @CurrentEmployee() actor: AuthenticatedEmployee,
     @Query('tenantId') tenantId: string | undefined,
@@ -93,7 +94,7 @@ export class RfmController {
   }
 
   @Get('members')
-  @Roles('super_admin', 'tenant_admin', 'manager')
+  @Roles(...FULL_ACCESS_ROLES)
   async members(
     @CurrentEmployee() actor: AuthenticatedEmployee,
     @Query('tenantId') tenantId: string | undefined,
@@ -114,7 +115,7 @@ export class RfmController {
   }
 
   @Get('settings')
-  @Roles('super_admin', 'tenant_admin', 'manager')
+  @Roles(...OFFICE_ROLES)
   async settings(
     @CurrentEmployee() actor: AuthenticatedEmployee,
     @Query('tenantId') tenantId: string | undefined,
@@ -123,7 +124,7 @@ export class RfmController {
   }
 
   @Post('settings')
-  @Roles('super_admin', 'tenant_admin')
+  @Roles(...FULL_ACCESS_ROLES)
   async saveSettings(
     @Body() dto: SaveRfmSettingsDto,
     @CurrentEmployee() actor: AuthenticatedEmployee,

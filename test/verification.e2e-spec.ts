@@ -6,8 +6,8 @@ import postgres from "postgres";
 import { AppModule } from "../src/app.module.js";
 import { RateLimitService } from "../src/auth/rate-limit.service.js";
 import { EmployeesService } from "../src/employees/employees.service.js";
+import { MembersService } from "../src/members/members.service.js";
 import { TenantsService } from "../src/tenants/tenants.service.js";
-import { signInitData } from "../src/integrations/telegram/initdata.js";
 import {
   VERIFICATION_SENDERS,
   type SendCodeInput,
@@ -16,7 +16,7 @@ import {
 import { bootApp, truncateAll } from "./helpers.js";
 
 const PASSWORD = "SuperSecret1!";
-const BOT_TOKEN = "7000000001:TEST-token-for-e2e";
+const SERVICE_TOKEN = "website-test-token-prohook";
 const TG_USER_ID = 424242;
 
 class CapturingSender implements VerificationSender {
@@ -76,6 +76,7 @@ describe("OTP verification and identity binding (e2e)", () => {
   let app: INestApplication<App>;
   let employees: EmployeesService;
   let tenants: TenantsService;
+  let membersService: MembersService;
   let tenantId: string;
   let storeId: string;
   let adminToken: string;
@@ -98,6 +99,7 @@ describe("OTP verification and identity binding (e2e)", () => {
     app = await bootApp(moduleRef);
     employees = app.get(EmployeesService);
     tenants = app.get(TenantsService);
+    membersService = app.get(MembersService);
   });
 
   afterAll(async () => {
@@ -147,24 +149,20 @@ describe("OTP verification and identity binding (e2e)", () => {
       .send({ status: "active" })
       .expect(200);
 
-    const member = await request(app.getHttpServer())
-      .post("/v1/members")
-      .set("Authorization", `Bearer ${cashierToken}`)
-      .send({ phone: "79001112233", firstName: "Тест" })
-      .expect(201);
-    memberId = member.body.member.id as string;
-  });
-
-  function signedInitData(_phone: string, token = BOT_TOKEN): string {
-    void _phone;
-    return signInitData(
-      {
-        user: JSON.stringify({ id: TG_USER_ID, first_name: "Пётр", username: "peter" }),
-        auth_date: String(Math.floor(Date.now() / 1000)),
-      },
-      token,
+    const card = await membersService.create(
+      { phone: "79001112233", firstName: "Тест" },
+      tenantId,
+      "admin_panel",
     );
-  }
+    memberId = card.member.id;
+
+    // Cashiers operate only in their assigned stores (RBAC stage).
+    const accessClient = postgres(process.env.DATABASE_URL!, { max: 1 });
+    await accessClient`
+      insert into employee_store_access (employee_id, store_id)
+      select id, ${storeId} from employees where login = 'ph-cashier'`;
+    await accessClient.end();
+  });
 
   it("redemption without a bound messenger is rejected", async () => {
     await accrue(100_000);
@@ -175,63 +173,10 @@ describe("OTP verification and identity binding (e2e)", () => {
       .expect(422);
   });
 
-  it("miniapp identity request with forged signature is rejected", async () => {
+  it("the retired miniapp identity request endpoint is gone", async () => {
     await request(app.getHttpServer())
       .post("/v1/integrations/miniapp/identity-requests")
-      .send({
-        tenantSlug: "prohook",
-        initData: signedInitData("", "wrong-bot-token"),
-        phone: "79001112233",
-      })
-      .expect(401);
-  });
-
-  it("binding: request from Mini App → cashier cannot approve → admin approves", async () => {
-    const created = await request(app.getHttpServer())
-      .post("/v1/integrations/miniapp/identity-requests")
-      .send({ tenantSlug: "prohook", initData: signedInitData("x"), phone: "+7 900 111-22-33" })
-      .expect(201);
-    expect(created.body.status).toBe("pending");
-    expect(created.body.pairingCode).toMatch(/^\d{6}$/);
-
-    // Cashier must not be able to bind (that would let them steal OTPs).
-    await request(app.getHttpServer())
-      .post(`/v1/identity-requests/${created.body.requestId}/approve`)
-      .set("Authorization", `Bearer ${cashierToken}`)
-      .send({})
-      .expect(403);
-
-    const approved = await request(app.getHttpServer())
-      .post(`/v1/identity-requests/${created.body.requestId}/approve`)
-      .set("Authorization", `Bearer ${adminToken}`)
-      .send({ note: "Личность проверена в магазине" })
-      .expect(200);
-    expect(approved.body.memberId).toBe(memberId);
-
-    const card = await request(app.getHttpServer())
-      .get(`/v1/members/${memberId}`)
-      .set("Authorization", `Bearer ${adminToken}`)
-      .expect(200);
-    expect(card.body.identities).toHaveLength(1);
-    expect(card.body.identities[0]).toMatchObject({ provider: "telegram" });
-
-    // Repeated request from the same account → already bound.
-    const again = await request(app.getHttpServer())
-      .post("/v1/integrations/miniapp/identity-requests")
-      .send({ tenantSlug: "prohook", initData: signedInitData("x"), phone: "79001112233" })
-      .expect(201);
-    expect(again.body.status).toBe("already_bound");
-  });
-
-  it("approve fails when the member does not exist", async () => {
-    const created = await request(app.getHttpServer())
-      .post("/v1/integrations/miniapp/identity-requests")
-      .send({ tenantSlug: "prohook", initData: signedInitData("x"), phone: "79009998877" })
-      .expect(201);
-    await request(app.getHttpServer())
-      .post(`/v1/identity-requests/${created.body.requestId}/approve`)
-      .set("Authorization", `Bearer ${adminToken}`)
-      .send({})
+      .send({ tenantSlug: "prohook", initData: "x".repeat(120), phone: "79001112233" })
       .expect(404);
   });
 
@@ -459,17 +404,18 @@ describe("OTP verification and identity binding (e2e)", () => {
   });
 
   async function bindViaApi(): Promise<void> {
-    const created = await request(app.getHttpServer())
-      .post("/v1/integrations/miniapp/identity-requests")
-      .send({ tenantSlug: "prohook", initData: signedInitData("x"), phone: "79001112233" })
-      .expect(201);
-    if (created.body.status === "pending") {
-      await request(app.getHttpServer())
-        .post(`/v1/identity-requests/${created.body.requestId}/approve`)
-        .set("Authorization", `Bearer ${adminToken}`)
-        .send({})
-        .expect(200);
-    }
+    // Self-service binding: the member shares their Telegram contact in the
+    // bot; the trusted bot server registers/links the card here.
+    await request(app.getHttpServer())
+      .post("/v1/integrations/bot/register")
+      .set("X-Service-Token", SERVICE_TOKEN)
+      .send({
+        tenantSlug: "prohook",
+        telegramUserId: TG_USER_ID,
+        contactUserId: TG_USER_ID,
+        phone: "79001112233",
+      })
+      .expect(200);
   }
 
   async function accrue(amountMinor: number): Promise<void> {

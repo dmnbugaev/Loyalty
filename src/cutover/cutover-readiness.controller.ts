@@ -2,6 +2,7 @@ import { Controller, ForbiddenException, Get, Query } from "@nestjs/common";
 import { IsOptional, IsUUID } from "class-validator";
 import { CurrentEmployee, type AuthenticatedEmployee } from "../auth/decorators/current-employee.decorator.js";
 import { Roles } from "../auth/decorators/roles.decorator.js";
+import { FULL_ACCESS_ROLES } from "../auth/roles.js";
 import { CutoverReadinessService, type ReadinessReport } from "./cutover-readiness.service.js";
 
 export class ReadinessQueryDto {
@@ -17,7 +18,7 @@ export class ReadinessQueryDto {
  * ничего не меняет.
  */
 @Controller("cutover/readiness")
-@Roles("super_admin", "tenant_admin")
+@Roles(...FULL_ACCESS_ROLES)
 export class CutoverReadinessController {
   constructor(private readonly readiness: CutoverReadinessService) {}
 

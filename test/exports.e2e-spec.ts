@@ -9,6 +9,7 @@ const { Workbook } = exceljs;
 import { AppModule } from "../src/app.module.js";
 import { RateLimitService } from "../src/auth/rate-limit.service.js";
 import { EmployeesService } from "../src/employees/employees.service.js";
+import { MembersService } from "../src/members/members.service.js";
 import { TenantsService } from "../src/tenants/tenants.service.js";
 import { bootApp, truncateAll } from "./helpers.js";
 
@@ -62,6 +63,7 @@ async function parseXlsx(buffer: Uint8Array): Promise<string[][]> {
 describe("Excel export «Экспорт данных» (e2e)", () => {
   let app: INestApplication<App>;
   let employees: EmployeesService;
+  let members: MembersService;
   let tenants: TenantsService;
   let tenantId: string;
   let adminToken: string;
@@ -72,6 +74,7 @@ describe("Excel export «Экспорт данных» (e2e)", () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = await bootApp(moduleRef);
     employees = app.get(EmployeesService);
+    members = app.get(MembersService);
     tenants = app.get(TenantsService);
   });
 
@@ -91,7 +94,7 @@ describe("Excel export «Экспорт данных» (e2e)", () => {
       role: "tenant_admin",
       tenantId,
     });
-    await employees.create({
+    const cashier = await employees.create({
       login: "ph-cashier",
       password: PASSWORD,
       fullName: "Cashier",
@@ -108,6 +111,7 @@ describe("Excel export «Экспорт данных» (e2e)", () => {
         .send({ name: "Садовая", address: "ул. Садовая, 4", city: "Саратов" })
         .expect(201)
     ).body.id as string;
+    await employees.setStoreAccess(cashier.id, [storeId]);
 
     const rule = await request(app.getHttpServer())
       .post("/v1/loyalty-rules")
@@ -125,12 +129,12 @@ describe("Excel export «Экспорт данных» (e2e)", () => {
       .expect(200);
 
     memberId = (
-      await request(app.getHttpServer())
-        .post("/v1/members")
-        .set("Authorization", `Bearer ${cashierToken}`)
-        .send({ phone: "79001112233", lastName: "Иванов", firstName: "Иван" })
-        .expect(201)
-    ).body.member.id as string;
+      await members.create(
+        { phone: "79001112233", lastName: "Иванов", firstName: "Иван" },
+        tenantId,
+        "import_teyca",
+      )
+    ).member.id;
 
     await request(app.getHttpServer())
       .post("/v1/ops/accruals")

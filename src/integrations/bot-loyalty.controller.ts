@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   HttpCode,
@@ -12,9 +13,9 @@ import { IsInt, IsOptional, IsString, Length, Matches, Max, MaxLength, Min } fro
 import { RateLimitService } from "../auth/rate-limit.service.js";
 import { Public } from "../auth/decorators/public.decorator.js";
 import { DB, type Db } from "../database/database.module.js";
+import { MembersService } from "../members/members.service.js";
 import { ClientLoyaltyService } from "./client-loyalty.service.js";
 import { ServiceTokenGuard } from "./service-token.guard.js";
-import { IdentityRequestsService } from "../verification/identity-requests.service.js";
 import { tenantBySlug } from "./telegram-tenant.js";
 
 export class BotLoyaltyRequestDto {
@@ -25,7 +26,7 @@ export class BotLoyaltyRequestDto {
   /** Telegram user id from the bot update — the trusted bot server passes it. */
   @IsInt()
   @Min(1)
-  @Max(2147483647)
+  @Max(Number.MAX_SAFE_INTEGER)
   telegramUserId!: number;
 
   @IsOptional()
@@ -35,15 +36,21 @@ export class BotLoyaltyRequestDto {
   historyLimit?: number;
 }
 
-export class BotIdentityRequestDto {
+export class BotRegisterDto {
   @IsString()
   @Matches(/^[a-z0-9-]+$/)
   tenantSlug!: string;
 
   @IsInt()
   @Min(1)
-  @Max(2147483647)
+  @Max(Number.MAX_SAFE_INTEGER)
   telegramUserId!: number;
+
+  /** User id of the shared contact — must be the sender themselves. */
+  @IsInt()
+  @Min(1)
+  @Max(Number.MAX_SAFE_INTEGER)
+  contactUserId!: number;
 
   @IsOptional()
   @IsString()
@@ -58,7 +65,7 @@ export class BotIdentityRequestDto {
 const NOT_BOUND = {
   status: "not_bound" as const,
   message:
-    "Бонусный счёт не привязан к этому Telegram. Нажмите «Привязать карту» и отправьте номер телефона.",
+    "Бонусный счёт не привязан. Чтобы привязать карту, нажмите «Поделиться номером» в боте — карта создастся автоматически.",
 };
 
 /**
@@ -77,7 +84,7 @@ export class BotLoyaltyController {
     @Inject(DB) private readonly db: Db,
     private readonly rate: RateLimitService,
     private readonly clientLoyalty: ClientLoyaltyService,
-    private readonly identityRequests: IdentityRequestsService,
+    private readonly membersService: MembersService,
   ) {}
 
   /** Loyalty snapshot for the bot «Бонусы» screen. */
@@ -96,16 +103,26 @@ export class BotLoyaltyController {
     return snapshot ?? NOT_BOUND;
   }
 
-  /** Member-initiated card binding from the chat: request → staff approves in store. */
-  @Post("identity-requests")
+  /**
+   * Self-service registration/binding: the member shares their own contact
+   * in the bot, the bot server forwards it here. Creates the card when the
+   * phone is new, links the existing member otherwise; repeats are answered
+   * idempotently (already_bound).
+   */
+  @Post("register")
   @HttpCode(HttpStatus.OK)
-  async createIdentityRequest(@Body() dto: BotIdentityRequestDto) {
-    if (!this.rate.hit(`botbind:${dto.telegramUserId}`, 5, 60 * 60 * 1000)) {
+  async register(@Body() dto: BotRegisterDto) {
+    if (!this.rate.hit(`botregister:${dto.telegramUserId}`, 10, 60 * 60 * 1000)) {
       throw new HttpException("Too many requests", HttpStatus.TOO_MANY_REQUESTS);
     }
-    return this.identityRequests.createFromBot({
-      tenantSlug: dto.tenantSlug,
-      telegramUserId: dto.telegramUserId,
+    // A contact belonging to someone else proves nothing about the sender.
+    if (dto.contactUserId !== dto.telegramUserId) {
+      throw new BadRequestException("The shared contact must belong to the sender");
+    }
+    const tenant = await tenantBySlug(this.db, dto.tenantSlug);
+    return this.membersService.registerTelegramContact({
+      tenantId: tenant.id,
+      providerUserId: String(dto.telegramUserId),
       username: dto.username ?? null,
       phone: dto.phone,
     });

@@ -110,7 +110,7 @@ export class PromotionsService implements OnModuleInit {
     return true;
   }
 
-  async slotsReport(): Promise<{
+  async slotsReport(tenantId: string | null = null): Promise<{
     max: number;
     used: number;
     byTenant: {
@@ -130,7 +130,12 @@ export class PromotionsService implements OnModuleInit {
         })
         .from(promotions)
         .innerJoin(tenants, eq(tenants.id, promotions.tenantId))
-        .where(inArray(promotions.status, ['active', 'scheduled']))
+        .where(
+          and(
+            inArray(promotions.status, ['active', 'scheduled']),
+            ...(tenantId ? [eq(promotions.tenantId, tenantId)] : []),
+          ),
+        )
         .groupBy(promotions.tenantId, tenants.name, promotions.status),
       this.maxActiveSlots(),
     ]);

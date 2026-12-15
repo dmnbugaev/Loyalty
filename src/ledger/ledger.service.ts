@@ -426,6 +426,7 @@ export class LedgerService {
           tx,
           input.tenantId,
           input.accountId,
+          input.storeId,
           input.redemptionRequestId,
           purchaseId,
         );
@@ -1342,12 +1343,18 @@ export class LedgerService {
     memberId: string,
     page: number,
     limit: number,
+    storeIds?: string[],
   ): Promise<{
     items: PurchaseDto[];
     total: number;
     page: number;
     limit: number;
   }> {
+    if (storeIds?.length === 0) return { items: [], total: 0, page, limit };
+    const scope = and(
+      eq(purchases.memberId, memberId),
+      ...(storeIds ? [inArray(purchases.storeId, storeIds)] : []),
+    );
     const [rows, counted] = await Promise.all([
       this.db
         .select({
@@ -1357,14 +1364,14 @@ export class LedgerService {
         })
         .from(purchases)
         .innerJoin(stores, eq(stores.id, purchases.storeId))
-        .where(eq(purchases.memberId, memberId))
+        .where(scope)
         .orderBy(desc(purchases.purchasedAt))
         .limit(limit)
         .offset((page - 1) * limit),
       this.db
         .select({ count: sql<number>`count(*)::int` })
         .from(purchases)
-        .where(eq(purchases.memberId, memberId)),
+        .where(scope),
     ]);
 
     const ids = rows.map((row) => row.purchase.id);
@@ -1807,13 +1814,18 @@ export class LedgerService {
   /* ---------------------------------------------------------------- */
 
   private lockAccount(tx: Db, accountId: string, tenantId: string) {
-    void tenantId;
     return tx.transaction(async (inner) => {
       const [row] = await inner
         .select({ account: accounts, member: members })
         .from(accounts)
         .innerJoin(members, eq(members.id, accounts.memberId))
-        .where(eq(accounts.id, accountId))
+        .where(
+          and(
+            eq(accounts.id, accountId),
+            eq(accounts.tenantId, tenantId),
+            eq(members.tenantId, tenantId),
+          ),
+        )
         .limit(1)
         .for('update', { of: accounts });
       if (!row) throw new NotFoundException('Account not found');
@@ -1846,6 +1858,7 @@ export class LedgerService {
     tx: Db,
     tenantId: string,
     accountId: string,
+    storeId: string,
     requestId: string,
     purchaseId: string,
   ): Promise<void> {
@@ -1864,6 +1877,11 @@ export class LedgerService {
     if (request.accountId !== accountId) {
       throw new UnprocessableEntityException(
         'Redemption request belongs to another member',
+      );
+    }
+    if (request.storeId !== storeId) {
+      throw new UnprocessableEntityException(
+        'Redemption request belongs to another store',
       );
     }
     if (request.status !== 'confirmed') {

@@ -5,6 +5,7 @@ import { App } from "supertest/types.js";
 import { AppModule } from "../src/app.module.js";
 import { RateLimitService } from "../src/auth/rate-limit.service.js";
 import { EmployeesService } from "../src/employees/employees.service.js";
+import { MembersService } from "../src/members/members.service.js";
 import { TenantsService } from "../src/tenants/tenants.service.js";
 import { bootApp, truncateAll } from "./helpers.js";
 
@@ -23,6 +24,7 @@ async function login(app: INestApplication<App>, loginName: string): Promise<str
 describe("RFM analysis (e2e, Teyca parity)", () => {
   let app: INestApplication<App>;
   let employees: EmployeesService;
+  let members: MembersService;
   let tenants: TenantsService;
   let tenantId: string;
   let bunkerId: string;
@@ -32,6 +34,7 @@ describe("RFM analysis (e2e, Teyca parity)", () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = await bootApp(moduleRef);
     employees = app.get(EmployeesService);
+    members = app.get(MembersService);
     tenants = app.get(TenantsService);
   });
 
@@ -75,12 +78,7 @@ describe("RFM analysis (e2e, Teyca parity)", () => {
       .expect(200);
 
     const createMember = (phone: string) =>
-      request(app.getHttpServer())
-        .post("/v1/members")
-        .set("Authorization", `Bearer ${adminToken}`)
-        .send({ phone })
-        .expect(201)
-        .then((r) => r.body.member.id as string);
+      members.create({ phone }, tenantId, "import_teyca").then((card) => card.member.id);
 
     const sale = (memberId: string, amountMinor: number, ref: string, hoursAgo: number) =>
       request(app.getHttpServer())

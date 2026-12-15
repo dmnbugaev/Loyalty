@@ -6,6 +6,7 @@ import {
   type AuthenticatedEmployee,
 } from '../../auth/decorators/current-employee.decorator.js';
 import { Roles } from '../../auth/decorators/roles.decorator.js';
+import { FULL_ACCESS_ROLES } from '../../auth/roles.js';
 import { TeycaSyncService } from './teyca-sync.service.js';
 
 export class TeycaSyncRunDto {
@@ -25,7 +26,7 @@ export class TeycaSyncRunDto {
  * ограниченный (maxPasses) для проверки. Тот же мьютекс, что и у расписания.
  */
 @Controller('teyca/sync')
-@Roles('super_admin', 'tenant_admin')
+@Roles(...FULL_ACCESS_ROLES)
 export class TeycaSyncAdminController {
   constructor(
     private readonly sync: TeycaSyncService,

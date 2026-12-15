@@ -4,7 +4,7 @@ import AppLayout from '../components/AppLayout.vue';
 import AppIcon from '../components/AppIcon.vue';
 import Drawer from '../components/ui/Drawer.vue';
 import { api } from '../api.js';
-import { auth } from '../auth.js';
+import { auth, FULL_ACCESS_ROLES } from '../auth.js';
 
 interface Segment {
   key: string;
@@ -60,6 +60,12 @@ const tenantsList = ref<{ id: string; name: string }[]>([]);
 const tenantId = ref('');
 
 const isSuperAdmin = () => auth.user?.role === 'super_admin';
+/**
+ * Full access drills into segment member lists and edits RFM settings;
+ * marketer/smm see the aggregated report and the current settings only.
+ */
+const hasFullAccess = () =>
+  auth.user !== null && FULL_ACCESS_ROLES.includes(auth.user.role);
 const tenantQuery = () =>
   isSuperAdmin() && tenantId.value ? `tenantId=${tenantId.value}` : '';
 
@@ -119,6 +125,7 @@ async function loadMembers(): Promise<void> {
 }
 
 function selectSegment(key: string): void {
+  if (!hasFullAccess()) return;
   selectedSegment.value = selectedSegment.value === key ? '' : key;
   membersPage.value = 1;
   if (selectedSegment.value) void loadMembers();
@@ -243,7 +250,12 @@ function thresholdLabel(key: keyof Thresholds): string {
           </select>
           <AppIcon name="chevronDown" :size="16" />
         </span>
-        <button type="button" class="ghost" @click="openSettings">
+        <button
+          v-if="hasFullAccess()"
+          type="button"
+          class="ghost"
+          @click="openSettings"
+        >
           <AppIcon name="sliders" :size="15" />
           Настройка RFM
         </button>
@@ -312,7 +324,10 @@ function thresholdLabel(key: keyof Thresholds): string {
         <div class="panel-head">
           <div>
             <h2>Распределение по сегментам</h2>
-            <p>нажмите на строку — откроется список покупателей сегмента</p>
+            <p v-if="hasFullAccess()">
+              нажмите на строку — откроется список покупателей сегмента
+            </p>
+            <p v-else>агрегированная сводка по сегментам сети</p>
           </div>
         </div>
         <div v-if="chart.length" class="chart-rows">

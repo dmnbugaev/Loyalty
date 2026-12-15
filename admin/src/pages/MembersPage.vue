@@ -3,9 +3,8 @@ import { onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import AppLayout from '../components/AppLayout.vue';
 import AppIcon from '../components/AppIcon.vue';
-import Drawer from '../components/ui/Drawer.vue';
 import { api, downloadFile } from '../api.js';
-import { auth } from '../auth.js';
+import { auth, FULL_ACCESS_ROLES } from '../auth.js';
 
 interface Member {
   id: string;
@@ -54,13 +53,6 @@ const exportBusy = ref(false);
 const selected = ref<Card | null>(null);
 const selectedBusy = ref(false);
 
-const drawerOpen = ref(false);
-const newPhone = ref('');
-const newFirstName = ref('');
-const newLastName = ref('');
-const createError = ref('');
-const creating = ref(false);
-
 /* «Изменить таблицу» — Teyca-style column picker (persisted). */
 const COLUMNS_KEY = 'loyalty_members_columns';
 const DEFAULT_COLUMNS: Record<string, boolean> = {
@@ -107,10 +99,9 @@ function toggleColumn(key: string): void {
   localStorage.setItem(COLUMNS_KEY, JSON.stringify(columns.value));
 }
 
+/** Raw member export is full-access only (not marketer/smm). */
 const canExport = () =>
-  auth.user?.role === 'super_admin' ||
-  auth.user?.role === 'tenant_admin' ||
-  auth.user?.role === 'manager';
+  auth.user !== null && FULL_ACCESS_ROLES.includes(auth.user.role);
 
 async function exportMembers(): Promise<void> {
   exportBusy.value = true;
@@ -162,27 +153,6 @@ async function select(member: Member): Promise<void> {
   }
 }
 
-async function createMember(): Promise<void> {
-  createError.value = '';
-  creating.value = true;
-  try {
-    const created = await api.post<{ member: Member }>('/v1/members', {
-      phone: newPhone.value,
-      ...(newFirstName.value ? { firstName: newFirstName.value } : {}),
-      ...(newLastName.value ? { lastName: newLastName.value } : {}),
-    });
-    drawerOpen.value = false;
-    newPhone.value = '';
-    newFirstName.value = '';
-    newLastName.value = '';
-    void router.push(`/members/${created.member.id}`);
-  } catch (e) {
-    createError.value = e instanceof Error ? e.message : 'Ошибка регистрации';
-  } finally {
-    creating.value = false;
-  }
-}
-
 function fmtDate(value: string): string {
   return new Date(value).toLocaleDateString('ru-RU');
 }
@@ -212,16 +182,6 @@ function totalPages(): number {
       <div class="titles">
         <h1>Покупатели</h1>
         <p>{{ total.toLocaleString('ru-RU') }} участников программы</p>
-      </div>
-      <div class="actions">
-        <button
-          v-if="auth.user && auth.user.role !== 'manager'"
-          type="button"
-          @click="drawerOpen = true"
-        >
-          <AppIcon name="plus" :size="16" />
-          Добавить покупателя
-        </button>
       </div>
     </div>
 
@@ -417,7 +377,8 @@ function totalPages(): number {
             >Ничего не найдено — уточните запрос</template
           >
           <template v-else
-            >Покупателей пока нет. Зарегистрируйте первого</template
+            >Покупателей пока нет — покупатель сам заводит карту в
+            Telegram</template
           >
         </div>
 
@@ -546,49 +507,5 @@ function totalPages(): number {
         </template>
       </aside>
     </div>
-
-    <Drawer
-      :open="drawerOpen"
-      title="Зарегистрировать покупателя"
-      subtitle="Телефон обязателен, имя — по желанию"
-      @close="drawerOpen = false"
-    >
-      <form id="member-form" @submit.prevent="createMember">
-        <div class="grid-2">
-          <div class="field">
-            <label for="m-last">Фамилия</label>
-            <input id="m-last" v-model="newLastName" autocomplete="off" />
-          </div>
-          <div class="field">
-            <label for="m-first">Имя</label>
-            <input id="m-first" v-model="newFirstName" autocomplete="off" />
-          </div>
-        </div>
-        <div class="field">
-          <label for="m-phone">Телефон</label>
-          <input
-            id="m-phone"
-            v-model="newPhone"
-            placeholder="+7 900 000-00-00"
-            required
-          />
-        </div>
-        <div v-if="createError" class="error-note" role="alert">
-          {{ createError }}
-        </div>
-      </form>
-      <template #foot>
-        <button type="button" class="ghost" @click="drawerOpen = false">
-          Отмена
-        </button>
-        <button
-          type="submit"
-          form="member-form"
-          :disabled="creating || !newPhone"
-        >
-          {{ creating ? 'Регистрируем…' : 'Зарегистрировать' }}
-        </button>
-      </template>
-    </Drawer>
   </AppLayout>
 </template>

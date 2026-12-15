@@ -21,12 +21,28 @@ _Avoid_: company, brand, network, client
 _Avoid_: shop, outlet, branch
 
 **Employee** (сотрудник):
-Работник сети с учётной записью, ролью и доступом к определённым магазинам.
+Работник сети с учётной записью, ролью (`super_admin`, `tenant_admin`, `director`, `marketer`, `smm`, `cashier`; роль `manager` удалена, ADR 0019) и доступом к определённым магазинам.
 _Avoid_: staff, worker, user
+
+**Director** (директор):
+Роль сотрудника (`director`) с равным `Tenant Admin` полным доступом строго внутри своей сети: магазины, сотрудники, покупатели, правила, акции, аналитика, RFM, журнал операций и РМК (ADR 0019).
+_Avoid_: manager, tenant manager
+
+**Marketer** (маркетолог):
+Роль сотрудника (`marketer`) с равными `SMM Specialist` маркетинговыми правами: полное управление акциями, аналитика overview/sales/stats, агрегированный RFM-отчёт, чтение настроек RFM и магазинов; без доступа к покупателям, спискам участников RFM, журналу операций, экспортам и РМК (ADR 0019).
+_Avoid_: marketing manager
+
+**SMM Specialist** (SMM-специалист):
+Роль сотрудника (`smm`) с теми же маркетинговыми правами, что и `Marketer` (ADR 0019).
+_Avoid_: social media manager, marketer (как синоним роли)
 
 **Member** (участник):
 Клиент, участвующий в программе лояльности конкретной сети и имеющий баланс Points.
 _Avoid_: user, customer, client
+
+**Self-service Member Registration** (самостоятельная регистрация участника):
+Создание новой карты или привязка существующего участника по инициативе покупателя в Telegram-боте через нативный контакт (`POST /v1/integrations/bot/register`): бот передаёт собственный контакт пользователя (`contactUserId = telegramUserId`), а Loyalty атомарно создаёт Member (`source = miniapp_telegram`), Account, номер карты, привязку мессенджера и событие пуша контрагента; одобрение кассиром или администратором не требуется, создание покупателей сотрудниками отсутствует (ADR 0019).
+_Avoid_: staff member creation, identity request approval
 
 **Tier** (уровень):
 Статус Member, определяющий условия начисления и доступные Reward. В «Лое» — Friend / Insider / Boss, присваивается по Monthly Spend предыдущего календарного месяца.

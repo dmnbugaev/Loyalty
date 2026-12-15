@@ -4,6 +4,7 @@ import AppLayout from "../components/AppLayout.vue";
 import AppIcon from "../components/AppIcon.vue";
 import Sparkline from "../components/ui/Sparkline.vue";
 import { api } from "../api.js";
+import { auth, FULL_ACCESS_ROLES } from "../auth.js";
 
 interface DailyPoint {
   day: string;
@@ -28,7 +29,11 @@ interface Overview {
 
 const overview = ref<Overview | null>(null);
 const error = ref("");
-const pendingCount = ref(0);
+
+/** РМК shortcuts and rules tuning are full-access only (not marketer/smm). */
+const hasFullAccess = computed(
+  () => auth.user !== null && FULL_ACCESS_ROLES.includes(auth.user.role),
+);
 
 const typeLabel: Record<string, string> = {
   accrual: "Начисление",
@@ -45,14 +50,6 @@ onMounted(async () => {
   } catch (e) {
     error.value = e instanceof Error ? e.message : "Ошибка загрузки";
   }
-  void api
-    .get<unknown[]>("/v1/identity-requests?status=pending")
-    .then((items) => {
-      pendingCount.value = items.length;
-    })
-    .catch(() => {
-      pendingCount.value = 0;
-    });
 });
 
 const accrualSeries = computed(() => overview.value?.dailySeries?.map((d) => d.accrualPoints) ?? []);
@@ -79,10 +76,15 @@ const slotsShare = computed(() => {
     <div class="page-head">
       <div class="titles">
         <h1>Обзор</h1>
-        <p>Метрики за последние 30 дней по обеим сетям</p>
+        <p>Метрики за последние 30 дней {{ auth.user?.role === 'super_admin' ? 'по обеим сетям' : 'по вашей сети' }}</p>
       </div>
       <div class="actions">
-        <router-link to="/rmk" target="_blank" class="btn subtle">
+        <router-link
+          v-if="hasFullAccess"
+          to="/rmk"
+          target="_blank"
+          class="btn subtle"
+        >
           <AppIcon name="ops" :size="16" />
           Открыть кассу
         </router-link>
@@ -92,15 +94,6 @@ const slotsShare = computed(() => {
     <div v-if="error" class="error-note" role="alert">
       <AppIcon name="alert" :size="15" />
       {{ error }}
-    </div>
-
-    <div v-if="pendingCount" class="warn-note">
-      <AppIcon name="send" :size="15" />
-      <span>
-        {{ pendingCount }} {{ pendingCount === 1 ? "заявка" : pendingCount < 5 ? "заявки" : "заявок" }} на привязку
-        Telegram {{ pendingCount === 1 ? "ждёт" : "ждут" }} решения —
-        <router-link to="/identity-requests">проверить</router-link>
-      </span>
     </div>
 
     <template v-if="overview">
@@ -163,13 +156,19 @@ const slotsShare = computed(() => {
       </section>
 
       <div class="split">
-        <section aria-label="Последние операции">
+        <section v-if="hasFullAccess" aria-label="Последние операции">
           <div class="panel-head" style="padding: 0 4px;">
             <div>
               <h2>Последние операции</h2>
               <p>живая лента проводок журнала</p>
             </div>
-            <router-link to="/rmk" target="_blank" class="btn ghost sm">РМК</router-link>
+            <router-link
+              v-if="hasFullAccess"
+              to="/rmk"
+              target="_blank"
+              class="btn ghost sm"
+              >РМК</router-link
+            >
           </div>
           <div class="table-wrap" v-if="overview.recentEntries.length">
             <table class="list">
@@ -222,15 +221,11 @@ const slotsShare = computed(() => {
           <div class="slots" style="margin-bottom: 16px;">
             <i v-for="i in overview.slots.max" :key="i" :class="{ used: i <= overview.slots.used }" />
           </div>
-          <div class="stat-line" style="border-top: 1px solid var(--border); padding-top: 12px;">
+          <div v-if="hasFullAccess" class="stat-line" style="border-top: 1px solid var(--border); padding-top: 12px;">
             <span class="label"><AppIcon name="sliders" :size="15" /> Правила начисления</span>
             <router-link to="/rules" class="btn link sm">Настроить</router-link>
           </div>
-          <div class="stat-line">
-            <span class="label"><AppIcon name="send" :size="15" /> Привязки Telegram</span>
-            <router-link to="/identity-requests" class="btn link sm">Проверить</router-link>
-          </div>
-          <div class="stat-line">
+          <div class="stat-line" :style="hasFullAccess ? '' : 'border-top: 1px solid var(--border); padding-top: 12px;'">
             <span class="label"><AppIcon name="chart" :size="15" /> Аналитика</span>
             <router-link to="/analytics" class="btn link sm">Открыть</router-link>
           </div>

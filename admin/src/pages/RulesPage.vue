@@ -136,7 +136,7 @@ function describe(rule: Rule): string {
     }`;
   }
   if (rule.ruleType === "welcome_bonus") {
-    return `+${p.points} баллов новым покупателям при регистрации на кассе или в панели`;
+    return `+${p.points} баллов новым покупателям при регистрации карты в Telegram`;
   }
   return JSON.stringify(p);
 }
@@ -283,7 +283,7 @@ function describe(rule: Rule): string {
           <label for="r-welcome">Сколько баллов выдавать новому покупателю</label>
           <input id="r-welcome" v-model="welcomePoints" inputmode="numeric" class="num" />
           <p class="hint" style="margin: 6px 0 0;">
-            Выдаются один раз при регистрации покупателя кассиром или администратором.
+            Выдаются один раз, когда покупатель сам заводит карту в Telegram.
             Импорт из Тейки и вебхуки МойСклад приветственных баллов не выдают (ADR 0009).
           </p>
         </div>

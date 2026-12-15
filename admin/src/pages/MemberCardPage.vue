@@ -6,7 +6,7 @@ import AppLayout from "../components/AppLayout.vue";
 import AppIcon from "../components/AppIcon.vue";
 import Drawer from "../components/ui/Drawer.vue";
 import { api, downloadFile } from "../api.js";
-import { auth } from "../auth.js";
+import { auth, FULL_ACCESS_ROLES } from "../auth.js";
 
 interface Entry {
   id: string;
@@ -217,9 +217,10 @@ function memberName(): string {
   return [c.lastName, c.firstName, c.middleName].filter(Boolean).join(" ") || "Покупатель";
 }
 
-const canManage = () => auth.user?.role === "super_admin" || auth.user?.role === "tenant_admin";
+const canManage = () =>
+  auth.user !== null && FULL_ACCESS_ROLES.includes(auth.user.role);
 const canExport = () =>
-  auth.user?.role === "super_admin" || auth.user?.role === "tenant_admin" || auth.user?.role === "manager";
+  auth.user !== null && FULL_ACCESS_ROLES.includes(auth.user.role);
 </script>
 
 <template>

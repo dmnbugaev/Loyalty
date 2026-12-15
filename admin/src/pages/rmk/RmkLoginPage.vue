@@ -38,15 +38,16 @@ async function submit(): Promise<void> {
       </div>
 
       <div class="login-hero">
-        <h2>Продажи, возвраты и регистрация покупателей — на одном экране</h2>
+        <h2>Продажи и возвраты — на одном экране</h2>
         <p>
           Единый рабочий стол кассира: найдите покупателя по телефону, карте или
           QR-коду, проведите чек с начислением и списанием баллов, оформите
-          возврат. Подтверждения списаний покупатели получают кодом в Telegram.
+          возврат. Покупатель сам заводит карту в Telegram — туда же приходят
+          коды подтверждения списаний.
         </p>
         <div class="hero-stats">
           <div class="hs">
-            <b>3</b><span>режима: продажа · возврат · регистрация</span>
+            <b>2</b><span>режима: продажа · возврат</span>
           </div>
           <div class="hs"><b>QR</b><span>сканирование карты камерой</span></div>
           <div class="hs"><b>2</b><span>сети — ProHook и Бункер</span></div>
@@ -61,7 +62,7 @@ async function submit(): Promise<void> {
     <div class="login-form-side">
       <form class="login-card" @submit.prevent="submit">
         <h1>Вход в РМК</h1>
-        <p>Учётная запись кассира или менеджера</p>
+        <p>Учётная запись кассира</p>
         <div class="field">
           <label for="rmk-login">Логин</label>
           <input

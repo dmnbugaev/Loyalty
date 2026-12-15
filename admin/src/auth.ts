@@ -1,12 +1,40 @@
 import { reactive } from "vue";
 import { api, getToken, setToken } from "./api.js";
 
+export type Role =
+  | "super_admin"
+  | "tenant_admin"
+  | "director"
+  | "marketer"
+  | "smm"
+  | "cashier";
+
 export interface CurrentUser {
   id: string;
   login: string;
   fullName: string;
-  role: "super_admin" | "tenant_admin" | "manager" | "cashier";
+  role: Role;
   tenantId: string | null;
+}
+
+/** Full access inside the network: super admin, tenant admin and director. */
+export const FULL_ACCESS_ROLES: Role[] = [
+  "super_admin",
+  "tenant_admin",
+  "director",
+];
+
+/**
+ * Cabinet roles: full access plus the marketing pair (marketer/smm), who see
+ * overview, sales/stats, aggregated RFM and manage promotions. Cashiers are
+ * not here — they live in the РМК.
+ */
+export const OFFICE_ROLES: Role[] = [...FULL_ACCESS_ROLES, "marketer", "smm"];
+export const RMK_ROLES: Role[] = [...FULL_ACCESS_ROLES, "cashier"];
+
+/** Home route for a role: cashiers land in the РМК, everyone else in the cabinet. */
+export function homePathFor(role: Role): string {
+  return role === "cashier" ? "/rmk" : "/";
 }
 
 export const auth = reactive({

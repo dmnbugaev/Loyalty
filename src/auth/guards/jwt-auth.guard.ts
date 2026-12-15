@@ -20,8 +20,8 @@ function bearerToken(header: unknown): string | null {
 }
 
 /**
- * Verifies the JWT signature and that the employee is still active
- * (revocation on disable), then attaches the employee to the request.
+ * Verifies the JWT signature, then attaches the current active employee row.
+ * Role, tenant and profile changes apply immediately to previously issued tokens.
  */
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
@@ -53,7 +53,13 @@ export class JwtAuthGuard implements CanActivate {
     }
 
     const [row] = await this.db
-      .select({ id: employees.id })
+      .select({
+        id: employees.id,
+        login: employees.login,
+        fullName: employees.fullName,
+        role: employees.role,
+        tenantId: employees.tenantId,
+      })
       .from(employees)
       .where(and(eq(employees.id, payload.sub), eq(employees.status, "active")))
       .limit(1);
@@ -61,11 +67,11 @@ export class JwtAuthGuard implements CanActivate {
     if (!row) throw new UnauthorizedException();
 
     request.employee = {
-      id: payload.sub,
-      login: payload.login,
-      fullName: payload.fullName,
-      role: payload.role,
-      tenantId: payload.tenantId,
+      id: row.id,
+      login: row.login,
+      fullName: row.fullName,
+      role: row.role as JwtPayload["role"],
+      tenantId: row.tenantId,
     };
     return true;
   }

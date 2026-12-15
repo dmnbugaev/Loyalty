@@ -3,6 +3,7 @@ import { IsBoolean, IsOptional, IsUUID } from "class-validator";
 import { AuditService } from "../audit/audit.service.js";
 import { CurrentEmployee, type AuthenticatedEmployee } from "../auth/decorators/current-employee.decorator.js";
 import { Roles } from "../auth/decorators/roles.decorator.js";
+import { FULL_ACCESS_ROLES, RMK_ROLES } from "../auth/roles.js";
 import { resolveCreationTenant } from "../common/tenant-scope.js";
 import { TenantsService } from "../tenants/tenants.service.js";
 import { MoyskladCatalogService } from "./moysklad-catalog.service.js";
@@ -28,7 +29,7 @@ export class MoyskladCatalogController {
 
   /** Pulls the product catalog from MoySklad into the local snapshot. */
   @Post("sync")
-  @Roles("super_admin", "tenant_admin")
+  @Roles(...FULL_ACCESS_ROLES)
   async sync(
     @Body() dto: CatalogSyncDto,
     @CurrentEmployee() actor: AuthenticatedEmployee,
@@ -49,7 +50,7 @@ export class MoyskladCatalogController {
 
   /** Catalog for the redemption basket picker in the cashier panel. */
   @Get()
-  @Roles("super_admin", "tenant_admin", "manager", "cashier")
+  @Roles(...RMK_ROLES)
   async list(
     @Query("search") search: string | undefined,
     @Query("tenantId") tenantId: string | undefined,
@@ -71,7 +72,7 @@ export class MoyskladCatalogController {
 
   /** Distinct product groups — the РМК "Группы" side panel. */
   @Get("groups")
-  @Roles("super_admin", "tenant_admin", "manager", "cashier")
+  @Roles(...RMK_ROLES)
   async groups(
     @Query("tenantId") tenantId: string | undefined,
     @CurrentEmployee() actor: AuthenticatedEmployee,

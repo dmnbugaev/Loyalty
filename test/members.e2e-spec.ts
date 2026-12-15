@@ -5,6 +5,7 @@ import { App } from "supertest/types.js";
 import { AppModule } from "../src/app.module.js";
 import { RateLimitService } from "../src/auth/rate-limit.service.js";
 import { EmployeesService } from "../src/employees/employees.service.js";
+import { MembersService } from "../src/members/members.service.js";
 import { TenantsService } from "../src/tenants/tenants.service.js";
 import { bootApp, truncateAll } from "./helpers.js";
 
@@ -23,9 +24,11 @@ async function login(app: INestApplication<App>, loginName: string): Promise<str
 describe("Members and accounts (e2e)", () => {
   let app: INestApplication<App>;
   let employees: EmployeesService;
+  let members: MembersService;
   let tenants: TenantsService;
   let prohookId: string;
   let bunkerId: string;
+  let cashierId: string;
   let cashierToken: string;
   let adminToken: string;
 
@@ -33,6 +36,7 @@ describe("Members and accounts (e2e)", () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = await bootApp(moduleRef);
     employees = app.get(EmployeesService);
+    members = app.get(MembersService);
     tenants = app.get(TenantsService);
   });
 
@@ -54,32 +58,33 @@ describe("Members and accounts (e2e)", () => {
       role: "tenant_admin",
       tenantId: prohookId,
     });
-    await employees.create({
+    const cashier = await employees.create({
       login: "ph-cashier",
       password: PASSWORD,
       fullName: "ProHook Cashier",
       role: "cashier",
       tenantId: prohookId,
     });
+    cashierId = cashier.id;
     adminToken = await login(app, "ph-admin");
     cashierToken = await login(app, "ph-cashier");
   });
 
-  it("cashier registers a member; an account with zero balance is created", async () => {
-    const created = await request(app.getHttpServer())
-      .post("/v1/members")
-      .set("Authorization", `Bearer ${cashierToken}`)
-      .send({
+  it("member creation creates an account with zero balance; cashier reads the card", async () => {
+    const created = await members.create(
+      {
         phone: "+7 (912) 345-67-89",
         lastName: "Иванов",
         firstName: "Иван",
-      })
-      .expect(201);
-    expect(created.body.member.phone).toBe("79123456789");
-    expect(created.body.account).toMatchObject({ balancePoints: 0, status: "active" });
+      },
+      prohookId,
+      "import_teyca",
+    );
+    expect(created.member.phone).toBe("79123456789");
+    expect(created.account).toMatchObject({ balancePoints: 0, status: "active" });
 
     const card = await request(app.getHttpServer())
-      .get(`/v1/members/${created.body.member.id}`)
+      .get(`/v1/members/${created.member.id}`)
       .set("Authorization", `Bearer ${cashierToken}`)
       .expect(200);
     expect(card.body.account.balancePoints).toBe(0);
@@ -87,50 +92,30 @@ describe("Members and accounts (e2e)", () => {
 
   it("duplicate phone in the same network is 409, other network is fine", async () => {
     const body = { phone: "79123456789", lastName: "Петров" };
-    await request(app.getHttpServer())
-      .post("/v1/members")
-      .set("Authorization", `Bearer ${cashierToken}`)
-      .send(body)
-      .expect(201);
-    await request(app.getHttpServer())
-      .post("/v1/members")
-      .set("Authorization", `Bearer ${cashierToken}`)
-      .send(body)
-      .expect(409);
-
-    // Same person in Bunker via super admin: separate membership.
-    const superEmployee = await employees.create({
-      login: "root",
-      password: PASSWORD,
-      fullName: "Root",
-      role: "super_admin",
+    await members.create(body, prohookId, "import_teyca");
+    await expect(members.create(body, prohookId, "import_teyca")).rejects.toMatchObject({
+      status: 409,
     });
-    expect(superEmployee.role).toBe("super_admin");
-    const rootToken = await login(app, "root");
-    const bunkerCard = await request(app.getHttpServer())
-      .post(`/v1/members?tenantId=${bunkerId}`)
-      .set("Authorization", `Bearer ${rootToken}`)
-      .send(body)
-      .expect(201);
-    expect(bunkerCard.body.member.tenantId).toBe(bunkerId);
+
+    // Same person in Bunker: separate membership.
+    const bunkerCard = await members.create(body, bunkerId, "import_teyca");
+    expect(bunkerCard.member.tenantId).toBe(bunkerId);
   });
 
   it("invalid phone formats are rejected", async () => {
     for (const phone of ["12345", "791234567890123", "phone-number"]) {
-      await request(app.getHttpServer())
-        .post("/v1/members")
-        .set("Authorization", `Bearer ${cashierToken}`)
-        .send({ phone })
-        .expect(400);
+      await expect(members.create({ phone }, prohookId, "import_teyca")).rejects.toMatchObject({
+        status: 400,
+      });
     }
   });
 
-  it("search by phone and by name; tenant isolation holds", async () => {
-    await request(app.getHttpServer())
-      .post("/v1/members")
-      .set("Authorization", `Bearer ${cashierToken}`)
-      .send({ phone: "79121112233", lastName: "Сидоров", firstName: "Сергей" })
-      .expect(201);
+  it("cashier searches by exact phone only; name search is admin-only and tenant-scoped", async () => {
+    await members.create(
+      { phone: "79121112233", lastName: "Сидоров", firstName: "Сергей" },
+      prohookId,
+      "import_teyca",
+    );
 
     const byPhone = await request(app.getHttpServer())
       .get("/v1/members/search?phone=%2B7%20912%20111-22-33")
@@ -139,9 +124,14 @@ describe("Members and accounts (e2e)", () => {
     expect(byPhone.body.total).toBe(1);
     expect(byPhone.body.items[0].lastName).toBe("Сидоров");
 
-    const byName = await request(app.getHttpServer())
+    await request(app.getHttpServer())
       .get("/v1/members/search?name=Сидоров")
       .set("Authorization", `Bearer ${cashierToken}`)
+      .expect(403);
+
+    const byName = await request(app.getHttpServer())
+      .get("/v1/members/search?name=Сидоров")
+      .set("Authorization", `Bearer ${adminToken}`)
       .expect(200);
     expect(byName.body.total).toBe(1);
 
@@ -162,12 +152,8 @@ describe("Members and accounts (e2e)", () => {
   });
 
   it("blocking a member blocks the account and is audited", async () => {
-    const created = await request(app.getHttpServer())
-      .post("/v1/members")
-      .set("Authorization", `Bearer ${adminToken}`)
-      .send({ phone: "79001234567" })
-      .expect(201);
-    const memberId = created.body.member.id as string;
+    const created = await members.create({ phone: "79001234567" }, prohookId, "import_teyca");
+    const memberId = created.member.id;
 
     // Cashier cannot block.
     await request(app.getHttpServer())
@@ -191,13 +177,13 @@ describe("Members and accounts (e2e)", () => {
   });
 
   it("member data can be corrected by admins", async () => {
-    const created = await request(app.getHttpServer())
-      .post("/v1/members")
-      .set("Authorization", `Bearer ${adminToken}`)
-      .send({ phone: "79005556677", firstName: "Ольга" })
-      .expect(201);
+    const created = await members.create(
+      { phone: "79005556677", firstName: "Ольга" },
+      prohookId,
+      "import_teyca",
+    );
     const updated = await request(app.getHttpServer())
-      .patch(`/v1/members/${created.body.member.id}`)
+      .patch(`/v1/members/${created.member.id}`)
       .set("Authorization", `Bearer ${adminToken}`)
       .send({ lastName: "Кузнецова", birthDate: "1990-05-01" })
       .expect(200);
@@ -221,21 +207,21 @@ describe("Members and accounts (e2e)", () => {
       .send({ status: "active" })
       .expect(200);
 
-    const created = await request(app.getHttpServer())
-      .post("/v1/members")
-      .set("Authorization", `Bearer ${cashierToken}`)
-      .send({ phone: "79001110001", firstName: "Новый" })
-      .expect(201);
+    const created = await members.create(
+      { phone: "79001110001", firstName: "Новый" },
+      prohookId,
+      "admin_panel",
+    );
 
     const card = await request(app.getHttpServer())
-      .get(`/v1/members/${created.body.member.id}`)
+      .get(`/v1/members/${created.member.id}`)
       .set("Authorization", `Bearer ${adminToken}`)
       .expect(200);
     expect(card.body.account.balancePoints).toBe(100);
 
     // A single lot-backed accrual entry snapshots the rule (3-month expiry).
     const entries = await request(app.getHttpServer())
-      .get(`/v1/ops/accounts/${created.body.member.id}/entries`)
+      .get(`/v1/ops/accounts/${created.member.id}/entries`)
       .set("Authorization", `Bearer ${adminToken}`)
       .expect(200);
     expect(entries.body.total).toBe(1);
@@ -248,18 +234,14 @@ describe("Members and accounts (e2e)", () => {
   });
 
   it("no welcome rule means no bonus; bunker members are untouched by prohook rules", async () => {
-    await request(app.getHttpServer())
-      .post("/v1/members")
-      .set("Authorization", `Bearer ${cashierToken}`)
-      .send({ phone: "79001110002" })
-      .expect(201);
+    await members.create({ phone: "79001110002" }, prohookId, "import_teyca");
     // No welcome_bonus rule configured in this network → zero balance stays.
     const search = await request(app.getHttpServer())
       .get("/v1/members/search?phone=79001110002")
       .set("Authorization", `Bearer ${adminToken}`)
       .expect(200);
     expect(search.body.items).toHaveLength(1);
-    expect(search.body.items[0].source).toBe("admin_panel");
+    expect(search.body.items[0].source).toBe("import_teyca");
   });
 
   it("welcome_bonus rule parameters are validated", async () => {
@@ -305,12 +287,13 @@ describe("Members and accounts (e2e)", () => {
       .send({ status: "active" })
       .expect(200);
 
-    const created = await request(app.getHttpServer())
-      .post("/v1/members")
-      .set("Authorization", `Bearer ${cashier}`)
-      .send({ phone: "79001110077", firstName: "Стата" })
-      .expect(201);
-    const memberId = created.body.member.id as string;
+    await employees.setStoreAccess(cashierId, [storeId]);
+    const created = await members.create(
+      { phone: "79001110077", firstName: "Стата" },
+      prohookId,
+      "import_teyca",
+    );
+    const memberId = created.member.id;
     for (const [amount, ref] of [
       [100_000, "СПИС-1"],
       [50_000, "СПИС-2"],
@@ -362,12 +345,9 @@ describe("Members and accounts (e2e)", () => {
       .send({ status: "active" })
       .expect(200);
 
-    const created = await request(app.getHttpServer())
-      .post("/v1/members")
-      .set("Authorization", `Bearer ${cashier}`)
-      .send({ phone: "79001110099" })
-      .expect(201);
-    const memberId = created.body.member.id as string;
+    await employees.setStoreAccess(cashierId, [storeId]);
+    const created = await members.create({ phone: "79001110099" }, prohookId, "import_teyca");
+    const memberId = created.member.id;
     for (const [amount, ref] of [
       [100_000, "СВОД-1"],
       [50_000, "СВОД-2"],

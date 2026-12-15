@@ -6,6 +6,7 @@ import { App } from "supertest/types.js";
 import { AppModule } from "../src/app.module.js";
 import { RateLimitService } from "../src/auth/rate-limit.service.js";
 import { EmployeesService } from "../src/employees/employees.service.js";
+import { MembersService } from "../src/members/members.service.js";
 import { TenantsService } from "../src/tenants/tenants.service.js";
 import { bootApp, truncateAll } from "./helpers.js";
 
@@ -33,6 +34,7 @@ async function login(app: INestApplication<App>, loginName: string): Promise<str
 describe("Operations journal «Операции» (e2e)", () => {
   let app: INestApplication<App>;
   let employees: EmployeesService;
+  let members: MembersService;
   let tenants: TenantsService;
   let tenantId: string;
   let bunkerId: string;
@@ -46,6 +48,7 @@ describe("Operations journal «Операции» (e2e)", () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = await bootApp(moduleRef);
     employees = app.get(EmployeesService);
+    members = app.get(MembersService);
     tenants = app.get(TenantsService);
   });
 
@@ -67,7 +70,7 @@ describe("Operations journal «Операции» (e2e)", () => {
       role: "tenant_admin",
       tenantId,
     });
-    await employees.create({
+    const cashier = await employees.create({
       login: "ph-cashier",
       password: PASSWORD,
       fullName: "ProHook Cashier",
@@ -91,6 +94,7 @@ describe("Operations journal «Операции» (e2e)", () => {
         .send({ name: "Энтузиастов", address: "ул. Энтузиастов, 26", city: "Саратов" })
         .expect(201)
     ).body.id as string;
+    await employees.setStoreAccess(cashier.id, [storeA, storeB]);
 
     const rule = await request(app.getHttpServer())
       .post("/v1/loyalty-rules")
@@ -104,12 +108,8 @@ describe("Operations journal «Операции» (e2e)", () => {
       .expect(200);
 
     memberId = (
-      await request(app.getHttpServer())
-        .post("/v1/members")
-        .set("Authorization", `Bearer ${cashierToken}`)
-        .send({ phone: "79007770001", firstName: "Журнал" })
-        .expect(201)
-    ).body.member.id as string;
+      await members.create({ phone: "79007770001", firstName: "Журнал" }, tenantId, "import_teyca")
+    ).member.id;
 
     await request(app.getHttpServer())
       .post("/v1/ops/accruals")

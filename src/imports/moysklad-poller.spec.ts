@@ -462,6 +462,25 @@ describe('MoyskladWebhookService retryable outcomes', () => {
   });
 });
 
+describe('MoyskladPollerService manual tenant scope', () => {
+  it('polls only the requested tenant', async () => {
+    const settings = new Map<string, unknown>();
+    const moysklad = fakeMoyskladLists({ counterparty: [], retaildemand: [], demand: [] });
+    const poller = new MoyskladPollerService(
+      fakePollerDb(settings, [
+        { id: 't1', slug: 'prohook' },
+        { id: 't2', slug: 'bunker' },
+      ]) as never,
+      moysklad as never,
+      webhookStub() as never,
+    );
+
+    const report = await poller.pollOnce('t1');
+
+    expect(report.tenants.map((tenant) => tenant.slug)).toEqual(['prohook']);
+  });
+});
+
 describe('MoyskladWebhookService counterparty intake outcomes', () => {
   const counterpartyRow = {
     id: CP_UUID,

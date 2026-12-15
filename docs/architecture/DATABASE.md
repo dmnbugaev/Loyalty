@@ -1,8 +1,9 @@
 # Модель данных Loyalty
 
-Версия: 1.0 (2026-11-10). Источник решений: ADR 0002 (PostgreSQL), 0004
-(мультиарендность), 0005 (ledger, целочисленные баллы, uuidv7). Схема
-описана для Drizzle (`src/database/schema.ts`); миграции — SQL в `drizzle/`.
+Версия: 1.1 (2026-12-14). Источник решений: ADR 0002 (PostgreSQL), 0004
+(мультиарендность), 0005 (ledger, целочисленные баллы, uuidv7), 0010 (карты),
+0014 (пуш контрагентов), 0019 (роли сотрудников и самостоятельная регистрация).
+Схема описана для Drizzle (`src/database/schema.ts`); миграции — SQL в `drizzle/`.
 
 ## Принципы
 
@@ -67,11 +68,12 @@ erDiagram
 | --- | --- |
 | `tenants` | сети: `slug` (уникальный), `name`, `status`, `settings` jsonb (курсы/лимиты по умолчанию; с этапа I — ещё ключ `rfm`: окно дней, режим auto/manual, границы сегментов) |
 | `stores` | точки: `tenant_id`, `external_id` (UUID МойСклад; уникален в рамках сети), `name`, `address`, `city`, `status` (active/closed — физически не удаляем) |
-| `employees` | сотрудники: `login` (уникальный), `password_hash` (argon2id), `role` (super_admin/tenant_admin/manager/cashier), `tenant_id` NULL только у super_admin, `status` |
-| `employee_store_access` | доступ кассира/менеджера к точкам (PK: employee_id+store_id) |
+| `employees` | сотрудники: `login` (уникальный), `password_hash` (argon2id), `role` (`super_admin`/`tenant_admin`/`director`/`marketer`/`smm`/`cashier`; роль `manager` удалена миграцией 0013, ADR 0019), `tenant_id` NULL только у super_admin, `status` (active/disabled). Partial unique `employees_singleton_role_active_key` — не более одного активного `tenant_admin`/`director`/`marketer`/`smm` на сеть |
+| `employee_store_access` | назначенные магазины кассира (PK: employee_id+store_id); у кассира пустой список означает запрет операций РМК (ADR 0019) |
 | `employee_login_history` | история входов (ip, user_agent, success) |
-| `members` | участники: `tenant_id`+`phone` (уникальная пара, телефон `7XXXXXXXXXX`), ФИО (nullable — импорт может не знать), `birth_date`, `status` (active/blocked), `source`, `card_number` (номер карты покупателя: 7 цифр от 1000001, уникален в сети `members_tenant_card_number_key`, выдаётся в транзакции создания как `max+1` с ретраем на гонки — ADR 0010), `external_refs` jsonb (`{teycaUserId, msCounterpartyId}`) |
-| `member_identities` | привязки мессенджеров: `provider` (telegram/max), `provider_user_id`, `verified_at`; уникально `(member_id, provider)`; уникальность аккаунта НЕ глобальна — один Telegram может быть участником обеих сетей |
+| `members` | участники: `tenant_id`+`phone` (уникальная пара, телефон `7XXXXXXXXXX`), ФИО (nullable — импорт/саморегистрация в боте могут не знать), `birth_date`, `status` (active/blocked), `source` (в т.ч. `miniapp_telegram` при регистрации в боте), `card_number` (номер карты покупателя: 7 цифр от 1000001, уникален в сети `members_tenant_card_number_key`, выдаётся в транзакции создания как `max+1` с ретраем на гонки — ADR 0010), `external_refs` jsonb (`{teycaUserId, msCounterpartyId}`) |
+| `member_identities` | привязки мессенджеров: `tenant_id` NOT NULL (миграции 0013–0014), `provider` (telegram/max), `provider_user_id`, `verified_at`; уникально `(member_id, provider)` и `(tenant_id, provider, provider_user_id)` (`member_identities_tenant_provider_user_key`); уникальность аккаунта НЕ глобальна — один Telegram может быть участником обеих сетей |
+| `identity_requests` | историческая таблица заявок на ручную привязку (`pairing_code`, `status`, `reviewed_by`): публичные эндпоинты заявок и одобрение персоналом удалены (ADR 0019), таблица сохранена только для старых записей, новые не создаются |
 | `member_consents` | согласия с версией и отзывом (`granted_at`, `revoked_at`) |
 
 ### Учётная_core (ledger)
@@ -110,7 +112,55 @@ erDiagram
 | `outbox_events` | транзакционный outbox: событие фиксируется в БД в той же транзакции, воркер доставляет (otp.send, `moysklad.discount_apply` и др.) с ретраями. `dedupe_key` nullable с частичным unique для pending/processing/failed |
 | `idempotency_keys` | идемпотентность HTTP API: ключ, хеш запроса, снапшот ответа, TTL |
 
+## Роли и контроль доступа (ADR 0019)
+
+- `FULL_ACCESS_ROLES` = `super_admin` (все сети), `tenant_admin` и `director`
+  (полный доступ строго в своей сети).
+- `MARKETING_ROLES` = `marketer`, `smm`; вместе с полными образуют
+  `OFFICE_ROLES`: акции (create/edit/status/clone), аналитика
+  overview/sales/stats, агрегированный RFM и чтение настроек RFM, чтение
+  магазинов. Доступ к покупателям, спискам RFM, журналу операций, экспортам,
+  сотрудникам, правилам, импортам/интеграциям, аудиту, сверке, cutover и
+  `/ops` закрыт.
+- `RMK_ROLES` = `super_admin`, `tenant_admin`, `director`, `cashier`. Кассир
+  дополнительно ограничен назначенными магазинами из `employee_store_access`
+  (проверка в `assertStoreAccess`), точным поиском покупателя по телефону/карте
+  и правом подтверждать/отменять только свои заявки на списание; `entries`,
+  `summary`, ручные корректировки и создание покупателей ему запрещены.
+- Создание покупателей персоналом (`POST /v1/members`) отсутствует.
+- `JwtAuthGuard` на каждом запросе перечитывает `role`, `tenant_id`, `status`
+  из `employees`: изменение роли или блокировка действуют немедленно.
+
 ## Ключевые транзакции
+
+### Самостоятельная регистрация / привязка в боте (`POST /v1/integrations/bot/register`, ADR 0019)
+
+Вызов авторизован `X-Service-Token` сети; бэкенд бота передаёт `phone` и
+`contactUserId` из нативного Telegram Contact, сервер требует
+`contactUserId = telegramUserId` и нормализует телефон к `7XXXXXXXXXX`.
+
+```
+Предпроверки (без блокировок):
+  1. Есть member_identities (tenant_id, 'telegram', telegramUserId)?
+     → 200 already_bound (memberId, cardNumber)
+  2. Есть members (tenant_id, phone)?
+     → если у участника уже есть другой Telegram → 409
+     → иначе INSERT member_identities (tenant_id, member_id, 'telegram', …)
+       → 200 linked_existing (конфликт unique ⇒ повтор разрешения)
+Новый телефон — одна транзакция (гонки card_number → до 3 ретраев):
+BEGIN
+  1. nextCardNumber: max(card_number) + 1 по tenant_id
+  2. INSERT members (tenant_id, phone, card_number, source = 'miniapp_telegram')
+  3. INSERT accounts (member_id, tenant_id, balance_points = 0)
+  4. INSERT member_identities (member_id, tenant_id, 'telegram', provider_user_id, verified_at = now())
+  5. INSERT outbox_events ('member.sync_moysklad')   -- пуш контрагента, ADR 0014
+COMMIT → 200 created (memberId, cardNumber); аудит identity.bound (system)
+```
+
+Приветственные баллы (`welcome_bonus`, ADR 0009) в этой ветке не начисляются.
+Параллельные запросы по одному телефону или Telegram сериализуются уникальными
+индексами `members_tenant_phone_key` и `member_identities_tenant_provider_user_key`
+с повторным разрешением результата (до 4 попыток).
 
 ### Начисление (кассир, по чеку)
 
@@ -256,6 +306,10 @@ WHERE a.balance_points <> COALESCE(pl.s, 0);
   `members (tenant_id, phone) UNIQUE`,
   `members (tenant_id, card_number) UNIQUE` (номер карты, ADR 0010 — btree
   не считает NULL равными, поэтому nullable-колонка безопасна),
+  `member_identities (tenant_id, provider, provider_user_id) UNIQUE` (ADR 0019 —
+  один Telegram внутри сети, без глобальной блокировки между сетями),
+  `employees (tenant_id, role) UNIQUE WHERE status = 'active' AND role IN
+  ('tenant_admin','director','marketer','smm')` (partial unique),
   `redemption_requests (status, expires_at)`
   (sweeper), `outbox_events (status, next_attempt_at)`.
 - Partial unique: `idempotency_key` (WHERE NOT NULL),

@@ -31,6 +31,7 @@ import {
   type AuthenticatedEmployee,
 } from '../auth/decorators/current-employee.decorator.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
+import { FULL_ACCESS_ROLES } from '../auth/roles.js';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { DB, type Db } from '../database/database.module.js';
 import { outboxEvents } from '../database/schema.js';
@@ -67,7 +68,7 @@ export class RegisterWebhooksDto {
  * (ADR 0008): register once the public URL exists, list, remove.
  */
 @Controller('moysklad/webhooks')
-@Roles('super_admin', 'tenant_admin')
+@Roles(...FULL_ACCESS_ROLES)
 export class MoyskladWebhookAdminController {
   constructor(
     private readonly moysklad: MoySkladClient,
@@ -143,11 +144,11 @@ export class MoyskladWebhookAdminController {
 
 /**
  * Manual run of the MoySklad intake poller (the webhook-free mechanism,
- * owner decision 29.11.2026). Runs over all active networks; safe to call
- * anytime — accrual idempotency anchors are the same as the webhook path.
+ * owner decision 29.11.2026). Super admins run all active networks; tenant
+ * employees run only their own network. Idempotency anchors match webhooks.
  */
 @Controller('moysklad/poll')
-@Roles('super_admin', 'tenant_admin')
+@Roles(...FULL_ACCESS_ROLES)
 export class MoyskladPollAdminController {
   constructor(
     private readonly poller: MoyskladPollerService,
@@ -156,7 +157,9 @@ export class MoyskladPollAdminController {
 
   @Post()
   async run(@CurrentEmployee() actor: AuthenticatedEmployee) {
-    const report = await this.poller.pollOnce();
+    const report = await this.poller.pollOnce(
+      actor.role === 'super_admin' ? undefined : (actor.tenantId as string),
+    );
     this.audit.record({
       actor,
       tenantId: actor.tenantId ?? null,
@@ -203,7 +206,7 @@ export class LinkCounterpartiesDto {
  * Teyca cutover, ADR 0013 step 3).
  */
 @Controller('moysklad/counterparties')
-@Roles('super_admin', 'tenant_admin')
+@Roles(...FULL_ACCESS_ROLES)
 export class MoyskladCounterpartyAdminController {
   constructor(
     private readonly sync: MoyskladCounterpartySyncService,
@@ -258,7 +261,7 @@ export class SyncStoresDto {
  * to a store and accrue instead of being skipped ("store not mapped").
  */
 @Controller('moysklad/stores')
-@Roles('super_admin', 'tenant_admin')
+@Roles(...FULL_ACCESS_ROLES)
 export class MoyskladStoreSyncAdminController {
   constructor(
     private readonly sync: MoyskladStoreSyncService,
@@ -303,7 +306,7 @@ class DiscountDeliveriesQueryDto {
 }
 
 @Controller('moysklad/discount-deliveries')
-@Roles('super_admin', 'tenant_admin')
+@Roles(...FULL_ACCESS_ROLES)
 export class MoyskladDiscountDeliveryAdminController {
   constructor(
     @Inject(DB) private readonly db: Db,

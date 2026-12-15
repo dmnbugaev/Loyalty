@@ -6,7 +6,7 @@ import Drawer from '../components/ui/Drawer.vue';
 import RowActionsMenu from '../components/pages/RowActionsMenu.vue';
 import PromotionHistoryDrawer from '../components/promotions/PromotionHistoryDrawer.vue';
 import { api } from '../api.js';
-import { auth } from '../auth.js';
+import { auth, FULL_ACCESS_ROLES, OFFICE_ROLES } from '../auth.js';
 
 type RowActionItem = { key: string; label: string; disabled?: boolean };
 
@@ -81,8 +81,16 @@ const stores = ref<Store[]>([]);
 const tenants = ref<Tenant[]>([]);
 const selectedTenantId = ref(auth.user?.tenantId ?? '');
 const isSuper = computed(() => auth.user?.role === 'super_admin');
+/** Promotions are fully managed by every cabinet role, marketing included. */
 const canManage = computed(
-  () => auth.user?.role === 'super_admin' || auth.user?.role === 'tenant_admin',
+  () => auth.user !== null && OFFICE_ROLES.includes(auth.user.role),
+);
+/**
+ * The audit history drawer calls the shared Audit API, which marketing
+ * roles may not read — the drawer stays a full-access feature.
+ */
+const canViewHistory = computed(
+  () => auth.user !== null && FULL_ACCESS_ROLES.includes(auth.user.role),
 );
 const currentTenantName = computed(
   () =>
@@ -344,7 +352,7 @@ async function clone(id: string): Promise<void> {
 }
 
 function openHistory(promotion: Promotion): void {
-  if (!canManage.value) return;
+  if (!canViewHistory.value) return;
   historyId.value = promotion.id;
   historyTitle.value = promotion.title;
   historyOpen.value = true;
@@ -585,7 +593,7 @@ const filtered = computed(() =>
                   Изменить
                 </button>
                 <button
-                  v-if="canManage"
+                  v-if="canViewHistory"
                   type="button"
                   class="ghost row-btn"
                   @click="openHistory(promotion)"
@@ -812,6 +820,7 @@ const filtered = computed(() =>
     </Drawer>
 
     <PromotionHistoryDrawer
+      v-if="canViewHistory"
       :open="historyOpen"
       :promotion-id="historyId"
       :promotion-title="historyTitle"

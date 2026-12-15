@@ -2,7 +2,7 @@
 import { shallowRef } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import AppIcon from '../components/AppIcon.vue';
-import { login } from '../auth.js';
+import { auth, homePathFor, login } from '../auth.js';
 
 const router = useRouter();
 const route = useRoute();
@@ -17,7 +17,10 @@ async function submit(): Promise<void> {
   busy.value = true;
   try {
     await login(loginName.value.trim(), password.value);
-    void router.push((route.query.back as string) ?? '/');
+    // Fallback to the role's home when there is no saved destination; the
+    // router guard rejects a saved destination outside the role's scope.
+    const fallback = auth.user ? homePathFor(auth.user.role) : '/';
+    void router.push((route.query.back as string) ?? fallback);
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Не удалось войти';
   } finally {

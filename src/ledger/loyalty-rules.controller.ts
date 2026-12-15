@@ -12,6 +12,7 @@ import {
 import { AuditService } from "../audit/audit.service.js";
 import { CurrentEmployee, type AuthenticatedEmployee } from "../auth/decorators/current-employee.decorator.js";
 import { Roles } from "../auth/decorators/roles.decorator.js";
+import { FULL_ACCESS_ROLES } from "../auth/roles.js";
 import { assertTenantAccess } from "../common/tenant-scope.js";
 import {
   CreateLoyaltyRuleDto,
@@ -28,7 +29,7 @@ export class LoyaltyRulesController {
   ) {}
 
   @Post()
-  @Roles("super_admin", "tenant_admin")
+  @Roles(...FULL_ACCESS_ROLES)
   async create(
     @Body() dto: CreateLoyaltyRuleDto,
     @Query("tenantId") tenantId: string | undefined,
@@ -50,7 +51,7 @@ export class LoyaltyRulesController {
   }
 
   @Get()
-  @Roles("super_admin", "tenant_admin", "manager")
+  @Roles(...FULL_ACCESS_ROLES)
   async list(
     @CurrentEmployee() actor: AuthenticatedEmployee,
     @Query("tenantId") tenantId?: string,
@@ -62,7 +63,7 @@ export class LoyaltyRulesController {
   }
 
   @Patch(":id")
-  @Roles("super_admin", "tenant_admin")
+  @Roles(...FULL_ACCESS_ROLES)
   async update(
     @Param("id", ParseUUIDPipe) id: string,
     @Body() dto: UpdateLoyaltyRuleDto,
@@ -83,7 +84,7 @@ export class LoyaltyRulesController {
   }
 
   @Patch(":id/status")
-  @Roles("super_admin", "tenant_admin")
+  @Roles(...FULL_ACCESS_ROLES)
   async setStatus(
     @Param("id", ParseUUIDPipe) id: string,
     @Body() dto: UpdateLoyaltyRuleStatusDto,

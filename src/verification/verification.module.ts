@@ -1,11 +1,6 @@
 import { Module, forwardRef } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { AuthModule } from "../auth/auth.module.js";
-import { MembersModule } from "../members/members.module.js";
-import { TenantsModule } from "../tenants/tenants.module.js";
 import { LedgerModule } from "../ledger/ledger.module.js";
-import { IdentityRequestsController } from "./identity-requests.controller.js";
-import { IdentityRequestsService } from "./identity-requests.service.js";
 import {
   ConsoleVerificationSender,
   MaxVerificationSender,
@@ -16,8 +11,7 @@ import {
 import { VerificationService } from "./verification.service.js";
 
 @Module({
-  imports: [TenantsModule, MembersModule, AuthModule, forwardRef(() => LedgerModule)],
-  controllers: [IdentityRequestsController],
+  imports: [forwardRef(() => LedgerModule)],
   providers: [
     TelegramVerificationSender,
     MaxVerificationSender,
@@ -39,9 +33,8 @@ import { VerificationService } from "./verification.service.js";
           : { telegram, max };
       },
     },
-    IdentityRequestsService,
     VerificationService,
   ],
-  exports: [VerificationService, IdentityRequestsService],
+  exports: [VerificationService],
 })
 export class VerificationModule {}

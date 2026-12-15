@@ -15,6 +15,7 @@ import {
   type AuthenticatedEmployee,
 } from '../auth/decorators/current-employee.decorator.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
+import { FULL_ACCESS_ROLES } from '../auth/roles.js';
 import {
   assertTenantAccess,
   listTenantFilter,
@@ -38,7 +39,7 @@ export class EmployeesController {
   ) {}
 
   @Post()
-  @Roles('super_admin', 'tenant_admin')
+  @Roles(...FULL_ACCESS_ROLES)
   async create(
     @Body() dto: CreateEmployeeDto,
     @CurrentEmployee() actor: AuthenticatedEmployee,
@@ -48,14 +49,8 @@ export class EmployeesController {
         ? null
         : resolveCreationTenant(actor, dto.tenantId);
     if (tenantId) await this.tenants.findById(tenantId);
-    // Tenant admins may only create staff-level employees in their network.
-    if (
-      actor.role === 'tenant_admin' &&
-      (dto.role === 'super_admin' || dto.role === 'tenant_admin')
-    ) {
-      throw new ForbiddenException(
-        'Tenant admins can only create managers and cashiers',
-      );
+    if (actor.role !== 'super_admin' && dto.role === 'super_admin') {
+      throw new ForbiddenException('Only a platform admin can create a super admin');
     }
     const created = await this.employeesService.create({
       login: dto.login,
@@ -80,7 +75,7 @@ export class EmployeesController {
   }
 
   @Get()
-  @Roles('super_admin', 'tenant_admin', 'manager')
+  @Roles(...FULL_ACCESS_ROLES)
   async list(
     @CurrentEmployee() actor: AuthenticatedEmployee,
     @Query('tenantId') tenantId?: string,
@@ -89,7 +84,7 @@ export class EmployeesController {
   }
 
   @Patch(':id/status')
-  @Roles('super_admin', 'tenant_admin')
+  @Roles(...FULL_ACCESS_ROLES)
   async updateStatus(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateEmployeeStatusDto,
@@ -114,7 +109,7 @@ export class EmployeesController {
   }
 
   @Patch(':id/password')
-  @Roles('super_admin', 'tenant_admin')
+  @Roles(...FULL_ACCESS_ROLES)
   async setPassword(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: SetPasswordDto,
@@ -136,7 +131,7 @@ export class EmployeesController {
   }
 
   @Patch(':id/stores')
-  @Roles('super_admin', 'tenant_admin')
+  @Roles(...FULL_ACCESS_ROLES)
   async setStoreAccess(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: SetStoreAccessDto,

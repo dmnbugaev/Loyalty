@@ -6,11 +6,11 @@ import postgres from 'postgres';
 import { AppModule } from '../src/app.module.js';
 import { RateLimitService } from '../src/auth/rate-limit.service.js';
 import { EmployeesService } from '../src/employees/employees.service.js';
+import { MembersService } from '../src/members/members.service.js';
 import { PromotionsService } from '../src/promotions/promotions.service.js';
 import { AuditService } from '../src/audit/audit.service.js';
 import { MOYSKLAD_FETCH } from '../src/imports/moysklad.client.js';
 import { TEYCA_FETCH } from '../src/integrations/teyca/teyca.client.js';
-import { signInitData } from '../src/integrations/telegram/initdata.js';
 import { TenantsService } from '../src/tenants/tenants.service.js';
 import {
   VERIFICATION_SENDERS,
@@ -20,7 +20,6 @@ import {
 import { bootApp, truncateAll } from './helpers.js';
 
 const PASSWORD = 'SuperSecret1!';
-const BOT_TOKEN = '7000000001:TEST-token-for-e2e';
 const TG_USER_ID = 424242;
 
 // Hermeticity: pin test-only integration credentials and stub the HTTP layer —
@@ -105,24 +104,11 @@ async function waitForAuditRow(
   throw new Error(`audit row "${action}" did not appear in time`);
 }
 
-function signedInitData(): string {
-  return signInitData(
-    {
-      user: JSON.stringify({
-        id: TG_USER_ID,
-        first_name: 'Пётр',
-        username: 'peter',
-      }),
-      auth_date: String(Math.floor(Date.now() / 1000)),
-    },
-    BOT_TOKEN,
-  );
-}
-
 describe('Audit log «Журнал действий» (e2e)', () => {
   let app: INestApplication<App>;
   let employees: EmployeesService;
   let tenants: TenantsService;
+  let membersService: MembersService;
   let promotions: PromotionsService;
   let tenantId: string;
   let adminToken: string;
@@ -152,6 +138,7 @@ describe('Audit log «Журнал действий» (e2e)', () => {
     app = await bootApp(moduleRef);
     employees = app.get(EmployeesService);
     tenants = app.get(TenantsService);
+    membersService = app.get(MembersService);
     promotions = app.get(PromotionsService);
   });
 
@@ -206,12 +193,19 @@ describe('Audit log «Журнал действий» (e2e)', () => {
       .expect(200);
 
     memberId = (
-      await request(app.getHttpServer())
-        .post('/v1/members')
-        .set('Authorization', `Bearer ${cashierToken}`)
-        .send({ phone: '79001112233', firstName: 'Пётр', lastName: 'Иванов' })
-        .expect(201)
-    ).body.member.id as string;
+      await membersService.create(
+        { phone: '79001112233', firstName: 'Пётр', lastName: 'Иванов' },
+        tenantId,
+        'admin_panel',
+      )
+    ).member.id;
+
+    // Cashiers operate only in their assigned stores (RBAC stage).
+    const accessClient = postgres(process.env.DATABASE_URL!, { max: 1 });
+    await accessClient`
+      insert into employee_store_access (employee_id, store_id)
+      select id, ${storeId} from employees where login = 'ph-cashier'`;
+    await accessClient.end();
   });
 
   it('joins actor login and fullName into the response; system rows keep actor null', async () => {
@@ -239,30 +233,20 @@ describe('Audit log «Журнал действий» (e2e)', () => {
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ status: 'active' })
       .expect(200);
-    await request(app.getHttpServer())
-      .post('/v1/members')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ phone: '79005550001', firstName: 'Бонус' })
-      .expect(201);
+    // Staff no longer create members over HTTP — the service path still
+    // grants the welcome bonus and the ledger row is audited the same way.
+    await membersService.create(
+      { phone: '79005550001', firstName: 'Бонус' },
+      tenantId,
+      'admin_panel',
+    );
 
     const accrual = await waitForAuditRow(app, adminToken, 'ledger.accrual');
     expect(accrual.actorType).toBe('system');
     expect(accrual.actor).toBeNull();
   });
 
-  it('member lifecycle rows carry card number, names and from/to status', async () => {
-    const created = await waitForAuditRow(app, adminToken, 'member.created');
-    expect(created.entityType).toBe('member');
-    expect(created.entityId).toBe(memberId);
-    expect(created.actor).toMatchObject({ login: 'ph-cashier' });
-    expect(created.details).toMatchObject({
-      phone: '79001112233',
-      firstName: 'Пётр',
-      lastName: 'Иванов',
-      source: 'admin_panel',
-    });
-    expect(typeof created.details?.cardNumber).toBe('number');
-
+  it('member update and status change rows carry names and from/to status', async () => {
     await request(app.getHttpServer())
       .patch(`/v1/members/${memberId}`)
       .set('Authorization', `Bearer ${adminToken}`)
@@ -345,19 +329,17 @@ describe('Audit log «Журнал действий» (e2e)', () => {
     });
   });
 
-  it('identity binding is audited without the pairing code; redemption request is audited', async () => {
-    const requestCreated = await request(app.getHttpServer())
-      .post('/v1/integrations/miniapp/identity-requests')
+  it('self-service telegram binding is audited; redemption request is audited', async () => {
+    await request(app.getHttpServer())
+      .post('/v1/integrations/bot/register')
+      .set('X-Service-Token', 'website-test-token-prohook')
       .send({
         tenantSlug: 'prohook',
-        initData: signedInitData(),
+        telegramUserId: TG_USER_ID,
+        contactUserId: TG_USER_ID,
+        username: 'peter',
         phone: '79001112233',
       })
-      .expect(201);
-    await request(app.getHttpServer())
-      .post(`/v1/identity-requests/${requestCreated.body.requestId}/approve`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ note: 'Проверено в магазине' })
       .expect(200);
 
     const bound = await waitForAuditRow(app, adminToken, 'identity.bound');
@@ -366,7 +348,9 @@ describe('Audit log «Журнал действий» (e2e)', () => {
       phone: '79001112233',
     });
     expect(bound.details).not.toHaveProperty('pairingCode');
-    expect(bound.actor).toMatchObject({ login: 'ph-admin' });
+    // Self-service: no staff actor — the system recorded the binding.
+    expect(bound.actorType).toBe('system');
+    expect(bound.actor).toBeNull();
 
     // Fund the account, then start a redemption — the request must be logged.
     await request(app.getHttpServer())
@@ -425,7 +409,7 @@ describe('Audit log «Журнал действий» (e2e)', () => {
         login: 'ph-manager',
         password: PASSWORD,
         fullName: 'Manager Pete',
-        role: 'manager',
+        role: 'director',
       })
       .expect(201);
 
@@ -433,7 +417,7 @@ describe('Audit log «Журнал действий» (e2e)', () => {
     expect(row.details).toMatchObject({
       login: 'ph-manager',
       fullName: 'Manager Pete',
-      role: 'manager',
+      role: 'director',
     });
     expect(JSON.stringify(row.details)).not.toContain(PASSWORD);
 
@@ -456,17 +440,17 @@ describe('Audit log «Журнал действий» (e2e)', () => {
 
   it('action filter matches a substring and treats % and _ literally', async () => {
     // Ensure the fire-and-forget row from beforeEach has landed.
-    await waitForAuditRow(app, adminToken, 'member.created');
+    await waitForAuditRow(app, adminToken, 'store.created');
 
     const partial = await request(app.getHttpServer())
-      .get('/v1/audit-logs?action=member.cre')
+      .get('/v1/audit-logs?action=store.cre')
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(200);
     expect(partial.body.total).toBeGreaterThanOrEqual(1);
     const partialItems = partial.body.items as (AuditRow & {
       tenantId: string;
     })[];
-    expect(partialItems.every((row) => row.action.includes('member.cre'))).toBe(
+    expect(partialItems.every((row) => row.action.includes('store.cre'))).toBe(
       true,
     );
     // Tenant filters still apply to the partial search.
@@ -474,13 +458,13 @@ describe('Audit log «Журнал действий» (e2e)', () => {
 
     // Wildcards must be literal: no action contains a real '%' or '_'.
     const percent = await request(app.getHttpServer())
-      .get(`/v1/audit-logs?action=${encodeURIComponent('member%created')}`)
+      .get(`/v1/audit-logs?action=${encodeURIComponent('store%created')}`)
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(200);
     expect(percent.body.total).toBe(0);
 
     const underscore = await request(app.getHttpServer())
-      .get(`/v1/audit-logs?action=${encodeURIComponent('member_created')}`)
+      .get(`/v1/audit-logs?action=${encodeURIComponent('store_created')}`)
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(200);
     expect(underscore.body.total).toBe(0);

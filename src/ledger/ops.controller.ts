@@ -20,11 +20,12 @@ import {
   type AuthenticatedEmployee,
 } from '../auth/decorators/current-employee.decorator.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
+import { FULL_ACCESS_ROLES, RMK_ROLES } from '../auth/roles.js';
 import { assertTenantAccess } from '../common/tenant-scope.js';
 import { EmployeesService } from '../employees/employees.service.js';
 import { MoyskladCatalogService } from '../imports/moysklad-catalog.service.js';
 import { MembersService, type MemberCard } from '../members/members.service.js';
-import { LedgerService } from './ledger.service.js';
+import { LedgerService, type RedemptionRequestRow } from './ledger.service.js';
 import { TierProgressService } from './tier-progress.service.js';
 import {
   AdjustDto,
@@ -37,14 +38,14 @@ import {
   RefundPurchaseDto,
 } from './dto/ops.dto.js';
 import { minPriceCapPoints } from './rules-engine.js';
-import { IsString, Length } from 'class-validator';
+import { IsString, Matches } from 'class-validator';
 import { VerificationService } from '../verification/verification.service.js';
 import { Ip } from '@nestjs/common';
 import { RateLimitService } from '../auth/rate-limit.service.js';
 
 export class ConfirmRedemptionDto {
   @IsString()
-  @Length(4, 12)
+  @Matches(/^\d{6}$/)
   code!: string;
 }
 
@@ -89,7 +90,7 @@ export class OpsController {
   }
 
   @Post('accruals')
-  @Roles('super_admin', 'tenant_admin', 'manager', 'cashier')
+  @Roles(...RMK_ROLES)
   async accrue(
     @Body() dto: AccrualDto,
     @CurrentEmployee() actor: AuthenticatedEmployee,
@@ -102,6 +103,10 @@ export class OpsController {
     );
     assertTenantAccess(actor, card.member.tenantId);
     await this.assertStoreAccess(actor, dto.storeId);
+    if (dto.redemptionRequestId) {
+      const request = await this.ledger.findRequest(dto.redemptionRequestId);
+      await this.assertRedemptionAccess(actor, request);
+    }
 
     const result = await this.ledger.accrue({
       tenantId: card.member.tenantId,
@@ -142,7 +147,7 @@ export class OpsController {
    * sees one number and gets another.
    */
   @Post('accruals/preview')
-  @Roles('super_admin', 'tenant_admin', 'manager', 'cashier')
+  @Roles(...RMK_ROLES)
   @HttpCode(HttpStatus.OK)
   async previewAccrual(
     @Body() dto: AccrualPreviewDto,
@@ -165,7 +170,7 @@ export class OpsController {
   }
 
   @Post('redemptions')
-  @Roles('super_admin', 'tenant_admin', 'manager', 'cashier')
+  @Roles(...RMK_ROLES)
   @HttpCode(HttpStatus.CREATED)
   async createRedemption(
     @Body() dto: RedemptionDto,
@@ -229,6 +234,7 @@ export class OpsController {
 
   /** Cashier enters the code the member received in their messenger. */
   @Post('redemptions/:id/confirm')
+  @Roles(...RMK_ROLES)
   @HttpCode(HttpStatus.OK)
   async confirmRedemption(
     @Param('id', ParseUUIDPipe) id: string,
@@ -243,11 +249,12 @@ export class OpsController {
       );
     }
     const request = await this.ledger.findRequest(id);
-    assertTenantAccess(actor, request.tenantId);
+    await this.assertRedemptionAccess(actor, request);
     return this.verification.confirm(id, dto.code, { ip });
   }
 
   @Post('redemptions/:id/resend')
+  @Roles(...RMK_ROLES)
   async resendRedemption(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentEmployee() actor: AuthenticatedEmployee,
@@ -260,7 +267,7 @@ export class OpsController {
       );
     }
     const request = await this.ledger.findRequest(id);
-    assertTenantAccess(actor, request.tenantId);
+    await this.assertRedemptionAccess(actor, request);
     const result = await this.verification.resend(id);
     this.audit.record({
       actor,
@@ -274,29 +281,26 @@ export class OpsController {
   }
 
   @Get('redemptions/:id')
-  @Roles('super_admin', 'tenant_admin', 'manager', 'cashier')
+  @Roles(...RMK_ROLES)
   async getRedemption(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentEmployee() actor: AuthenticatedEmployee,
   ) {
     const request = await this.ledger.findRequest(id);
-    assertTenantAccess(actor, request.tenantId);
+    await this.assertRedemptionAccess(actor, request);
     const otp = await this.verification.statusForRequest(id);
     return { ...request, otp };
   }
 
   @Post('redemptions/:id/cancel')
-  @Roles('super_admin', 'tenant_admin', 'manager', 'cashier')
+  @Roles(...RMK_ROLES)
   async cancelRedemption(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: CancelRedemptionDto,
     @CurrentEmployee() actor: AuthenticatedEmployee,
   ) {
     const request = await this.ledger.findRequest(id);
-    assertTenantAccess(actor, request.tenantId);
-    if (actor.role !== 'super_admin' && request.employeeId !== actor.id) {
-      throw new ForbiddenException('Only the creator or an admin can cancel');
-    }
+    await this.assertRedemptionAccess(actor, request);
     const cancelled = await this.ledger.cancelRedemption(
       id,
       dto.reason ?? null,
@@ -322,7 +326,7 @@ export class OpsController {
   }
 
   @Post('refunds')
-  @Roles('super_admin', 'tenant_admin')
+  @Roles(...FULL_ACCESS_ROLES)
   async refund(
     @Body() dto: RefundDto,
     @CurrentEmployee() actor: AuthenticatedEmployee,
@@ -352,7 +356,7 @@ export class OpsController {
   }
 
   @Post('adjustments')
-  @Roles('super_admin', 'tenant_admin')
+  @Roles(...FULL_ACCESS_ROLES)
   async adjust(
     @Body() dto: AdjustDto,
     @CurrentEmployee() actor: AuthenticatedEmployee,
@@ -384,7 +388,7 @@ export class OpsController {
   }
 
   @Get('accounts/:memberId/entries')
-  @Roles('super_admin', 'tenant_admin', 'manager', 'cashier')
+  @Roles(...FULL_ACCESS_ROLES)
   async entries(
     @Param('memberId', ParseUUIDPipe) memberId: string,
     @CurrentEmployee() actor: AuthenticatedEmployee,
@@ -402,7 +406,7 @@ export class OpsController {
 
   /** Tier, live cashback percent and expiring lots — with amounts. */
   @Get('accounts/:memberId/progress')
-  @Roles('super_admin', 'tenant_admin', 'manager', 'cashier')
+  @Roles(...RMK_ROLES)
   async progress(
     @Param('memberId', ParseUUIDPipe) memberId: string,
     @CurrentEmployee() actor: AuthenticatedEmployee,
@@ -418,7 +422,7 @@ export class OpsController {
 
   /** Client-card dashboard: spend, checks, ops, last purchase. */
   @Get('accounts/:memberId/summary')
-  @Roles('super_admin', 'tenant_admin', 'manager', 'cashier')
+  @Roles(...FULL_ACCESS_ROLES)
   async summary(
     @Param('memberId', ParseUUIDPipe) memberId: string,
     @CurrentEmployee() actor: AuthenticatedEmployee,
@@ -430,7 +434,7 @@ export class OpsController {
 
   /** The member's purchases with refund state — the РМК «Возврат» picker. */
   @Get('accounts/:memberId/purchases')
-  @Roles('super_admin', 'tenant_admin', 'manager', 'cashier')
+  @Roles(...RMK_ROLES)
   async purchases(
     @Param('memberId', ParseUUIDPipe) memberId: string,
     @CurrentEmployee() actor: AuthenticatedEmployee,
@@ -439,16 +443,21 @@ export class OpsController {
   ) {
     const card = await this.membersService.findById(memberId);
     assertTenantAccess(actor, card.member.tenantId);
+    const storeIds =
+      actor.role === 'cashier'
+        ? await this.employeesService.storeAccess(actor.id)
+        : undefined;
     return this.ledger.purchasesForAccount(
       memberId,
       Math.max(1, page),
       Math.min(100, Math.max(1, limit)),
+      storeIds,
     );
   }
 
   /** Refund a purchase by amount or basket lines, Teyca-РМК style. */
   @Post('purchases/:purchaseId/refund')
-  @Roles('super_admin', 'tenant_admin', 'manager', 'cashier')
+  @Roles(...RMK_ROLES)
   async refundPurchase(
     @Param('purchaseId', ParseUUIDPipe) purchaseId: string,
     @Body() dto: RefundPurchaseDto,
@@ -530,14 +539,29 @@ export class OpsController {
     throw new NotFoundException('memberId or accountId is required');
   }
 
-  /** Store access list: empty list means unrestricted. */
+  private async assertRedemptionAccess(
+    actor: AuthenticatedEmployee,
+    request: RedemptionRequestRow,
+  ): Promise<void> {
+    assertTenantAccess(actor, request.tenantId);
+    await this.assertStoreAccess(actor, request.storeId);
+    if (actor.role === 'cashier' && request.employeeId !== actor.id) {
+      throw new ForbiddenException('Only the creator or an admin can access this redemption');
+    }
+  }
+
   private async assertStoreAccess(
     actor: AuthenticatedEmployee,
     storeId: string,
   ): Promise<void> {
     if (actor.role === 'super_admin') return;
+    const storeTenantId = await this.employeesService.storeTenantId(storeId);
+    if (!storeTenantId || storeTenantId !== actor.tenantId) {
+      throw new ForbiddenException('No access to this store');
+    }
+    if (actor.role !== 'cashier') return;
     const access = await this.employeesService.storeAccess(actor.id);
-    if (access.length > 0 && !access.includes(storeId)) {
+    if (!access.includes(storeId)) {
       throw new ForbiddenException('No access to this store');
     }
   }

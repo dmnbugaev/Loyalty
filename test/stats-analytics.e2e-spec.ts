@@ -7,6 +7,7 @@ import { RateLimitService } from "../src/auth/rate-limit.service.js";
 import { DB, type Db } from "../src/database/database.module.js";
 import { memberIdentities } from "../src/database/schema.js";
 import { EmployeesService } from "../src/employees/employees.service.js";
+import { MembersService } from "../src/members/members.service.js";
 import { TenantsService } from "../src/tenants/tenants.service.js";
 import { bootApp, truncateAll } from "./helpers.js";
 
@@ -25,6 +26,7 @@ async function login(app: INestApplication<App>, loginName: string): Promise<str
 describe("Statistics «Статистика» (e2e)", () => {
   let app: INestApplication<App>;
   let employees: EmployeesService;
+  let members: MembersService;
   let tenants: TenantsService;
   let db: Db;
   let prohookId: string;
@@ -36,6 +38,7 @@ describe("Statistics «Статистика» (e2e)", () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = await bootApp(moduleRef);
     employees = app.get(EmployeesService);
+    members = app.get(MembersService);
     tenants = app.get(TenantsService);
     db = app.get(DB, { strict: false });
   });
@@ -67,31 +70,25 @@ describe("Statistics «Статистика» (e2e)", () => {
     adminToken = await login(app, "ph-admin");
     rootToken = await login(app, "root");
 
-    const create = (token: string, tenantId: string | undefined, phone: string) =>
-      request(app.getHttpServer())
-        .post(tenantId ? `/v1/members?tenantId=${tenantId}` : "/v1/members")
-        .set("Authorization", `Bearer ${token}`)
-        .send({ phone })
-        .expect(201);
-
     // ProHook: 3 members (2 active, 1 blocked), 1 with a Telegram identity.
-    const m1 = await create(adminToken, undefined, "79006660001");
-    const m2 = await create(adminToken, undefined, "79006660002");
-    await create(adminToken, undefined, "79006660003");
+    const m1 = await members.create({ phone: "79006660001" }, prohookId, "import_teyca");
+    const m2 = await members.create({ phone: "79006660002" }, prohookId, "import_teyca");
+    await members.create({ phone: "79006660003" }, prohookId, "import_teyca");
     await request(app.getHttpServer())
-      .patch(`/v1/members/${m2.body.member.id}/status`)
+      .patch(`/v1/members/${m2.member.id}/status`)
       .set("Authorization", `Bearer ${adminToken}`)
       .send({ status: "blocked" })
       .expect(200);
     await db.insert(memberIdentities).values({
-      memberId: m1.body.member.id as string,
+      memberId: m1.member.id,
+      tenantId: prohookId,
       provider: "telegram",
       providerUserId: "70001",
       verifiedAt: new Date(),
     });
 
     // Bunker: 1 member.
-    await create(rootToken, bunkerId, "79006660011");
+    await members.create({ phone: "79006660011" }, bunkerId, "import_teyca");
   });
 
   it("tenant admin sees own network totals and sources", async () => {
@@ -106,7 +103,7 @@ describe("Statistics «Статистика» (e2e)", () => {
       activeMembers: 2,
       blockedMembers: 1,
     });
-    expect(stats.body.bySource).toEqual([{ source: "admin_panel", count: 3 }]);
+    expect(stats.body.bySource).toEqual([{ source: "import_teyca", count: 3 }]);
     expect(stats.body.byTenant).toEqual([]);
   });
 
@@ -127,18 +124,18 @@ describe("Statistics «Статистика» (e2e)", () => {
     expect(prohook?.total).toBe(3);
   });
 
-  it("manager is allowed, cashier is not", async () => {
+  it("marketer is allowed, cashier is not", async () => {
     await employees.create({
-      login: "ph-manager",
+      login: "ph-marketer",
       password: PASSWORD,
-      fullName: "ProHook Manager",
-      role: "manager",
+      fullName: "ProHook Marketer",
+      role: "marketer",
       tenantId: prohookId,
     });
-    const managerToken = await login(app, "ph-manager");
+    const marketerToken = await login(app, "ph-marketer");
     await request(app.getHttpServer())
       .get("/v1/admin/analytics/stats")
-      .set("Authorization", `Bearer ${managerToken}`)
+      .set("Authorization", `Bearer ${marketerToken}`)
       .expect(200);
 
     await employees.create({

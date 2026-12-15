@@ -4,7 +4,7 @@ import AppLayout from '../components/AppLayout.vue';
 import AppIcon from '../components/AppIcon.vue';
 import Drawer from '../components/ui/Drawer.vue';
 import { api } from '../api.js';
-import { auth } from '../auth.js';
+import { auth, FULL_ACCESS_ROLES } from '../auth.js';
 
 interface Store {
   id: string;
@@ -120,7 +120,7 @@ function shortId(id: string): string {
 }
 
 const canManage = () =>
-  auth.user?.role === 'super_admin' || auth.user?.role === 'tenant_admin';
+  auth.user !== null && FULL_ACCESS_ROLES.includes(auth.user.role);
 </script>
 
 <template>

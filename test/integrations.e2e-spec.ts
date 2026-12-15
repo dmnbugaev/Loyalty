@@ -9,6 +9,7 @@ import { DB, type Db } from "../src/database/database.module.js";
 import { tenants as tenantsTable } from "../src/database/schema.js";
 import { RateLimitService } from "../src/auth/rate-limit.service.js";
 import { EmployeesService } from "../src/employees/employees.service.js";
+import { MembersService } from "../src/members/members.service.js";
 import { TenantsService } from "../src/tenants/tenants.service.js";
 import { signInitData } from "../src/integrations/telegram/initdata.js";
 import { bootApp, truncateAll } from "./helpers.js";
@@ -39,6 +40,7 @@ function initData(): string {
 describe("Client integrations (e2e)", () => {
   let app: INestApplication<App>;
   let employees: EmployeesService;
+  let members: MembersService;
   let tenants: TenantsService;
   let db: Db;
   let adminToken: string;
@@ -50,6 +52,7 @@ describe("Client integrations (e2e)", () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = await bootApp(moduleRef);
     employees = app.get(EmployeesService);
+    members = app.get(MembersService);
     tenants = app.get(TenantsService);
     db = app.get(DB);
   });
@@ -71,7 +74,7 @@ describe("Client integrations (e2e)", () => {
       role: "tenant_admin",
       tenantId,
     });
-    await employees.create({
+    const cashier = await employees.create({
       login: "ph-cashier",
       password: PASSWORD,
       fullName: "Cashier",
@@ -88,6 +91,7 @@ describe("Client integrations (e2e)", () => {
         .send({ name: "Садовая", address: "ул. Садовая, 4", city: "Саратов" })
         .expect(201)
     ).body.id as string;
+    await employees.setStoreAccess(cashier.id, [storeId]);
 
     const rule = await request(app.getHttpServer())
       .post("/v1/loyalty-rules")
@@ -100,12 +104,12 @@ describe("Client integrations (e2e)", () => {
       .send({ status: "active" })
       .expect(200);
 
-    const member = await request(app.getHttpServer())
-      .post("/v1/members")
-      .set("Authorization", `Bearer ${cashierToken}`)
-      .send({ phone: "79001112233", firstName: "Мария", lastName: "Иванова" })
-      .expect(201);
-    memberId = member.body.member.id as string;
+    const member = await members.create(
+      { phone: "79001112233", firstName: "Мария", lastName: "Иванова" },
+      tenantId,
+      "import_teyca",
+    );
+    memberId = member.member.id;
   });
 
   it("miniapp: forged initData is rejected", async () => {
@@ -294,8 +298,8 @@ describe("Client integrations (e2e)", () => {
   async function bindTelegram(): Promise<void> {
     const client = postgres(process.env.DATABASE_URL!, { max: 1 });
     await client`
-      insert into member_identities (member_id, provider, provider_user_id, verified_at)
-      values (${memberId}, 'telegram', ${String(TG_USER_ID)}, now())`;
+      insert into member_identities (member_id, tenant_id, provider, provider_user_id, verified_at)
+      values (${memberId}, (select tenant_id from members where id = ${memberId}), 'telegram', ${String(TG_USER_ID)}, now())`;
     await client.end();
   }
 });

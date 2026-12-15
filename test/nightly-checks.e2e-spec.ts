@@ -7,6 +7,7 @@ import { AppModule } from "../src/app.module.js";
 import { RateLimitService } from "../src/auth/rate-limit.service.js";
 import { EmployeesService } from "../src/employees/employees.service.js";
 import { NightlyChecksService } from "../src/cutover/nightly-checks.service.js";
+import { MembersService } from "../src/members/members.service.js";
 import { TenantsService } from "../src/tenants/tenants.service.js";
 import { bootApp, truncateAll } from "./helpers.js";
 
@@ -15,6 +16,7 @@ const PASSWORD = "SuperSecret1!";
 describe("Nightly checks (e2e)", () => {
   let app: INestApplication<App>;
   let employees: EmployeesService;
+  let members: MembersService;
   let tenants: TenantsService;
   let nightly: NightlyChecksService;
   let adminToken: string;
@@ -26,6 +28,7 @@ describe("Nightly checks (e2e)", () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = await bootApp(moduleRef);
     employees = app.get(EmployeesService);
+    members = app.get(MembersService);
     tenants = app.get(TenantsService);
     nightly = app.get(NightlyChecksService);
   });
@@ -70,12 +73,12 @@ describe("Nightly checks (e2e)", () => {
       .send({ status: "active" })
       .expect(200);
 
-    const member = await request(app.getHttpServer())
-      .post("/v1/members")
-      .set("Authorization", `Bearer ${adminToken}`)
-      .send({ phone: "79001112233", firstName: "Тест" })
-      .expect(201);
-    memberId = member.body.member.id as string;
+    const member = await members.create(
+      { phone: "79001112233", firstName: "Тест" },
+      tenantId,
+      "import_teyca",
+    );
+    memberId = member.member.id;
 
     await request(app.getHttpServer())
       .post("/v1/ops/accruals")

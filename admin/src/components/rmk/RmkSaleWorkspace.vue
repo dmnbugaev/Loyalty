@@ -797,10 +797,15 @@ async function resendCode(): Promise<void> {
 
 async function confirmCode(): Promise<void> {
   redeemError.value = '';
+  const code = otpCode.value.trim();
+  if (!/^\d{6}$/.test(code)) {
+    redeemError.value = 'Введите ровно 6 цифр кода';
+    return;
+  }
   redeemBusy.value = true;
   try {
     await api.post(`/v1/ops/redemptions/${otpRequestId.value}/confirm`, {
-      code: otpCode.value.trim(),
+      code,
     });
     // Confirmed now: the sale panel owns the request until the sale commits
     // or the redemption is cancelled with a points refund.
@@ -1672,7 +1677,7 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="sale-primary redeem-submit"
-            :disabled="redeemBusy || otpCode.trim().length < 4"
+            :disabled="redeemBusy || !/^\d{6}$/.test(otpCode.trim())"
             @click="confirmCode"
           >
             {{ redeemBusy ? 'Проверяем…' : 'Подтвердить списание' }}

@@ -14,6 +14,7 @@ import {
   type AuthenticatedEmployee,
 } from '../auth/decorators/current-employee.decorator.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
+import { FULL_ACCESS_ROLES } from '../auth/roles.js';
 import { listTenantFilter } from '../common/tenant-scope.js';
 import { DB, type Db } from '../database/database.module.js';
 import { auditLogs, employees } from '../database/schema.js';
@@ -51,7 +52,7 @@ export class AuditLogsController {
   constructor(@Inject(DB) private readonly db: Db) {}
 
   @Get()
-  @Roles('super_admin', 'tenant_admin')
+  @Roles(...FULL_ACCESS_ROLES)
   async list(
     @CurrentEmployee() actor: AuthenticatedEmployee,
     @Query('tenantId') tenantId?: string,

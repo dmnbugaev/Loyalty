@@ -1,9 +1,9 @@
 import { ConflictException, Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { hash } from "@node-rs/argon2";
-import { eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { DB, type Db } from "../database/database.module.js";
 import { isUniqueViolation } from "../common/pg-errors.js";
-import { employees, employeeLoginHistory, employeeStoreAccess, tenants } from "../database/schema.js";
+import { employees, employeeLoginHistory, employeeStoreAccess, stores, tenants } from "../database/schema.js";
 import type { CreateEmployeeDto } from "./dto/create-employee.dto.js";
 
 /** Argon2id parameters at OWASP level (same as the retail websites). */
@@ -65,11 +65,23 @@ export class EmployeesService {
   }
 
   /** tenantId null = all employees (super admin). Excludes password hashes. */
-  async list(tenantId: string | null): Promise<Omit<EmployeeRow, "passwordHash">[]> {
+  async list(
+    tenantId: string | null,
+  ): Promise<(Omit<EmployeeRow, "passwordHash"> & { storeIds: string[] })[]> {
     const rows = tenantId
       ? await this.db.select().from(employees).where(eq(employees.tenantId, tenantId))
       : await this.db.select().from(employees);
-    return rows.map(({ passwordHash: _omit, ...rest }) => rest);
+    const ids = rows.map((row) => row.id);
+    const access = ids.length
+      ? await this.db
+          .select()
+          .from(employeeStoreAccess)
+          .where(inArray(employeeStoreAccess.employeeId, ids))
+      : [];
+    return rows.map(({ passwordHash: _omit, ...rest }) => ({
+      ...rest,
+      storeIds: access.filter((row) => row.employeeId === rest.id).map((row) => row.storeId),
+    }));
   }
 
   async updateStatus(id: string, status: "active" | "disabled"): Promise<void> {
@@ -84,10 +96,20 @@ export class EmployeesService {
       .where(eq(employees.id, id));
   }
 
-  /** Replaces the store access list atomically. Store ids must exist. */
+  /** Replaces the store access list atomically with stores of the employee's network. */
   async setStoreAccess(employeeId: string, storeIds: string[]): Promise<void> {
     const employee = await this.findById(employeeId);
     if (!employee) throw new NotFoundException("Employee not found");
+    if (storeIds.length > 0) {
+      if (!employee.tenantId) throw new NotFoundException("Employee has no network");
+      const known = await this.db
+        .select({ id: stores.id })
+        .from(stores)
+        .where(and(eq(stores.tenantId, employee.tenantId), inArray(stores.id, storeIds)));
+      if (known.length !== storeIds.length) {
+        throw new NotFoundException("Some stores do not exist in this network");
+      }
+    }
     await this.db.transaction(async (tx) => {
       await tx.delete(employeeStoreAccess).where(eq(employeeStoreAccess.employeeId, employeeId));
       if (storeIds.length > 0) {
@@ -98,13 +120,22 @@ export class EmployeesService {
     });
   }
 
-  /** Store ids the employee may operate in (empty = no restriction). */
+  /** Assigned store ids; cashiers with an empty list cannot operate. */
   async storeAccess(employeeId: string): Promise<string[]> {
     const rows = await this.db
       .select({ storeId: employeeStoreAccess.storeId })
       .from(employeeStoreAccess)
       .where(eq(employeeStoreAccess.employeeId, employeeId));
     return rows.map((r) => r.storeId);
+  }
+
+  async storeTenantId(storeId: string): Promise<string | null> {
+    const [row] = await this.db
+      .select({ tenantId: stores.tenantId })
+      .from(stores)
+      .where(eq(stores.id, storeId))
+      .limit(1);
+    return row?.tenantId ?? null;
   }
 
   private async insert(dto: CreateEmployeeDto, passwordHash: string): Promise<EmployeeRow> {

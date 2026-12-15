@@ -1,6 +1,6 @@
 # Loyalty API
 
-Версия: 1 (этапы B–E). Все эндпоинты — JSON, базовый префикс `/v1`, кроме `/health`.
+Версия: 1 (актуально на 2026-12-14, роли и регистрация — ADR 0019). Все эндпоинты — JSON, базовый префикс `/v1`, кроме `/health`.
 Ошибки — стандартная форма Nest (`statusCode`, `message`, `error`), сообщения
 клиентских ошибок на русском. Изменяющие операции принимают
 `idempotencyKey` (8–128 символов): повтор запроса с тем же ключом возвращает
@@ -10,9 +10,15 @@
 
 | Канал | Механизм | Кому |
 | --- | --- | --- |
-| Сотрудники (админка/операции) | `Authorization: Bearer <JWT>` из `POST /v1/auth/login` | админ-панель |
+| Сотрудники (админка/РМК) | `Authorization: Bearer <JWT>` из `POST /v1/auth/login` | админ-панель, РМК |
 | Mini App серверы | проверка подписи Telegram initData на каждом запросе | бэкенды мини-приложений |
+| Боты (сервис-сервис) | `X-Service-Token` + `tenantSlug` (тот же токен, что у сайтов) | бэкенды `@prohook_app_bot` / `@bunker_app_bot` |
 | Сайты (личные кабинеты) | `X-Service-Token` + `tenantSlug` (токен выдаётся в env Loyalty) | бэкенды сайтов |
+
+`JwtAuthGuard` проверяет подпись токена и на каждом запросе читает из БД
+актуальные `role`, `tenantId` и `status = 'active'` сотрудника: значения из
+JWT-payload не используются для авторизации, а заблокированный или удалённый
+сотрудник получает 401 сразу (ADR 0019).
 
 ## Интеграции (этап E)
 
@@ -35,7 +41,7 @@ POST /v1/integrations/miniapp/loyalty
       "expiry": [ { "earnedPeriod": "2026-11", "points": 450, "expiresAt": "2027-01-31T21:00:00Z" } ] },
     "history": [ { "id", "entryType", "points", "balanceAfter", "createdAt", "reason" } ],  // последние 20
     "pendingRedemption": { "id", "pointsRequested", "expiresAt", "storeName" } | null }
-→ 200 { "status": "not_bound", "message": "…обратитесь на кассу…" }  // Telegram не привязан
+→ 200 { "status": "not_bound", "message": "…нажмите «Поделиться номером» в боте…" }  // Telegram не привязан
 → 401 неверная подпись initData; 503 бот сети не настроен
 ```
 
@@ -54,17 +60,12 @@ POST /v1/integrations/miniapp/profile
 → 200 { "status": "updated" }
 ```
 
-### Mini App — заявка на привязку Telegram (этап C)
+### Mini App — привязка Telegram (ADR 0019)
 
-```
-POST /v1/integrations/miniapp/identity-requests
-  { "tenantSlug", "initData", "phone" }
-→ 201 { "status": "pending", "requestId", "pairingCode" }   // код показать на кассе
-→ 201 { "status": "already_bound" }
-```
-
-Привязку подтверждает администратор сети в панели (проверка личности в
-магазине) — `POST /v1/identity-requests/:id/approve`.
+Эндпоинт `POST /v1/integrations/miniapp/identity-requests` и одобрение заявок
+персоналом (`POST /v1/identity-requests/:id/approve|reject`) удалены. Привязка
+и регистрация карты выполняются автоматически через нативный Telegram Contact
+в боте — см. `POST /v1/integrations/bot/register` ниже.
 
 ### Сайты — баланс и история (личный кабинет)
 
@@ -100,8 +101,8 @@ GET /v1/integrations/website/history?tenantSlug=prohook&phone=…&limit=20
 Вызывается бэкендом Mini App-бота (`@prohook_app_bot` / `@bunker_app_bot`)
 только для своих апдейтов; тот же сервисный токен, что и у сайтов.
 Витрины бонусов здесь нет (решения заказчика в обоих ботах) — только
-статус привязки и заявка на неё, без которых коды подтверждения списаний
-не доставить.
+статус привязки и самостоятельная регистрация/привязка по Telegram Contact,
+без которых коды подтверждения списаний не доставить.
 
 ```
 POST /v1/integrations/bot/loyalty
@@ -110,50 +111,70 @@ POST /v1/integrations/bot/loyalty
 → 200 { "status": "bound", "member", "account", "progress", "history", "pendingRedemption" }
 → 200 { "status": "not_bound", "message" }
 
-POST /v1/integrations/bot/identity-requests
+POST /v1/integrations/bot/register          // ADR 0019
   X-Service-Token: <WEBSITE_API_TOKEN_…>
-  { "tenantSlug", "telegramUserId", "username"?, "phone" }
-→ 200 { "status": "pending", "requestId", "pairingCode" }
-→ 200 { "status": "already_bound" }
-→ 409 к счёту уже привязан другой Telegram
+  { "tenantSlug", "telegramUserId", "contactUserId", "username"?, "phone" }
+→ 200 { "status": "created", "memberId", "cardNumber" }         // новый покупатель
+→ 200 { "status": "linked_existing", "memberId", "cardNumber" } // телефон найден, добавлена привязка
+→ 200 { "status": "already_bound", "memberId", "cardNumber" }   // повторный вызов
+→ 400 contactUserId ≠ telegramUserId; 401 неверный токен; 404 неизвестная сеть
+→ 409 к участнику уже привязан другой Telegram; 429 лимит 10 запросов/час
 ```
 
-Одобрение — тот же `POST /v1/identity-requests/:id/approve` (проверка
-личности на кассе). Лимиты: 30 запросов/час на пользователя для снапшота,
-5/час для заявок на привязку.
+`phone` и `contactUserId` бэкенд берёт из нативного `message.contact`
+Telegram (кнопка «Поделиться номером»); обязательно
+`contactUserId === telegramUserId` — чужой контакт не доказывает владение
+номером. Для нового телефона одной транзакцией создаются участник
+(`source = miniapp_telegram`), счёт, 7-значный номер карты, привязка
+`member_identities` и outbox-событие пуша контрагента в МойСклад (ADR 0014).
+Уникальность привязки — `(tenant_id, provider, provider_user_id)`: один и тот
+же Telegram может быть участником обеих сетей. Старый эндпоинт
+`POST /v1/integrations/bot/identity-requests` удалён. Лимиты: 30 запросов/час
+на пользователя для снапшота, 10/час для регистрации.
 
-## Основные группы (для админ-панели)
+## Основные группы и роли (ADR 0019)
+
+Роль `manager` удалена. Группы ролей (`src/auth/roles.ts`):
+
+- **Полный доступ (`FULL_ACCESS_ROLES`)**: `super_admin` (все сети), `tenant_admin` и `director` (равный полный доступ только внутри своей сети).
+- **Маркетинг (`MARKETING_ROLES`)**: `marketer` и `smm` (равные права).
+- **Офис (`OFFICE_ROLES`)**: полный доступ + маркетинг.
+- **РМК (`RMK_ROLES`)**: `super_admin`, `tenant_admin`, `director`, `cashier`. Кассир работает только в назначенных магазинах (`employee_store_access`); пустой список магазинов = запрет всех операций.
 
 | Группа | Эндпоинты | Роли |
 | --- | --- | --- |
 | Аутентификация | `POST /v1/auth/login` (public), `GET /v1/auth/me` | — |
-| Сети | `POST/GET/PATCH /v1/tenants` | super_admin (управление), tenant_admin/manager (просмотр своей) |
-| Магазины | `POST/GET/PATCH /v1/stores` | super_admin, tenant_admin (+ чтение cashier) |
-| Сотрудники | `POST/GET /v1/employees`, `PATCH …/:id/status|password|stores` | super_admin, tenant_admin |
-| Покупатели | `POST/GET /v1/members`, `GET /v1/members/search`, `PATCH …/:id(/status)` | cashier+ (создание/поиск), tenant_admin+ (блокировка) |
-| Операции | `POST /v1/ops/accruals`, `POST /v1/ops/redemptions` (+`/confirm`, `/resend`, `/cancel`), `GET …/accounts/:memberId/entries` | cashier+ |
-| Возвраты/коррекции | `POST /v1/ops/refunds`, `POST /v1/ops/adjustments` | tenant_admin+ |
-| Правила | `POST/GET/PATCH /v1/loyalty-rules` (+`/status`) | tenant_admin+ |
-| Акции | `POST/GET/PATCH /v1/promotions` (+`/status`, `/clone`), `GET /v1/promotions/slots` | tenant_admin+ |
-| Привязки | `GET /v1/identity-requests`, `POST …/:id/approve|reject` | approve — tenant_admin+ |
-| Аналитика | `GET /v1/admin/analytics?from&to&tenantId`, `GET /v1/admin/analytics/sales?from&to&storeId&groupBy`, `GET /v1/admin/analytics/stats` | tenant_admin+ (manager тоже) |
-| Операции (журнал) | `GET /v1/admin/operations?from&to&storeId&action&q&page`, `GET /v1/admin/operations/export` | tenant_admin+ (manager тоже) |
-| RFM | `GET /v1/admin/rfm`, `GET /v1/admin/rfm/members?segment`, `GET/POST /v1/admin/rfm/settings` | чтение tenant_admin+ (manager тоже), настройки tenant_admin+ |
-| Сверка | `GET /v1/admin/reconciliation` | tenant_admin+ |
-| Аудит | `GET /v1/audit-logs?action&entityType&entityId&actorId&from&to&page&limit` (`action` — по части имени; строки включают `actor` с логином и ФИО сотрудника) | tenant_admin+ |
+| Сети | `POST/GET/PATCH /v1/tenants` | super_admin (управление), полный доступ (просмотр своей) |
+| Магазины | `POST/GET/PATCH /v1/stores` | полный доступ (управление); чтение — офис + cashier |
+| Сотрудники | `POST/GET /v1/employees`, `PATCH …/:id/status|password|stores` | полный доступ |
+| Покупатели | `GET /v1/members/search`, `GET /v1/members/:id` | РМК; кассир — только точный поиск по `phone`/`card` и сокращённый DTO карточки |
+| Покупатели (правка) | `PATCH /v1/members/:id(/status)` | полный доступ. `POST /v1/members` удалён — сотрудники не создают покупателей (саморегистрация в боте, импорт, вебхуки) |
+| РМК: начисления и списания | `POST /v1/ops/accruals` (+`/preview`), `POST /v1/ops/redemptions` (+`/confirm`, `/resend`, `/cancel`), `GET /v1/ops/redemptions/:id` | РМК; кассир — только собственные заявки и назначенные магазины |
+| РМК: карточка и возвраты | `GET …/accounts/:memberId/purchases`, `GET …/accounts/:memberId/progress`, `POST /v1/ops/purchases/:purchaseId/refund` | РМК; кассир — только назначенные магазины. `…/entries` и `…/summary` кассиру запрещены (полный доступ) |
+| Возвраты/коррекции | `POST /v1/ops/refunds`, `POST /v1/ops/adjustments` | полный доступ |
+| Правила | `POST/GET/PATCH /v1/loyalty-rules` (+`/status`) | полный доступ |
+| Акции | `POST/GET/PATCH /v1/promotions` (+`/status`, `/clone`), `GET /v1/promotions/slots` | офис (включая marketer/smm) |
+| Аналитика | `GET /v1/admin/analytics?from&to&tenantId`, `GET /v1/admin/analytics/sales?from&to&storeId&groupBy`, `GET /v1/admin/analytics/stats` | офис (включая marketer/smm) |
+| Операции (журнал) | `GET /v1/admin/operations?from&to&storeId&action&q&page`, `GET /v1/admin/operations/export` | полный доступ |
+| RFM | `GET /v1/admin/rfm`, `GET /v1/admin/rfm/settings` — офис; `GET /v1/admin/rfm/members?segment`, `POST /v1/admin/rfm/settings` — полный доступ | marketer/smm видят только агрегированный отчёт и читают настройки |
+| Экспорты | `GET /v1/admin/export/members`, `GET /v1/admin/export/operations` | полный доступ |
+| Сверка / Cutover | `GET /v1/admin/reconciliation`, `GET /v1/cutover/readiness` | полный доступ |
+| Импорты / интеграции | `/v1/moysklad/*` (кроме чтения каталога в РМК), `/v1/teyca/sync` | полный доступ |
+| Аудит | `GET /v1/audit-logs?action&entityType&entityId&actorId&from&to&page&limit` (`action` — по части имени; строки включают `actor` с логином и ФИО сотрудника) | полный доступ |
 | Здоровье | `GET /health` (без префикса, public) | — |
 
 ## Сценарий списания (главный)
 
-1. `POST /v1/ops/redemptions` — кассир указывает покупателя, магазин, сумму
-   покупки и баллы. Создаётся заявка + код подтверждения уходит покупателю
-   в Telegram (outbox с ретраями). Ответ: `{ id, status: "pending_verification",
-   expiresAt, channel, message }`.
-2. Покупатель назаёт код кассиру. `POST /v1/ops/redemptions/:id/confirm
-   { "code": "123456" }` — одна транзакция: проверка кода (5 попыток, TTL
-   3 мин), погашение кода, проводка. Успех: `{ status: "confirmed",
-   balanceAfter }`. Подряд идущие попытки также ограничены per-IP троттлом
-   (30/мин confirm, 10/мин resend — 429 сверх).
+1. `POST /v1/ops/redemptions` — кассир указывает покупателя, назначенный ему
+   магазин, сумму покупки и баллы. Создаётся заявка + 6-значный код
+   подтверждения уходит покупателю в Telegram (outbox с ретраями). Ответ:
+   `{ id, status: "pending_verification", expiresAt, channel, message }`.
+2. Покупатель диктует 6-значный код кассиру. `POST /v1/ops/redemptions/:id/confirm
+   { "code": "123456" }` (доступен только `RMK_ROLES`, кассир — только по
+   своей заявке в назначенном магазине) — одна транзакция: проверка кода
+   (5 попыток, TTL 180 сек), погашение кода, проводка. Успех:
+   `{ status: "confirmed", balanceAfter }`. Подряд идущие попытки также
+   ограничены per-IP троттлом (30/мин confirm, 10/мин resend — 429 сверх).
 3. Ошибки: неверный код (409, «осталось попыток: N»), истёкший код (409),
    нет привязанного Telegram (422), недостаточно баланса (409), лимит
    списания (422).
@@ -182,8 +203,9 @@ POST /v1/integrations/bot/identity-requests
 - `redemption_cap`: `maxPercentOfPurchase?` (доля покупки, %),
   `maxPointsPerPurchase?`.
 - `welcome_bonus` (этап H, ADR 0009): `points` — приветственные баллы,
-  один раз при ручном создании покупателя (касса/панель); импорт и вебхуки
-  их не выдают.
+  один раз при ручном создании покупателя с источником `admin_panel`/`manual`
+  (публичное создание через `POST /v1/members` удалено в ADR 0019);
+  саморегистрация в боте, импорт и вебхуки их не выдают.
 - Активная акция с правилом `accrual_percent` для магазина перекрывает
   базовое правило; версия акции фиксируется в проводке.
 - Соединение акций (ADR 0011): у каждой акции `combinationMode`
@@ -316,7 +338,8 @@ POST /v1/ops/purchases/:purchaseId/refund
         "entries": [ …проводки… ] }
 ```
 
-Роли: cashier/manager/tenant_admin/super_admin. Семантика: пропорциональный
+Роли: `RMK_ROLES` (cashier/tenant_admin/director/super_admin); кассир — только
+покупки назначенного магазина. Семантика: пропорциональный
 откат начисления (`баллы × сумма возврата / сумма чека`, не больше ещё не
 возвращённого), возврат списанных в этой продаже баллов (партия на 3 мес),
 компенсирующие проводки — ничего не удаляется (ADR 0005), инварианты
@@ -340,8 +363,8 @@ GET /v1/admin/export/operations?memberId&from&to   // журнал операц�
 → 200 application/vnd…spreadsheetml.sheet, Content-Disposition: attachment
 ```
 
-Роли: manager и выше; суперадмин указывает `tenantId`. Лимит выгрузки
-операций — 100 000 строк.
+Роли: полный доступ (`super_admin`, `tenant_admin`, `director`); суперадмин
+указывает `tenantId`. Лимит выгрузки операций — 100 000 строк.
 
 ### Каталог МойСклад: группы товаров
 
@@ -413,7 +436,8 @@ POST /v1/moysklad/poll
 → 201 { "ranAt", "tenants": [ { "slug", "counterparties": {…}, "sales": {…}, "cursor" } ] }
 ```
 
-Супер-админ/tenant_admin; прогон идемпотентен, вызывать можно в любой
+Для `super_admin` прогон охватывает все активные сети; для `tenant_admin`
+и `director` — только их сеть. Прогон идемпотентен, вызывать можно в любой
 момент (например, для ручного догоняния после простоя).
 
 ### Доставка скидок и восстановление (ADR 0018)
@@ -460,6 +484,18 @@ POST /v1/moysklad/counterparties/link
 Фаза 1 — связывание с контрагентами аккаунта по нормализованным цифрам
 телефона; фаза 2 — создание недостающих (лимит на прогон, докатывается
 повторными запусками; идемпотентно — связь пишется только при отсутствии).
+
+После устранения причины HTTP 412 можно безопасно повторить окончательно
+failed доставки `member.sync_moysklad` (OTP и скидки не затрагиваются):
+
+```
+POST /v1/moysklad/member-sync/retry
+  { "tenantId?", "dryRun"?: true }
+→ 200 { "eventType", "tenantId", "dryRun", "matched", "retried", "items": [...] }
+```
+
+Роли: `FULL_ACCESS_ROLES`; `tenant_admin` и `director` ограничены своей
+сетью. Dry-run по умолчанию, apply сбрасывает failed в pending с нулевыми попытками.
 
 ### Синк складов МойСклад (ADR 0014)
 

@@ -17,6 +17,7 @@ import {
   type AuthenticatedEmployee,
 } from '../auth/decorators/current-employee.decorator.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
+import { OFFICE_ROLES } from '../auth/roles.js';
 import {
   listTenantFilter,
   resolveCreationTenant,
@@ -38,7 +39,7 @@ export class PromotionsController {
   ) {}
 
   @Post()
-  @Roles('super_admin', 'tenant_admin')
+  @Roles(...OFFICE_ROLES)
   async create(
     @Body() dto: CreatePromotionDto,
     @Query('tenantId') tenantId: string | undefined,
@@ -54,13 +55,16 @@ export class PromotionsController {
   }
 
   @Get('slots')
-  @Roles('super_admin', 'tenant_admin', 'manager')
-  async slots(): Promise<ReturnType<PromotionsService['slotsReport']>> {
-    return this.promotionsService.slotsReport();
+  @Roles(...OFFICE_ROLES)
+  async slots(
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+    @Query('tenantId') tenantId?: string,
+  ): Promise<ReturnType<PromotionsService['slotsReport']>> {
+    return this.promotionsService.slotsReport(listTenantFilter(actor, tenantId));
   }
 
   @Get()
-  @Roles('super_admin', 'tenant_admin', 'manager')
+  @Roles(...OFFICE_ROLES)
   async list(
     @CurrentEmployee() actor: AuthenticatedEmployee,
     @Query() query: PromotionListQueryDto,
@@ -72,7 +76,7 @@ export class PromotionsController {
   }
 
   @Get(':id')
-  @Roles('super_admin', 'tenant_admin', 'manager')
+  @Roles(...OFFICE_ROLES)
   async getById(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentEmployee() actor: AuthenticatedEmployee,
@@ -83,7 +87,7 @@ export class PromotionsController {
   }
 
   @Patch(':id')
-  @Roles('super_admin', 'tenant_admin')
+  @Roles(...OFFICE_ROLES)
   async update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdatePromotionDto,
@@ -97,7 +101,7 @@ export class PromotionsController {
 
   @Patch(':id/status')
   @HttpCode(HttpStatus.OK)
-  @Roles('super_admin', 'tenant_admin')
+  @Roles(...OFFICE_ROLES)
   async setStatus(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: SetPromotionStatusDto,
@@ -110,7 +114,7 @@ export class PromotionsController {
   }
 
   @Post(':id/clone')
-  @Roles('super_admin', 'tenant_admin')
+  @Roles(...OFFICE_ROLES)
   async clone(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentEmployee() actor: AuthenticatedEmployee,
