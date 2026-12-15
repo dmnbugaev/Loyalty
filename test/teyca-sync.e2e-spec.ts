@@ -1,3 +1,8 @@
+import { spawn } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
@@ -1708,6 +1713,141 @@ describe('Teyca mirror sync (e2e)', () => {
     } finally {
       spy.mockRestore();
       await sql.end();
+    }
+  });
+
+  it('review remediation CLI repeats apply after a lost committed response', async () => {
+    await app.get(TeycaSyncService).syncAll();
+    const auth = await remediationApi();
+    const directory = await mkdtemp(join(tmpdir(), 'teyca-remediation-cli-'));
+    const csvPath = join(directory, 'reviewed.csv');
+    const planPath = join(directory, 'plan.json');
+    await writeFile(
+      csvPath,
+      'userId,phone,acceptedBonus,reviewed\n201,79271112233,200,yes\n',
+      'utf8',
+    );
+    const runCli = (
+      apiUrl: string,
+      apply: boolean,
+    ): Promise<{ code: number; stdout: string; stderr: string }> =>
+      new Promise((resolve, reject) => {
+        const args = [
+          'scripts/remediate-teyca-exceptions.mjs',
+          '--csv',
+          csvPath,
+          '--plan',
+          planPath,
+          '--api',
+          apiUrl,
+          ...(apply ? ['--apply'] : []),
+        ];
+        const child = spawn(process.execPath, args, {
+          cwd: process.cwd(),
+          env: {
+            ...process.env,
+            DATABASE_URL: process.env.DATABASE_URL!,
+            LOYALTY_ADMIN_LOGIN: 'ph-admin',
+            LOYALTY_ADMIN_PASSWORD: PASSWORD,
+          },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (chunk) => {
+          stdout += String(chunk);
+        });
+        child.stderr.on('data', (chunk) => {
+          stderr += String(chunk);
+        });
+        child.on('error', reject);
+        child.on('close', (code) => {
+          resolve({ code: code ?? 1, stdout, stderr });
+        });
+      });
+
+    let dropCommittedResponse = true;
+    const proxy = createServer((req, res) => {
+      void (async () => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.from(chunk));
+        const body = Buffer.concat(chunks);
+        const upstream = await fetch(`${auth.apiUrl}${req.url}`, {
+          method: req.method,
+          headers: {
+            ...(req.headers.authorization
+              ? { Authorization: req.headers.authorization }
+              : {}),
+            ...(req.headers['content-type']
+              ? { 'Content-Type': req.headers['content-type'] }
+              : {}),
+          },
+          body: body.length > 0 ? body : undefined,
+        });
+        const responseBody = await upstream.arrayBuffer();
+        if (
+          dropCommittedResponse &&
+          req.method === 'POST' &&
+          req.url === '/v1/teyca/remediations' &&
+          upstream.ok
+        ) {
+          dropCommittedResponse = false;
+          res.socket?.destroy();
+          return;
+        }
+        res.writeHead(upstream.status, {
+          'Content-Type':
+            upstream.headers.get('content-type') ?? 'application/json',
+        });
+        res.end(Buffer.from(responseBody));
+      })().catch((error: unknown) => {
+        if (!res.destroyed) {
+          res.writeHead(502, { 'Content-Type': 'text/plain' });
+          res.end(error instanceof Error ? error.message : String(error));
+        }
+      });
+    });
+    await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+    const address = proxy.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('No CLI proxy address');
+    }
+    const proxyUrl = `http://127.0.0.1:${address.port}`;
+    try {
+      const dryRun = await runCli(proxyUrl, false);
+      expect(dryRun).toMatchObject({ code: 0 });
+      const firstApply = await runCli(proxyUrl, true);
+      expect(firstApply.code).toBe(1);
+      expect(firstApply.stderr).toMatch(/fetch failed|terminated|socket/i);
+      expect(dropCommittedResponse).toBe(false);
+      // The upstream response was successful: the financial operation committed.
+      expect(await readCardState('79271112233')).toMatchObject({
+        balance_points: 700,
+        ledger_sum: 700,
+        lots_sum: 700,
+        balances: { '101': 500, '201': 200 },
+      });
+
+      // Documented recovery: repeat the exact same --apply command/artifact.
+      const repeatedApply = await runCli(auth.apiUrl, true);
+      expect(repeatedApply).toMatchObject({ code: 0, stderr: '' });
+      expect(repeatedApply.stdout).toContain(
+        'Remediation complete: 1 reviewed rows.',
+      );
+      const sql = postgres(process.env.DATABASE_URL!, { max: 1 });
+      try {
+        const [counts] = await sql`
+          select
+            (select count(*)::int from ledger_entries where idempotency_key like 'teyca-remediate:%') as entries,
+            (select count(*)::int from audit_logs where action = 'teyca.exception_remediated') as audits`;
+        expect(counts).toEqual({ entries: 1, audits: 1 });
+      } finally {
+        await sql.end();
+      }
+    } finally {
+      proxy.closeAllConnections();
+      await new Promise<void>((resolve) => proxy.close(() => resolve()));
+      await rm(directory, { recursive: true, force: true });
     }
   });
 
