@@ -13,30 +13,30 @@
  *
  * Usage: DATABASE_URL=... node scripts/seed-loyalty.mjs
  */
-import postgres from "postgres";
+import postgres from 'postgres';
 
 const NETWORKS = [
-  { slug: "prohook", name: "ProHook" },
-  { slug: "bunker", name: "Бункер" },
+  { slug: 'prohook', name: 'ProHook' },
+  { slug: 'bunker', name: 'Бункер' },
 ];
 
 const LOYA_RULE = {
-  name: "Лоя: личный кешбэк",
+  name: 'Лоя: личный кешбэк',
   parameters: {
-    ruleType: "tiered_cashback",
+    ruleType: 'tiered_cashback',
     basePercent: 3,
     stepMinor: 300_000, // 3000 ₽
     stepPercent: 1,
     tiers: [
-      { key: "friend", name: "Друг", thresholdMinor: 0 },
-      { key: "insider", name: "Свой", thresholdMinor: 1_000_000 }, // 10 000 ₽
-      { key: "boss", name: "Босс", thresholdMinor: 2_000_000 }, // 20 000 ₽
+      { key: 'friend', name: 'Друг', thresholdMinor: 0 },
+      { key: 'insider', name: 'Свой', thresholdMinor: 1_000_000 }, // 10 000 ₽
+      { key: 'boss', name: 'Босс', thresholdMinor: 2_000_000 }, // 20 000 ₽
     ],
   },
 };
 
 const PROGRAM_TERMS = {
-  name: "Лоя",
+  name: 'Лоя',
   earnRateRoublesToPoint: 33.3, // 3% cashback, 1 point = 1 ₽
   spendRatePointsToRouble: 1,
   maxPaidRatePercents: 100, // no redemption_cap rule → up to the whole purchase
@@ -45,7 +45,7 @@ const PROGRAM_TERMS = {
 
 const url = process.env.DATABASE_URL;
 if (!url) {
-  console.error("DATABASE_URL is not set");
+  console.error('DATABASE_URL is not set');
   process.exit(1);
 }
 
@@ -64,7 +64,9 @@ try {
     // settings (an array from older writes); never overwrites an explicitly
     // set programTerms.
     const current =
-      tenant.settings && typeof tenant.settings === "object" && !Array.isArray(tenant.settings)
+      tenant.settings &&
+      typeof tenant.settings === 'object' &&
+      !Array.isArray(tenant.settings)
         ? tenant.settings
         : {};
     if (!current.programTerms) {
@@ -72,7 +74,9 @@ try {
       const result = await sql`
         update tenants set settings = ${sql.json(merged)}, updated_at = now()
         where id = ${tenant.id} returning settings -> 'programTerms' ->> 'name' as name`;
-      console.log(`  seeded settings.programTerms (verified: ${result[0]?.name ?? "MISSING!"})`);
+      console.log(
+        `  seeded settings.programTerms (verified: ${result[0]?.name ?? 'MISSING!'})`,
+      );
     }
 
     // Archive competing flat accrual rules so tiered is the only active one.
@@ -81,15 +85,26 @@ try {
       where tenant_id = ${tenant.id} and rule_type = 'accrual_percent'
         and status = 'active'
       returning id, name`;
-    for (const rule of archived) console.log(`  archived flat rule: ${rule.name}`);
+    for (const rule of archived)
+      console.log(`  archived flat rule: ${rule.name}`);
 
     const [existing] = await sql`
-      select id from loyalty_rules
+      select id, parameters from loyalty_rules
       where tenant_id = ${tenant.id} and rule_type = 'tiered_cashback'
         and status = 'active'
       limit 1`;
     if (existing) {
-      console.log(`  tiered_cashback already active: ${existing.id}`);
+      if (typeof existing.parameters === 'string') {
+        const parameters = JSON.parse(existing.parameters);
+        await sql`
+          update loyalty_rules set parameters = ${sql.json(parameters)}, updated_at = now()
+          where id = ${existing.id}`;
+        console.log(
+          `  repaired tiered_cashback jsonb parameters: ${existing.id}`,
+        );
+      } else {
+        console.log(`  tiered_cashback already active: ${existing.id}`);
+      }
       continue;
     }
 
@@ -98,11 +113,11 @@ try {
         (tenant_id, name, rule_type, parameters, priority, status, version)
       values
         (${tenant.id}, ${LOYA_RULE.name}, 'tiered_cashback',
-         ${JSON.stringify(LOYA_RULE.parameters)}, 1, 'active', 1)
+         ${sql.json(LOYA_RULE.parameters)}, 1, 'active', 1)
       returning id`;
     console.log(`  enabled tiered_cashback: ${rule.id}`);
   }
-  console.log("Done. Both networks run the Loya personal cashback.");
+  console.log('Done. Both networks run the Loya personal cashback.');
 } finally {
   await sql.end();
 }
