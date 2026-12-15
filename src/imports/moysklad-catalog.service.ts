@@ -126,6 +126,7 @@ export class MoyskladCatalogService {
     search: string | undefined,
     limit = 50,
     group?: string,
+    externalIds?: string[],
   ): Promise<
     {
       id: string;
@@ -147,6 +148,10 @@ export class MoyskladCatalogService {
       if (searchFilter) filters.push(searchFilter);
     }
     if (group) filters.push(eq(moyskladProducts.groupName, group));
+    // Exact product ids (promotion drawer resolves names for stored lists).
+    if (externalIds?.length) {
+      filters.push(inArray(moyskladProducts.externalId, externalIds));
+    }
     return this.db
       .select({
         id: moyskladProducts.id,

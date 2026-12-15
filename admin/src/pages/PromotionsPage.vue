@@ -6,9 +6,15 @@ import Drawer from '../components/ui/Drawer.vue';
 import RowActionsMenu from '../components/pages/RowActionsMenu.vue';
 import PromotionHistoryDrawer from '../components/promotions/PromotionHistoryDrawer.vue';
 import { api } from '../api.js';
-import { auth, FULL_ACCESS_ROLES, OFFICE_ROLES } from '../auth.js';
+import { auth, HISTORY_ROLES, OFFICE_ROLES } from '../auth.js';
 
 type RowActionItem = { key: string; label: string; disabled?: boolean };
+
+interface CatalogProduct {
+  id: string;
+  externalId: string;
+  name: string;
+}
 
 interface Promotion {
   id: string;
@@ -28,14 +34,35 @@ interface Promotion {
 interface PromotionDetail extends Promotion {
   storeIds: string[];
   combinesWith: string[];
-  rules: { ruleType: string; parameters: { percent?: number } }[];
+  rules: { ruleType: string; parameters: Record<string, unknown> }[];
+  limits: Record<string, unknown>;
+  conditions: Record<string, unknown>;
 }
 
-/** What a promotion does: accrual_percent = extra points, discount_percent = receipt discount (ADR 0016). */
+/** What a promotion does (ADR 0016 + 0023). */
 const ruleTypeLabel: Record<string, string> = {
-  accrual_percent: 'баллы',
-  discount_percent: 'скидка',
+  accrual_percent: 'баллы %',
+  accrual_fixed: 'баллы фикс.',
+  discount_percent: 'скидка %',
+  discount_fixed: 'скидка ₽',
 };
+
+const WEEKDAYS: { value: number; label: string }[] = [
+  { value: 1, label: 'Пн' },
+  { value: 2, label: 'Вт' },
+  { value: 3, label: 'Ср' },
+  { value: 4, label: 'Чт' },
+  { value: 5, label: 'Пт' },
+  { value: 6, label: 'Сб' },
+  { value: 7, label: 'Вс' },
+];
+
+const LIMIT_PERIODS: { value: string; label: string }[] = [
+  { value: 'all_time', label: 'за всё время' },
+  { value: 'per_day', label: 'в сутки' },
+  { value: 'per_week', label: 'в неделю' },
+  { value: 'per_month', label: 'в месяц' },
+];
 
 interface SlotsReport {
   max: number;
@@ -86,11 +113,11 @@ const canManage = computed(
   () => auth.user !== null && OFFICE_ROLES.includes(auth.user.role),
 );
 /**
- * The audit history drawer calls the shared Audit API, which marketing
- * roles may not read — the drawer stays a full-access feature.
+ * The audit history drawer calls the shared Audit API, which only the top
+ * rank may read (ADR: history stays with admin/director).
  */
 const canViewHistory = computed(
-  () => auth.user !== null && FULL_ACCESS_ROLES.includes(auth.user.role),
+  () => auth.user !== null && HISTORY_ROLES.includes(auth.user.role),
 );
 const currentTenantName = computed(
   () =>
@@ -105,10 +132,30 @@ const editingId = ref<string | null>(null);
 
 const title = ref('');
 const description = ref('');
-const promoKind = ref<'accrual_percent' | 'discount_percent'>(
-  'accrual_percent',
-);
+type PromoKind =
+  | 'accrual_percent'
+  | 'accrual_fixed'
+  | 'discount_percent'
+  | 'discount_fixed';
+const promoKind = ref<PromoKind>('accrual_percent');
 const percent = ref('10');
+/** accrual_fixed fields (ADR 0023). */
+const fixedPoints = ref('200');
+const expiresAfterDays = ref('');
+/** discount_fixed fields (ADR 0023); the amount is typed in roubles. */
+const fixedRoubles = ref('50');
+const targetProducts = ref<{ externalId: string; name: string }[]>([]);
+/** Receipt conditions (ADR 0023). */
+const daysOfWeek = ref<number[]>([]);
+const triggerProducts = ref<{ externalId: string; name: string }[]>([]);
+const triggerQty = ref('2');
+const triggerSearch = ref('');
+const targetSearch = ref('');
+const productOptions = ref<CatalogProduct[]>([]);
+const productSearching = ref(false);
+/** Per-member usage limit (ADR 0023); empty count = no limit. */
+const limitCount = ref('');
+const limitPeriod = ref('all_time');
 const startsAt = ref('');
 const endsAt = ref('');
 const selectedStores = ref<string[]>([]);
@@ -119,6 +166,75 @@ const busy = ref(false);
 const historyOpen = ref(false);
 const historyId = ref<string | null>(null);
 const historyTitle = ref('');
+
+let productSearchTimer: ReturnType<typeof setTimeout> | undefined;
+function onProductSearch(source: 'trigger' | 'target'): void {
+  clearTimeout(productSearchTimer);
+  productSearchTimer = setTimeout(() => void searchProducts(source), 300);
+}
+
+/** One shared options list — the picker that typed last owns it. */
+async function searchProducts(source: 'trigger' | 'target'): Promise<void> {
+  const query = (source === 'trigger' ? triggerSearch : targetSearch).value
+    .trim();
+  if (!query) {
+    productOptions.value = [];
+    return;
+  }
+  productSearching.value = true;
+  try {
+    productOptions.value = await api.get<CatalogProduct[]>(
+      withTenant(
+        `/v1/moysklad/products?search=${encodeURIComponent(query)}&limit=20`,
+      ),
+    );
+  } catch {
+    productOptions.value = [];
+  } finally {
+    productSearching.value = false;
+  }
+}
+
+function addTriggerProduct(product: CatalogProduct): void {
+  if (!triggerProducts.value.some((p) => p.externalId === product.externalId)) {
+    triggerProducts.value.push({
+      externalId: product.externalId,
+      name: product.name,
+    });
+  }
+}
+
+function addTargetProduct(product: CatalogProduct): void {
+  if (!targetProducts.value.some((p) => p.externalId === product.externalId)) {
+    targetProducts.value.push({
+      externalId: product.externalId,
+      name: product.name,
+    });
+  }
+}
+
+/** Names for stored product ids; falls back to the raw id off the catalog. */
+async function loadProductNames(
+  externalIds: string[],
+): Promise<{ externalId: string; name: string }[]> {
+  if (externalIds.length === 0) return [];
+  try {
+    const params = new URLSearchParams({
+      externalIds: externalIds.join(','),
+      limit: '200',
+    });
+    const rows = await api.get<CatalogProduct[]>(
+      withTenant(`/v1/moysklad/products?${params.toString()}`),
+    );
+    const byId = new Map(rows.map((row) => [row.externalId, row.name]));
+    return externalIds.map((externalId) => ({
+      externalId,
+      name: byId.get(externalId) ?? externalId,
+    }));
+  } catch {
+    return externalIds.map((externalId) => ({ externalId, name: externalId }));
+  }
+}
 
 function withTenant(path: string): string {
   if (!isSuper.value || !selectedTenantId.value) return path;
@@ -182,6 +298,18 @@ function openCreate(): void {
   description.value = '';
   promoKind.value = 'accrual_percent';
   percent.value = '10';
+  fixedPoints.value = '200';
+  expiresAfterDays.value = '';
+  fixedRoubles.value = '50';
+  targetProducts.value = [];
+  daysOfWeek.value = [];
+  triggerProducts.value = [];
+  triggerQty.value = '2';
+  triggerSearch.value = '';
+  targetSearch.value = '';
+  productOptions.value = [];
+  limitCount.value = '';
+  limitPeriod.value = 'all_time';
   startsAt.value = '';
   endsAt.value = '';
   selectedStores.value = [];
@@ -200,18 +328,62 @@ async function openEdit(promotion: Promotion): Promise<void> {
     editingId.value = detail.id;
     title.value = detail.title;
     description.value = detail.description ?? '';
-    const rule = detail.rules.find(
-      (r) =>
-        r.ruleType === 'accrual_percent' || r.ruleType === 'discount_percent',
+    const rule = detail.rules.find((r) =>
+      [
+        'accrual_percent',
+        'accrual_fixed',
+        'discount_percent',
+        'discount_fixed',
+      ].includes(r.ruleType),
     );
-    promoKind.value =
-      rule?.ruleType === 'discount_percent'
-        ? 'discount_percent'
-        : 'accrual_percent';
+    promoKind.value = ((rule?.ruleType ?? 'accrual_percent') as PromoKind);
+    const parameters = rule?.parameters ?? {};
     percent.value =
-      rule && rule.parameters.percent !== undefined
-        ? String(rule.parameters.percent)
+      typeof parameters.percent === 'number'
+        ? String(parameters.percent)
+        : '10';
+    fixedPoints.value =
+      typeof parameters.points === 'number' ? String(parameters.points) : '200';
+    expiresAfterDays.value =
+      typeof parameters.expiresAfterDays === 'number'
+        ? String(parameters.expiresAfterDays)
         : '';
+    fixedRoubles.value =
+      typeof parameters.amountMinor === 'number'
+        ? String(parameters.amountMinor / 100)
+        : '50';
+    targetProducts.value = Array.isArray(parameters.targetExternalIds)
+      ? await loadProductNames(parameters.targetExternalIds as string[])
+      : [];
+    const conditions = detail.conditions ?? {};
+    daysOfWeek.value = Array.isArray(conditions.daysOfWeek)
+      ? (conditions.daysOfWeek as number[])
+      : [];
+    triggerQty.value =
+      conditions.products &&
+      typeof (conditions.products as Record<string, unknown>).minQtyPerItem ===
+        'number'
+        ? String((conditions.products as Record<string, unknown>).minQtyPerItem)
+        : '2';
+    triggerProducts.value =
+      conditions.products &&
+      Array.isArray((conditions.products as Record<string, unknown>).externalIds)
+        ? await loadProductNames(
+            (conditions.products as Record<string, unknown>).externalIds as string[],
+          )
+        : [];
+    const limits = detail.limits ?? {};
+    const perMember = limits.perMember as
+      | { count?: number; period?: string }
+      | undefined;
+    limitCount.value =
+      perMember && typeof perMember.count === 'number'
+        ? String(perMember.count)
+        : '';
+    limitPeriod.value = perMember?.period ?? 'all_time';
+    triggerSearch.value = '';
+    targetSearch.value = '';
+    productOptions.value = [];
     startsAt.value = toLocalInput(detail.startsAt);
     endsAt.value = toLocalInput(detail.endsAt);
     selectedStores.value = [...detail.storeIds];
@@ -235,9 +407,44 @@ const combinationInvalid = computed(
     combinationMode.value === 'selected' && selectedPartners.value.length === 0,
 );
 const percentInvalid = computed(() => {
+  if (promoKind.value === 'accrual_fixed' || promoKind.value === 'discount_fixed')
+    return false;
   const value = Number(percent.value);
   const min = promoKind.value === 'discount_percent' ? 1 : 0;
   return !Number.isInteger(value) || value < min || value > 100;
+});
+const fixedInvalid = computed(() => {
+  if (promoKind.value === 'accrual_fixed') {
+    const points = Number(fixedPoints.value);
+    if (!Number.isInteger(points) || points < 1 || points > 1_000_000)
+      return true;
+    const days = expiresAfterDays.value;
+    return (
+      days !== '' &&
+      (!Number.isInteger(Number(days)) || Number(days) < 1)
+    );
+  }
+  if (promoKind.value === 'discount_fixed') {
+    const roubles = Number(fixedRoubles.value);
+    return (
+      !Number.isFinite(roubles) ||
+      roubles <= 0 ||
+      !Number.isInteger(roubles * 100)
+    );
+  }
+  return false;
+});
+const conditionsInvalid = computed(() => {
+  if (triggerProducts.value.length > 0) {
+    const qty = Number(triggerQty.value);
+    if (!Number.isInteger(qty) || qty < 1) return true;
+  }
+  return false;
+});
+const limitInvalid = computed(() => {
+  if (limitCount.value === '') return false;
+  const count = Number(limitCount.value);
+  return !Number.isInteger(count) || count < 1;
 });
 const periodInvalid = computed(
   () =>
@@ -250,8 +457,61 @@ const formInvalid = computed(
     !title.value.trim() ||
     combinationInvalid.value ||
     percentInvalid.value ||
+    fixedInvalid.value ||
+    conditionsInvalid.value ||
+    limitInvalid.value ||
     periodInvalid.value,
 );
+
+/** Rule payload for the selected kind (ADR 0016 percent + ADR 0023 fixed). */
+function rulePayload(): { ruleType: PromoKind; parameters: Record<string, unknown> } {
+  if (promoKind.value === 'accrual_fixed') {
+    const parameters: Record<string, unknown> = {
+      points: Number(fixedPoints.value),
+    };
+    if (expiresAfterDays.value)
+      parameters.expiresAfterDays = Number(expiresAfterDays.value);
+    return { ruleType: 'accrual_fixed', parameters };
+  }
+  if (promoKind.value === 'discount_fixed') {
+    const parameters: Record<string, unknown> = {
+      amountMinor: Math.round(Number(fixedRoubles.value) * 100),
+    };
+    // Empty targets = every position; the trigger list stays separate.
+    if (targetProducts.value.length > 0) {
+      parameters.targetExternalIds = targetProducts.value.map((p) => p.externalId);
+    }
+    return { ruleType: 'discount_fixed', parameters };
+  }
+  return {
+    ruleType: promoKind.value,
+    parameters: { percent: Number(percent.value) },
+  };
+}
+
+function conditionsPayload(): Record<string, unknown> {
+  const conditions: Record<string, unknown> = {};
+  if (daysOfWeek.value.length > 0) {
+    conditions.daysOfWeek = [...daysOfWeek.value].sort((a, b) => a - b);
+  }
+  if (triggerProducts.value.length > 0) {
+    conditions.products = {
+      externalIds: triggerProducts.value.map((p) => p.externalId),
+      minQtyPerItem: Number(triggerQty.value),
+    };
+  }
+  return conditions;
+}
+
+function limitsPayload(): Record<string, unknown> {
+  if (limitCount.value === '') return {};
+  return {
+    perMember: {
+      count: Number(limitCount.value),
+      period: limitPeriod.value,
+    },
+  };
+}
 
 async function submitPromotion(): Promise<void> {
   if (!canManage.value || formInvalid.value) return;
@@ -273,45 +533,30 @@ async function submitPromotion(): Promise<void> {
             ? { endsAt: new Date(endsAt.value).toISOString() }
             : {}),
         };
+    const common = {
+      storeIds: selectedStores.value,
+      priority: Number(priority.value) || 100,
+      combinationMode: combinationMode.value,
+      ...(combinationMode.value === 'selected'
+        ? { combinesWith: selectedPartners.value }
+        : {}),
+      rules: [rulePayload()],
+      conditions: conditionsPayload(),
+      limits: limitsPayload(),
+    };
     if (editingId.value) {
       await api.patch(`/v1/promotions/${editingId.value}`, {
         title: title.value.trim(),
         description: description.value.trim() || null,
-        ...(percent.value !== ''
-          ? {
-              rules: [
-                {
-                  ruleType: promoKind.value,
-                  parameters: { percent: Number(percent.value) },
-                },
-              ],
-            }
-          : {}),
+        ...common,
         ...dates,
-        storeIds: selectedStores.value,
-        priority: Number(priority.value) || 100,
-        combinationMode: combinationMode.value,
-        ...(combinationMode.value === 'selected'
-          ? { combinesWith: selectedPartners.value }
-          : {}),
       });
     } else {
       await api.post(withTenant('/v1/promotions'), {
         title: title.value.trim(),
         description: description.value.trim() || undefined,
+        ...common,
         ...dates,
-        storeIds: selectedStores.value,
-        priority: Number(priority.value) || 100,
-        combinationMode: combinationMode.value,
-        ...(combinationMode.value === 'selected'
-          ? { combinesWith: selectedPartners.value }
-          : {}),
-        rules: [
-          {
-            ruleType: promoKind.value,
-            parameters: { percent: Number(percent.value) },
-          },
-        ],
       });
     }
     drawerOpen.value = false;
@@ -662,8 +907,13 @@ const filtered = computed(() =>
           >
             <label class="check">
               <input type="radio" value="accrual_percent" v-model="promoKind" />
-              Начисляет баллы — её процент заменяет базовый, а не прибавляется к
+              Начисляет баллы процентом — заменяет базовый, а не прибавляется к
               нему
+            </label>
+            <label class="check">
+              <input type="radio" value="accrual_fixed" v-model="promoKind" />
+              Начисляет фиксированные баллы — например 200 бонусов за подходящий
+              чек
             </label>
             <label class="check">
               <input
@@ -671,13 +921,24 @@ const filtered = computed(() =>
                 value="discount_percent"
                 v-model="promoKind"
               />
-              Даёт скидку — в МойСкладе цена чека снизится автоматически, когда
-              пробьют номер покупателя
+              Даёт скидку в процентах — в МойСкладе цена чека снизится
+              автоматически, когда пробьют номер покупателя
+            </label>
+            <label class="check">
+              <input type="radio" value="discount_fixed" v-model="promoKind" />
+              Даёт скидку рублями на выбранные товары — например −50 ₽ за
+              картридж
             </label>
           </div>
         </div>
         <div class="grid-2">
-          <div class="field">
+          <div
+            v-if="
+              promoKind === 'accrual_percent' ||
+              promoKind === 'discount_percent'
+            "
+            class="field"
+          >
             <label for="p-percent">{{
               promoKind === 'discount_percent'
                 ? 'Скидка, %'
@@ -692,6 +953,45 @@ const filtered = computed(() =>
               step="1"
               :min="promoKind === 'discount_percent' ? 1 : 0"
               max="100"
+              class="num"
+            />
+          </div>
+          <div v-if="promoKind === 'accrual_fixed'" class="field">
+            <label for="p-points">Баллов за чек</label>
+            <input
+              id="p-points"
+              v-model="fixedPoints"
+              type="number"
+              inputmode="numeric"
+              required
+              step="1"
+              min="1"
+              class="num"
+            />
+          </div>
+          <div v-if="promoKind === 'accrual_fixed'" class="field">
+            <label for="p-expiry">Сгорание через, дней (пусто — стандарт)</label>
+            <input
+              id="p-expiry"
+              v-model="expiresAfterDays"
+              type="number"
+              inputmode="numeric"
+              step="1"
+              min="1"
+              class="num"
+              placeholder="например 90"
+            />
+          </div>
+          <div v-if="promoKind === 'discount_fixed'" class="field">
+            <label for="p-amount">Скидка, ₽ за позицию</label>
+            <input
+              id="p-amount"
+              v-model="fixedRoubles"
+              type="number"
+              inputmode="decimal"
+              required
+              step="1"
+              min="1"
               class="num"
             />
           </div>
@@ -775,6 +1075,205 @@ const filtered = computed(() =>
           </div>
         </div>
         <div class="field">
+          <label>Дни недели покупки (пусто — любой день)</label>
+          <div
+            class="row-actions"
+            style="gap: 6px; flex-wrap: wrap; align-items: center"
+          >
+            <label v-for="day in WEEKDAYS" :key="day.value" class="check">
+              <input
+                type="checkbox"
+                :value="day.value"
+                v-model="daysOfWeek"
+              />
+              {{ day.label }}
+            </label>
+          </div>
+        </div>
+        <div class="field">
+          <label
+            >Товары-триггеры (пусто — любой чек); условие — количество одной
+            позиции</label
+          >
+          <div style="display: flex; gap: 8px; align-items: center">
+            <input
+              v-model="triggerSearch"
+              placeholder="Поиск по каталогу МойСклад…"
+              style="flex: 1"
+              @input="onProductSearch('trigger')"
+            />
+            <input
+              v-model="triggerQty"
+              type="number"
+              min="1"
+              step="1"
+              class="num"
+              style="width: 110px"
+              title="Минимум штук одной позиции, чтобы акция сработала"
+            />
+            <span class="faint" style="font-size: 11.5px">шт. от</span>
+          </div>
+          <div
+            v-if="productOptions.length > 0"
+            class="row-actions"
+            style="
+              flex-direction: column;
+              align-items: flex-start;
+              max-height: 150px;
+              overflow: auto;
+              margin-top: 6px;
+              border: 1px solid var(--border);
+              border-radius: var(--radius-md);
+              padding: 6px 10px;
+            "
+          >
+            <button
+              v-for="product in productOptions"
+              :key="product.id"
+              type="button"
+              class="ghost"
+              style="text-align: left; padding: 2px 4px"
+              @click="addTriggerProduct(product); productOptions = []"
+            >
+              + {{ product.name }}
+            </button>
+          </div>
+          <div
+            v-if="triggerProducts.length > 0"
+            class="row-actions"
+            style="
+              flex-direction: column;
+              align-items: flex-start;
+              max-height: 150px;
+              overflow: auto;
+              margin-top: 6px;
+              border: 1px solid var(--border);
+              border-radius: var(--radius-md);
+              padding: 6px 10px;
+            "
+          >
+            <span
+              v-for="(product, index) in triggerProducts"
+              :key="product.externalId"
+              class="check"
+            >
+              {{ index + 1 }}. {{ product.name }}
+              <button
+                type="button"
+                class="ghost"
+                style="padding: 0 4px"
+                @click="triggerProducts.splice(index, 1)"
+              >
+                ×
+              </button>
+            </span>
+          </div>
+          <p class="faint" style="margin-top: 4px; font-size: 11.5px">
+            акция сработает, если в чеке есть хотя бы одна позиция из списка в
+            указанном количестве (например «от 2 шт одной позиции»; 1+1 разных
+            товаров порог не выполняют)
+          </p>
+        </div>
+        <div v-if="promoKind === 'discount_fixed'" class="field">
+          <label
+            >На какие товары давать скидку (пусто — на все позиции чека)</label
+          >
+          <div style="display: flex; gap: 8px">
+            <input
+              v-model="targetSearch"
+              placeholder="Поиск по каталогу МойСклад…"
+              style="flex: 1"
+              @input="onProductSearch('target')"
+            />
+          </div>
+          <div
+            v-if="productOptions.length > 0"
+            class="row-actions"
+            style="
+              flex-direction: column;
+              align-items: flex-start;
+              max-height: 150px;
+              overflow: auto;
+              margin-top: 6px;
+              border: 1px solid var(--border);
+              border-radius: var(--radius-md);
+              padding: 6px 10px;
+            "
+          >
+            <button
+              v-for="product in productOptions"
+              :key="product.id"
+              type="button"
+              class="ghost"
+              style="text-align: left; padding: 2px 4px"
+              @click="addTargetProduct(product); productOptions = []"
+            >
+              + {{ product.name }}
+            </button>
+          </div>
+          <div
+            v-if="targetProducts.length > 0"
+            class="row-actions"
+            style="
+              flex-direction: column;
+              align-items: flex-start;
+              max-height: 150px;
+              overflow: auto;
+              margin-top: 6px;
+              border: 1px solid var(--border);
+              border-radius: var(--radius-md);
+              padding: 6px 10px;
+            "
+          >
+            <span
+              v-for="(product, index) in targetProducts"
+              :key="product.externalId"
+              class="check"
+            >
+              {{ index + 1 }}. {{ product.name }}
+              <button
+                type="button"
+                class="ghost"
+                style="padding: 0 4px"
+                @click="targetProducts.splice(index, 1)"
+              >
+                ×
+              </button>
+            </span>
+          </div>
+          <p class="faint" style="margin-top: 4px; font-size: 11.5px">
+            список может отличаться от триггера: часть позиций может запускать
+            акцию, но не получать скидку
+          </p>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="p-limit-count">Лимит на клиента (пусто — без лимита)</label>
+            <input
+              id="p-limit-count"
+              v-model="limitCount"
+              type="number"
+              inputmode="numeric"
+              step="1"
+              min="1"
+              class="num"
+              placeholder="например 1"
+            />
+          </div>
+          <div v-if="limitCount" class="field">
+            <label for="p-limit-period">Период лимита</label>
+            <select id="p-limit-period" v-model="limitPeriod">
+              <option
+                v-for="period in LIMIT_PERIODS"
+                :key="period.value"
+                :value="period.value"
+              >
+                {{ period.label }}
+              </option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
           <label>Магазины (пусто — все магазины сети)</label>
           <div
             class="row-actions"
@@ -799,6 +1298,19 @@ const filtered = computed(() =>
         <div v-if="percentInvalid" class="error-note" role="alert">
           Введите целый процент от
           {{ promoKind === 'discount_percent' ? 1 : 0 }} до 100.
+        </div>
+        <div v-if="fixedInvalid" class="error-note" role="alert">
+          {{
+            promoKind === 'accrual_fixed'
+              ? 'Баллы — целое число от 1; сгорание — целое число дней от 1.'
+              : 'Скидка — положительное число рублей (копейки целые).'
+          }}
+        </div>
+        <div v-if="conditionsInvalid" class="error-note" role="alert">
+          Количество для триггера — целое число от 1.
+        </div>
+        <div v-if="limitInvalid" class="error-note" role="alert">
+          Лимит — целое число от 1.
         </div>
         <div v-if="periodInvalid" class="error-note" role="alert">
           Окончание акции должно быть позже начала.

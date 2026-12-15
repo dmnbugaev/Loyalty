@@ -887,9 +887,6 @@ export class PromotionsService implements OnModuleInit {
         );
       }
     }
-    if (keys.length === 0) {
-      throw new BadRequestException('conditions не может быть пустым объектом');
-    }
   }
 
   private validateAccrualPercentParameters(
