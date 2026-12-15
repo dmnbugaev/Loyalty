@@ -50,7 +50,7 @@ export class MoyskladCatalogController {
 
   /** Catalog for the redemption basket picker in the cashier panel. */
   @Get()
-  @Roles(...OFFICE_ROLES)
+  @Roles(...OFFICE_ROLES, 'cashier')
   async list(
     @Query("search") search: string | undefined,
     @Query("tenantId") tenantId: string | undefined,
@@ -77,7 +77,7 @@ export class MoyskladCatalogController {
 
   /** Distinct product groups — the РМК "Группы" side panel. */
   @Get("groups")
-  @Roles(...OFFICE_ROLES)
+  @Roles(...OFFICE_ROLES, 'cashier')
   async groups(
     @Query("tenantId") tenantId: string | undefined,
     @CurrentEmployee() actor: AuthenticatedEmployee,
