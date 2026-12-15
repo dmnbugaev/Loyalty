@@ -31,10 +31,10 @@ export type MemberMoyskladSyncPayload = {
 };
 
 /**
- * Enqueues the MoySklad counterparty push inside the member-creation
- * transaction (ADR 0014): the event commits together with the member, the
- * outbox worker delivers it with retries. Delivery picks the member and
- * tenant up from the DB, so the payload carries ids only.
+ * Enqueues the MoySklad counterparty push inside the member write transaction
+ * (ADR 0014): creation and a Telegram relink of an unlinked legacy member use
+ * the same event. Active duplicates collapse to one row; delivery picks the
+ * current member and tenant up from the DB, so the payload carries ids only.
  */
 export async function enqueueCounterpartySync(
   tx: Tx,
@@ -42,10 +42,17 @@ export async function enqueueCounterpartySync(
   tenantId: string,
 ): Promise<void> {
   // Drizzle query builders are lazy — the await is what runs the insert.
-  await tx.insert(outboxEvents).values({
-    eventType: MEMBER_MOYSKLAD_SYNC_EVENT,
-    payload: { memberId, tenantId } satisfies MemberMoyskladSyncPayload,
-  });
+  await tx
+    .insert(outboxEvents)
+    .values({
+      eventType: MEMBER_MOYSKLAD_SYNC_EVENT,
+      payload: { memberId, tenantId } satisfies MemberMoyskladSyncPayload,
+      dedupeKey: `${MEMBER_MOYSKLAD_SYNC_EVENT}:${tenantId}:${memberId}`,
+    })
+    .onConflictDoNothing({
+      target: outboxEvents.dedupeKey,
+      where: sql`${outboxEvents.dedupeKey} is not null and ${outboxEvents.status} in ('pending', 'processing', 'failed')`,
+    });
 }
 
 /**

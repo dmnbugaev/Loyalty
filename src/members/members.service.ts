@@ -234,6 +234,7 @@ export class MembersService {
       )
       .limit(1);
     if (bound) {
+      await this.enqueueMissingCounterpartySync(bound.member);
       return {
         status: "already_bound",
         memberId: bound.member.id,
@@ -274,6 +275,18 @@ export class MembersService {
     }
   }
 
+  private hasCounterpartyLink(member: MemberRow): boolean {
+    const refs = (member.externalRefs ?? {}) as Record<string, unknown>;
+    return typeof refs.msCounterpartyId === "string" && refs.msCounterpartyId.length > 0;
+  }
+
+  private async enqueueMissingCounterpartySync(member: MemberRow): Promise<void> {
+    if (this.hasCounterpartyLink(member)) return;
+    await this.db.transaction(async (tx) => {
+      await enqueueCounterpartySync(tx, member.id, member.tenantId);
+    });
+  }
+
   private async linkTelegramIdentity(
     member: MemberRow,
     tenantId: string,
@@ -299,12 +312,17 @@ export class MembersService {
       );
     }
     try {
-      await this.db.insert(memberIdentities).values({
-        memberId: member.id,
-        tenantId,
-        provider: "telegram",
-        providerUserId,
-        verifiedAt: new Date(),
+      await this.db.transaction(async (tx) => {
+        await tx.insert(memberIdentities).values({
+          memberId: member.id,
+          tenantId,
+          provider: "telegram",
+          providerUserId,
+          verifiedAt: new Date(),
+        });
+        if (!this.hasCounterpartyLink(member)) {
+          await enqueueCounterpartySync(tx, member.id, tenantId);
+        }
       });
     } catch (error) {
       const constraint = uniqueViolationConstraint(error);

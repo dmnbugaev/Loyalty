@@ -244,6 +244,49 @@ describe("Bot integration (e2e)", () => {
     expect(snapshot.body.member).toMatchObject({ phone: PHONE, lastName: "Иванова" });
   });
 
+  it("linked and repeated legacy members get one deduplicated MoySklad sync event", async () => {
+    const legacyPhone = "79009990000";
+    const legacy = await sqlRows(async (client) => {
+      const [tenant] = await client`select id from tenants where slug = 'prohook'`;
+      const [member] = await client`
+        insert into members (tenant_id, phone, card_number, source, external_refs)
+        values (${tenant.id}, ${legacyPhone}, 7654321, 'import_teyca', '{}'::jsonb)
+        returning id, tenant_id`;
+      await client`insert into accounts (member_id, tenant_id) values (${member.id}, ${member.tenant_id})`;
+      return member;
+    });
+
+    const first = await register({
+      tenantSlug: "prohook",
+      telegramUserId: TG_USER_ID,
+      contactUserId: TG_USER_ID,
+      phone: legacyPhone,
+    }).expect(200);
+    expect(first.body).toMatchObject({ status: "linked_existing", memberId: legacy.id });
+
+    let events = await sqlRows((client) => client`
+      select dedupe_key from outbox_events
+      where event_type = 'member.sync_moysklad' and payload->>'memberId' = ${legacy.id}`);
+    expect(events).toHaveLength(1);
+    expect(events[0].dedupe_key).toBe(`member.sync_moysklad:${legacy.tenant_id}:${legacy.id}`);
+
+    await sqlRows((client) => client`
+      update outbox_events set status = 'failed', attempts = 5
+      where event_type = 'member.sync_moysklad' and payload->>'memberId' = ${legacy.id}`);
+    const second = await register({
+      tenantSlug: "prohook",
+      telegramUserId: TG_USER_ID,
+      contactUserId: TG_USER_ID,
+      phone: legacyPhone,
+    }).expect(200);
+    expect(second.body).toMatchObject({ status: "already_bound", memberId: legacy.id });
+
+    events = await sqlRows((client) => client`
+      select dedupe_key from outbox_events
+      where event_type = 'member.sync_moysklad' and payload->>'memberId' = ${legacy.id}`);
+    expect(events).toHaveLength(1);
+  });
+
   it("register of a phone bound to another telegram is a conflict", async () => {
     await register({
       tenantSlug: "prohook",

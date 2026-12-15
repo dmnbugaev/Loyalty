@@ -280,7 +280,9 @@ describe("MoySklad counterparty push (e2e)", () => {
   });
 
   it("a MoySklad outage retries through the outbox and links on the next attempt", async () => {
-    fake.failNextGet = 1;
+    // Fail the create POST, not the preceding GET: the client retries GET 5xx
+    // itself, while this scenario exercises the persistent outbox retry.
+    fake.failPosts = 1;
     const memberId = await createMember(PHONE_NEW);
     await app.get(OutboxService).kick();
 
@@ -492,7 +494,10 @@ describe("MoySklad counterparty push (e2e)", () => {
       .send({ dryRun: false })
       .expect(200);
     expect(apply.body).toMatchObject({ dryRun: false, matched: 1, retried: 1 });
-    expect(await outboxState()).toEqual([{ status: "pending", attempts: 0 }]);
+    // The 3-second worker may claim the reset row before this assertion.
+    const [reset] = await outboxState();
+    expect(reset.attempts).toBe(0);
+    expect(["pending", "processing"]).toContain(reset.status);
 
     // Воркер доставляет сброшенное событие — участник привязан.
     await app.get(OutboxService).kick();
