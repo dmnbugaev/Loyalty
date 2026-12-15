@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   ForbiddenException,
@@ -396,6 +397,28 @@ export class OpsController {
       dto.accountId,
     );
     assertTenantAccess(actor, tenantId);
+    // Campaign accruals with their own burn (ADR 0023): only positive
+    // adjustments may carry a deadline, at most 180 days ahead.
+    let expiresAt: Date | null = null;
+    if (dto.expiresAt !== undefined) {
+      if (dto.points <= 0) {
+        throw new BadRequestException(
+          'expiresAt applies only to positive adjustments',
+        );
+      }
+      const parsed = new Date(dto.expiresAt);
+      if (Number.isNaN(parsed.getTime())) {
+        throw new BadRequestException('expiresAt must be a valid ISO date');
+      }
+      const now = Date.now();
+      const maxAhead = now + 180 * 24 * 60 * 60 * 1000;
+      if (parsed.getTime() < now || parsed.getTime() > maxAhead) {
+        throw new BadRequestException(
+          'expiresAt must be in the future and at most 180 days ahead',
+        );
+      }
+      expiresAt = parsed;
+    }
     const { entry, replay } = await this.ledger.adjust({
       tenantId,
       accountId,
@@ -403,6 +426,7 @@ export class OpsController {
       points: dto.points,
       reason: dto.reason,
       idempotencyKey: dto.idempotencyKey ?? null,
+      expiresAt,
     });
     if (!replay) {
       this.audit.record({
@@ -411,7 +435,11 @@ export class OpsController {
         action: 'ops.adjustment',
         entityType: 'ledger_entry',
         entityId: entry.id,
-        details: { points: dto.points, reason: dto.reason },
+        details: {
+          points: dto.points,
+          reason: dto.reason,
+          ...(expiresAt ? { expiresAt: expiresAt.toISOString() } : {}),
+        },
       });
     }
     return entry;

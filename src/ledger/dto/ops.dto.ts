@@ -242,6 +242,15 @@ export class AdjustDto {
   @IsString()
   @Length(8, 128)
   idempotencyKey?: string;
+
+  /**
+   * Burn deadline for a POSITIVE adjustment (ADR 0023, campaign accruals):
+   * the lot expires at this instant instead of the global lot policy.
+   * At most 180 days ahead; the controller enforces the window.
+   */
+  @IsOptional()
+  @IsDateString()
+  expiresAt?: string;
 }
 
 export class CancelRedemptionDto {

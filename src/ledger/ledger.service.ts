@@ -160,6 +160,11 @@ export interface AdjustInput {
    * request replays the existing entry instead of applying the delta twice.
    */
   idempotencyKey?: string | null;
+  /**
+   * Lot burn override for positive adjustments (ADR 0023): campaign accruals
+   * with their own expiry, e.g. 90 days instead of the global lot policy.
+   */
+  expiresAt?: Date | null;
 }
 
 /** Basket line persisted on a purchase (see purchases.basket). */
@@ -1609,6 +1614,7 @@ export class LedgerService {
           source: 'admin_panel',
           reason: input.reason,
           idempotencyKey: input.idempotencyKey ?? null,
+          lotExpiresAt: input.expiresAt ?? null,
         });
         return { entry: toEntryDto(entry), replay: false };
       });
