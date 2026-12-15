@@ -215,6 +215,7 @@ export function buildTeycaComparison({ tenant, passes, members }) {
   let missing = 0;
   let duplicateOwners = 0;
   let ownerMismatch = 0;
+  let mirrorMismatch = 0;
   /** memberId → expected balance from source cards with a single owner. */
   const expectedByMember = new Map();
   for (const row of uniqueById.values()) {
@@ -262,7 +263,31 @@ export function buildTeycaComparison({ tenant, passes, members }) {
           name: memberName(owner),
           sourceId: row.userId,
           sourceValue: row.bonus,
-          details: `карта привязана к участнику с другим телефоном (в источнике ${row.phone})`,
+          // Masked even here: details reach the aggregate (PII-free) JSON.
+          details: `карта привязана к участнику с другим телефоном (в источнике ${maskPhone(row.phone)})`,
+        }),
+      );
+    }
+    // Per-card mirror drift: the stored teycaBalances[userId] must equal the
+    // source bonus — an account that happens to match does NOT hide a stale
+    // mirrored card value.
+    const stored = (cardsByMember.get(owner.memberId) ?? new Map()).get(
+      row.userId,
+    );
+    if (stored !== undefined && stored !== row.bonus) {
+      mirrorMismatch += 1;
+      exceptions.push(
+        exception({
+          section: "mirror_value_mismatch",
+          tenant,
+          memberId: owner.memberId,
+          phone: owner.phone,
+          name: memberName(owner),
+          sourceId: row.userId,
+          sourceValue: row.bonus,
+          loyValue: stored,
+          delta: row.bonus - stored,
+          details: "сохранённое значение teycaBalances ≠ бонусу источника — повторите синк",
         }),
       );
     }
@@ -277,6 +302,7 @@ export function buildTeycaComparison({ tenant, passes, members }) {
   for (const member of members) {
     const expected = expectedByMember.get(member.memberId);
     if (expected === undefined) continue; // owns no uniquely-linked source card
+    if (member.balancePoints === null) continue; // no account — own blocker
     if (expected === member.balancePoints) continue;
     balanceMismatch += 1;
     exceptions.push(
@@ -330,6 +356,7 @@ export function buildTeycaComparison({ tenant, passes, members }) {
       duplicateSource,
       duplicateOwners,
       ownerMismatch,
+      mirrorMismatch,
       balanceMismatch,
       invalidPhone,
       invalidBonus,
@@ -419,6 +446,7 @@ export function buildLinkComparison({ tenant, msRows, members, compareBalances }
     linked += 1;
     linkedMsIds.add(ms.id);
     if (!compareBalances) continue;
+    if (member.balancePoints === null) continue; // no account — own blocker
     const delta = ms.bonusPoints - member.balancePoints;
     if (delta === 0) continue;
     balanceMismatch += 1;
@@ -492,7 +520,7 @@ export function buildStoresCheck({ msStores, mappedIds }) {
 
 /* ================================ Summary ============================== */
 
-export function finalizeTenant({ slug, teyca, ms, stores, ledger, outbox, sourceSize }) {
+export function finalizeTenant({ slug, teyca, ms, stores, ledger, outbox, sourceSize, membersWithoutAccount = 0 }) {
   const blockers = [];
   let issues = 0;
 
@@ -500,6 +528,12 @@ export function finalizeTenant({ slug, teyca, ms, stores, ledger, outbox, source
     issues += 1;
     blockers.push(
       `Нестабильный снапшот источника: sourceSize менялся между страницами (${sourceSize.first} → ${sourceSize.final}) — повторите сверку на замороженном источнике`,
+    );
+  }
+  if (membersWithoutAccount > 0) {
+    issues += membersWithoutAccount;
+    blockers.push(
+      `Участники без счёта (accounts): ${membersWithoutAccount} — разорвана пара members↔accounts, разберите до переключения`,
     );
   }
   if (teyca) {
@@ -511,6 +545,7 @@ export function finalizeTenant({ slug, teyca, ms, stores, ledger, outbox, source
     if (t.duplicateSource) parts.push(`дубли в источнике: ${t.duplicateSource}`);
     if (t.duplicateOwners) parts.push(`несколько владельцев: ${t.duplicateOwners}`);
     if (t.ownerMismatch) parts.push(`владелец с другим телефоном: ${t.ownerMismatch}`);
+    if (t.mirrorMismatch) parts.push(`зеркало ≠ источнику: ${t.mirrorMismatch}`);
     if (t.balanceMismatch) parts.push(`баланс ≠ источнику: ${t.balanceMismatch}`);
     if (t.invalidPhone) parts.push(`некорректный телефон: ${t.invalidPhone}`);
     if (t.invalidBonus) parts.push(`некорректный бонус: ${t.invalidBonus}`);
@@ -578,6 +613,7 @@ export function finalizeTenant({ slug, teyca, ms, stores, ledger, outbox, source
     issues,
     blockers,
     sourceSize,
+    membersWithoutAccount,
     teyca: teyca ? teyca.totals : null,
     moysklad: ms ? ms.totals : null,
     stores: stores ?? null,
@@ -658,6 +694,7 @@ export async function fetchWithRetries(url, init = {}, options = {}) {
     maxAttempts = 5,
     random = Math.random,
     label = "GET",
+    errorUrl = url,
   } = options;
   let lastFailure = "unknown error";
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
@@ -674,8 +711,13 @@ export async function fetchWithRetries(url, init = {}, options = {}) {
     lastFailure = `HTTP ${response.status}`;
   }
   throw new Error(
-    `${label} failed after ${maxAttempts} attempts at ${url}: ${lastFailure}`,
+    `${label} failed after ${maxAttempts} attempts at ${errorUrl}: ${lastFailure}`,
   );
+}
+
+/** Masks the instance token in /v1/{token}/… paths — errors never leak it. */
+export function sanitizeTeycaPath(path) {
+  return path.replace(/^(\/v1\/)[^/]+(\/)/, "$1***$2");
 }
 
 /* ============================ HTTP: Teyca ============================ */
@@ -685,31 +727,33 @@ function argValue(args, name) {
   return index >= 0 ? args[index + 1] : undefined;
 }
 
-function requireEnv(name) {
+export function requireEnv(name) {
   const value = process.env[name];
   if (!value) {
-    console.error(`Missing ${name} — set it in the environment or .env`);
-    process.exit(1);
+    // Throw — never process.exit: callers' finally blocks (DB cleanup) and
+    // buffered stdout must survive the failure.
+    throw new Error(`Missing ${name} — set it in the environment or .env`);
   }
   return value;
 }
 
 async function teycaCall(base, key, path) {
+  const safePath = sanitizeTeycaPath(path);
   const response = await fetchWithRetries(
     `${base}${path}`,
     { headers: { Authorization: key } },
-    { label: "Teyca" },
+    { label: "Teyca", errorUrl: `${base}${safePath}` },
   );
   const text = await response.text().catch(() => "");
   if (!response.ok) {
     throw new Error(
-      `Teyca API HTTP ${response.status} at ${path}: ${text.slice(0, 120)}`,
+      `Teyca API HTTP ${response.status} at ${safePath}: ${text.slice(0, 120)}`,
     );
   }
   try {
     return JSON.parse(text);
   } catch {
-    throw new Error(`Teyca API returned non-JSON at ${path}`);
+    throw new Error(`Teyca API returned non-JSON at ${safePath}`);
   }
 }
 
@@ -868,11 +912,13 @@ async function readTenants(sql, slugs) {
 }
 
 async function readMembers(sql, tenantId) {
+  // LEFT JOIN: a member whose account row is missing must surface as a
+  // blocking finding (membersWithoutAccount), not silently drop out.
   const rows = await sql`
     select m.id as member_id, m.phone, m.first_name, m.last_name,
            m.external_refs, a.balance_points
     from members m
-    join accounts a on a.member_id = m.id
+    left join accounts a on a.member_id = m.id
     where m.tenant_id = ${tenantId}
   `;
   return rows.map((row) => {
@@ -886,7 +932,7 @@ async function readMembers(sql, tenantId) {
       phone: row.phone,
       firstName: row.first_name,
       lastName: row.last_name,
-      balancePoints: row.balance_points,
+      balancePoints: row.balance_points ?? null,
       teycaBalances,
       legacyTeycaUserId:
         typeof refs.teycaUserId === "string" && "teycaBalance" in refs
@@ -996,7 +1042,7 @@ async function readOutboxCounts(sql, tenantId) {
 const SAMPLE_LIMIT = 100;
 
 /** PII-free sample view: phones masked, names omitted entirely. */
-function maskedSamples(exceptions) {
+export function maskedSamples(exceptions) {
   return exceptions.slice(0, SAMPLE_LIMIT).map((row) => ({
     section: row.section,
     memberId: row.memberId,
@@ -1036,7 +1082,8 @@ async function main() {
       : TENANT_SLUGS.filter((slug) => slug === tenantArg);
   if (requested.length === 0) {
     console.error(`Unknown tenant "${tenantArg}" — use prohook|bunker|both`);
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
   const csvPath = argValue(args, "--csv");
 
@@ -1051,7 +1098,8 @@ async function main() {
     for (const slug of requested) {
       if (!bySlug.has(slug)) {
         console.error(`Tenant "${slug}" not found or not active`);
-        process.exit(1);
+        process.exitCode = 1;
+        return;
       }
     }
 
@@ -1061,6 +1109,9 @@ async function main() {
       const tenant = bySlug.get(slug);
       console.error(`— ${slug}: читаю членов, ledger и outbox из БД …`);
       const members = await readMembers(sql, tenant.id);
+      const membersWithoutAccount = members.filter(
+        (row) => row.balancePoints === null,
+      ).length;
       const ledger = await readLedgerCounts(sql, tenant.id);
       const outbox = await readOutboxCounts(sql, tenant.id);
       const exceptions = [];
@@ -1107,7 +1158,7 @@ async function main() {
           : msWatch;
 
       verifications.push(
-        finalizeTenant({ slug, teyca, ms, stores, ledger, outbox, sourceSize }),
+        finalizeTenant({ slug, teyca, ms, stores, ledger, outbox, sourceSize, membersWithoutAccount }),
       );
       exceptionsByTenant.set(slug, exceptions);
     }
@@ -1134,7 +1185,9 @@ async function main() {
       console.error(`CSV с исключениями (содержит ПДн): ${csvPath}`);
     }
 
-    process.exit(report.exitCode);
+    // process.exitCode, never process.exit(): buffered stdout (the JSON
+    // report) must flush completely and the finally below must run.
+    process.exitCode = report.exitCode;
   } finally {
     await sql.end();
   }
@@ -1143,5 +1196,10 @@ async function main() {
 const isMain =
   process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) {
-  await main();
+  try {
+    await main();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  }
 }

@@ -11,8 +11,11 @@ import {
   finalizeTenant,
   isRetryableStatus,
   maskPhone,
+  maskedSamples,
   normalizePhoneSafe,
+  requireEnv,
   retryDelayMs,
+  sanitizeTeycaPath,
   type LedgerCounts,
   type MemberSnapshotRow,
   type MsCounterpartyRow,
@@ -259,6 +262,41 @@ describe("buildTeycaComparison", () => {
     ).toBe(false);
   });
 
+  it("flags a stored mirror value that disagrees with the source bonus", () => {
+    // Regression: source=500, account=500, mirror teycaBalances=400 — the
+    // account comparison alone used to call this clean.
+    const drifted = buildTeycaComparison({
+      tenant: "prohook",
+      passes: [pass("1001", "79001112233", 500)],
+      members: [
+        member("m-1", "79001112233", 500, { teycaBalances: { "1001": 400 } }),
+      ],
+    });
+    expect(drifted.totals.balanceMismatch).toBe(0);
+    expect(drifted.totals.mirrorMismatch).toBe(1);
+    expect(
+      drifted.exceptions.find((e) => e.section === "mirror_value_mismatch"),
+    ).toMatchObject({
+      memberId: "m-1",
+      sourceId: "1001",
+      sourceValue: 500,
+      loyValue: 400,
+      delta: 100,
+    });
+  });
+
+  it("stays silent when mirror, source and account agree", () => {
+    const clean = buildTeycaComparison({
+      tenant: "prohook",
+      passes: [pass("1001", "79001112233", 500)],
+      members: [
+        member("m-1", "79001112233", 500, { teycaBalances: { "1001": 500 } }),
+      ],
+    });
+    expect(clean.totals.mirrorMismatch).toBe(0);
+    expect(clean.exceptions).toHaveLength(0);
+  });
+
   it("produces one exception per issue with tenant attached", () => {
     expect(report.exceptions).toHaveLength(9);
     expect(report.exceptions.every((e) => e.tenant === "prohook")).toBe(true);
@@ -382,6 +420,22 @@ describe("buildLinkComparison", () => {
     expect(prohook.totals.duplicates).toBe(1);
     expect(prohook.totals.unlinkedMembers).toBe(3);
   });
+
+  it("tolerates members without accounts (null balance from a LEFT JOIN)", () => {
+    const orphan: MemberSnapshotRow = {
+      ...member("m-orphan", "79020", 0, { msCounterpartyId: "ms-1" }),
+      balancePoints: null,
+    };
+    const report = buildLinkComparison({
+      tenant: "bunker",
+      msRows: [msRows[0]],
+      members: [orphan],
+      compareBalances: true,
+    });
+    // No crash, no bogus delta against null; the link itself still counts.
+    expect(report.totals.linked).toBe(1);
+    expect(report.totals.balanceMismatch).toBe(0);
+  });
 });
 
 /* ------------------------------ stores ------------------------------ */
@@ -491,6 +545,89 @@ describe("finalizeTenant", () => {
     expect(text).toContain("Ledger");
     expect(text).toContain("outbox");
     expect(text).toContain("Склад");
+  });
+
+  it("flags members without accounts (LEFT JOIN gap) as blocking", () => {
+    const tenant = finalizeTenant({
+      slug: "bunker",
+      teyca: null,
+      ms: buildLinkComparison({
+        tenant: "bunker",
+        msRows: [msRows[0]],
+        members: [member("m-1", "79001", 500, { msCounterpartyId: "ms-1" })],
+        compareBalances: true,
+      }),
+      stores: cleanStores,
+      ledger: zeroLedger,
+      outbox: { failed: 0, byType: {} },
+      sourceSize: { first: 1, final: 1, changed: false },
+      membersWithoutAccount: 2,
+    });
+    expect(tenant.clean).toBe(false);
+    expect(tenant.issues).toBe(2);
+    expect(tenant.blockers.join(" ")).toContain("без счёта");
+  });
+});
+
+/* ------------------------- PII / secret safety ------------------------- */
+
+describe("aggregate JSON PII safety", () => {
+  it("masks phones everywhere in the serialized samples, details included", () => {
+    const report = buildTeycaComparison({
+      tenant: "prohook",
+      passes: teycaPasses,
+      members: teycaMembers,
+    });
+    const json = JSON.stringify(maskedSamples(report.exceptions));
+    // The owner-mismatched card's source phone and its owner's phone.
+    expect(json).not.toContain("79006667788");
+    expect(json).not.toContain("79000000000");
+    expect(json).toContain("7900…0000"); // masked owner phone
+    expect(json).toContain("7900…7788"); // masked source phone in details
+    // Member names never reach the aggregate view.
+    expect(json).not.toContain('"name"');
+    expect(json).not.toContain("Fm-2");
+    expect(json).not.toContain("F1007");
+  });
+});
+
+describe("Teyca token sanitization", () => {
+  it("masks the instance token segment of API paths", () => {
+    expect(
+      sanitizeTeycaPath("/v1/SECRET_TOKEN/passes?limit=100&offset=0"),
+    ).toBe("/v1/***/passes?limit=100&offset=0");
+    expect(sanitizeTeycaPath("/v1/authorization")).toBe("/v1/authorization");
+  });
+
+  it("fetchWithRetries final error never contains the token", async () => {
+    const fetchImpl = vi.fn(() => Promise.resolve(fakeResponse(502)));
+    const error = await fetchWithRetries(
+      "https://api.teyca.ru/v1/SECRET_TOKEN/passes?offset=0",
+      {},
+      {
+        fetchImpl,
+        sleep: noSleep,
+        maxAttempts: 2,
+        label: "Teyca",
+        errorUrl: "https://api.teyca.ru/v1/***/passes?offset=0",
+      },
+    ).then(
+      () => {
+        throw new Error("should have thrown");
+      },
+      (caught: unknown) => caught as Error,
+    );
+    expect(error.message).not.toContain("SECRET_TOKEN");
+    expect(error.message).toContain("/v1/***/passes");
+    expect(error.message).toContain("502");
+  });
+});
+
+describe("requireEnv", () => {
+  it("throws instead of terminating the process, so finally blocks run", () => {
+    expect(() => requireEnv("VERIFY_CUTOVER_DEFINITELY_MISSING")).toThrow(
+      /Missing VERIFY_CUTOVER_DEFINITELY_MISSING/,
+    );
   });
 });
 
