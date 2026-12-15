@@ -243,8 +243,11 @@ function withTenant(path: string): string {
 
 async function loadStores(): Promise<void> {
   try {
-    stores.value = await api.get<Store[]>(
-      withTenant('/v1/stores?includeClosed=true'),
+    // Only active points in the picker: internal MoySklad warehouses are
+    // closed and must not clutter the promotion targeting.
+    const active = await api.get<Store[]>(withTenant('/v1/stores'));
+    stores.value = [...active].sort(
+      (a, b) => a.city.localeCompare(b.city, 'ru') || a.name.localeCompare(b.name, 'ru'),
     );
   } catch {
     stores.value = [];
@@ -1278,7 +1281,10 @@ const filtered = computed(() =>
           <div
             class="row-actions"
             style="
-              max-height: 140px;
+              flex-direction: column;
+              align-items: flex-start;
+              gap: 6px;
+              max-height: 220px;
               overflow: auto;
               border: 1px solid var(--border);
               border-radius: var(--radius-md);
@@ -1291,8 +1297,14 @@ const filtered = computed(() =>
                 :value="store.id"
                 v-model="selectedStores"
               />
-              {{ store.city }}, {{ store.name }}
+              {{ store.name }}
+              <span class="faint" style="font-size: 11.5px"
+                >· {{ store.city }}</span
+              >
             </label>
+            <span v-if="stores.length === 0" class="faint"
+              >активных магазинов нет — добавьте их в разделе «Магазины»</span
+            >
           </div>
         </div>
         <div v-if="percentInvalid" class="error-note" role="alert">
