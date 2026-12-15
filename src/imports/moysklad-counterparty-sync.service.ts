@@ -298,18 +298,50 @@ export class MoyskladCounterpartySyncService {
     // Phase 1 — match the account's existing counterparties (normalized
     // digits on both sides; staff-entered formatted numbers match here even
     // when the exact-phone search filter could not find them).
-    const byPhone = new Map<string, string>();
-    const unmatched = new Set(pending.map((row) => row.phone));
+    const byPhone = new Map<string, Set<string>>();
+    const pendingPhones = new Set(pending.map((row) => row.phone));
     for await (const row of this.moysklad.counterparties(tenant.slug)) {
       const digits = counterpartyPhoneDigits(row);
-      if (digits && unmatched.has(digits)) {
-        byPhone.set(digits, row.msCounterpartyId);
-        unmatched.delete(digits);
-        if (unmatched.size === 0) break;
+      if (digits && pendingPhones.has(digits)) {
+        const matches = byPhone.get(digits) ?? new Set<string>();
+        matches.add(row.msCounterpartyId);
+        byPhone.set(digits, matches);
       }
     }
-    const matched = pending.filter((row) => byPhone.has(row.phone));
+    for (const row of pending) {
+      const matches = byPhone.get(row.phone);
+      if (!matches || matches.size < 2) continue;
+      report.errors += 1;
+      const message = duplicateCounterpartiesError(
+        row.phone,
+        [...matches].map((id) => ({ id })),
+      ).message;
+      if (report.errorSamples.length < 20) report.errorSamples.push(message);
+      this.logger.warn(`backfill ${tenant.slug}: ${message}`);
+    }
+    const matched = pending.filter((row) => byPhone.get(row.phone)?.size === 1);
     report.linked = matched.length;
+    if (dryRun) {
+      for (const row of matched) {
+        const msId = [...(byPhone.get(row.phone) as Set<string>)][0];
+        const [owner] = await this.db
+          .select({ id: members.id })
+          .from(members)
+          .where(
+            and(
+              eq(members.tenantId, tenant.id),
+              sql`${members.externalRefs}->>'msCounterpartyId' = ${msId}`,
+            ),
+          )
+          .limit(1);
+        if (!owner || owner.id === row.id) continue;
+        report.linked -= 1;
+        report.errors += 1;
+        const message = `${row.phone}: контрагент ${msId} уже привязан к другому участнику`;
+        if (report.errorSamples.length < 20) report.errorSamples.push(message);
+        this.logger.warn(`backfill ${tenant.slug}: ${message}`);
+      }
+    }
     if (!dryRun) {
       // One small transaction per link: each takes the shared advisory lock
       // (released at commit), so a big run never pressures the lock table
@@ -317,7 +349,7 @@ export class MoyskladCounterpartySyncService {
       // a counterparty already linked to ANOTHER member is a conflict, not
       // an overwrite.
       for (const row of matched) {
-        const msId = byPhone.get(row.phone) as string;
+        const msId = [...(byPhone.get(row.phone) as Set<string>)][0];
         const outcome = await this.db.transaction((tx) =>
           linkMsCounterpartyTx(tx, tenant.id, row.id, msId),
         );
@@ -337,7 +369,7 @@ export class MoyskladCounterpartySyncService {
     const planned = Math.min(toCreate.length, createLimit);
     if (dryRun) {
       report.created = planned;
-      report.remainingWithoutLink = pending.length - matched.length - planned;
+      report.remainingWithoutLink = pending.length - report.linked - planned;
       return report;
     }
     const bonusProgramHref = await this.moysklad.bonusProgramHref(tenant.slug);
