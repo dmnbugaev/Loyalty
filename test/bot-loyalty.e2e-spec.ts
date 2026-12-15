@@ -287,6 +287,47 @@ describe("Bot integration (e2e)", () => {
     expect(events).toHaveLength(1);
   });
 
+  it("already-bound legacy member without an active event is scheduled again", async () => {
+    await sqlRows(async (client) => {
+      await client`
+        insert into member_identities (member_id, tenant_id, provider, provider_user_id, verified_at)
+        select id, tenant_id, 'telegram', ${String(TG_USER_ID)}, now() from members where id = ${memberId}`;
+      await client`delete from outbox_events where payload->>'memberId' = ${memberId}`;
+    });
+
+    const response = await register({
+      tenantSlug: "prohook",
+      telegramUserId: TG_USER_ID,
+      contactUserId: TG_USER_ID,
+      phone: PHONE,
+    }).expect(200);
+    expect(response.body).toMatchObject({ status: "already_bound", memberId });
+
+    const events = await sqlRows((client) => client`
+      select dedupe_key from outbox_events
+      where event_type = 'member.sync_moysklad' and payload->>'memberId' = ${memberId}`);
+    expect(events).toHaveLength(1);
+  });
+
+  it("concurrent linking of an existing member is idempotent", async () => {
+    const payload = {
+      tenantSlug: "prohook",
+      telegramUserId: TG_USER_ID,
+      contactUserId: TG_USER_ID,
+      phone: PHONE,
+    };
+    const [a, b] = await Promise.all([register(payload), register(payload)]);
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(200);
+    expect([a.body.status, b.body.status].sort((x, y) => x.localeCompare(y))).toEqual(["already_bound", "linked_existing"]);
+    expect(a.body.memberId).toBe(memberId);
+    expect(b.body.memberId).toBe(memberId);
+
+    const identities = await sqlRows((client) => client`
+      select id from member_identities where member_id = ${memberId} and provider = 'telegram'`);
+    expect(identities).toHaveLength(1);
+  });
+
   it("register of a phone bound to another telegram is a conflict", async () => {
     await register({
       tenantSlug: "prohook",

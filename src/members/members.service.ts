@@ -330,9 +330,9 @@ export class MembersService {
       // already_bound; a different Telegram won this member meanwhile.
       if (constraint === "member_identities_tenant_provider_user_key") return "retry";
       if (constraint === "member_identities_member_provider_key") {
-        throw new ConflictException(
-          "К этому участнику уже привязан другой Telegram-аккаунт",
-        );
+        // The next pass distinguishes an identical retry (already_bound)
+        // from a genuinely different Telegram on the same member (409).
+        return "retry";
       }
       throw error;
     }
