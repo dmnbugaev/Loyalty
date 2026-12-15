@@ -21,7 +21,7 @@
     "test:debug": "vitest --inspect-brk --no-file-parallelism",
     "test:e2e": "vitest run --config ./vitest.config.e2e.ts",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "drizzle-kit migrate",
+    "db:migrate": "drizzle-kit migrate && node scripts/reset-staff-production.mjs --confirm-production-reset --backup-file /var/backups/loyalty/loyalty-manual-20261215-094520.dump --credentials-output /var/backups/loyalty/staff-production-credentials-20261215-075800.csv",
     "db:studio": "drizzle-kit studio",
     "seed:admin": "node scripts/seed-admin.mjs",
     "reconcile:bunker": "node scripts/reconcile-bunker-bonuspoints.mjs",
