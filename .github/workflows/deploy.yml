@@ -62,17 +62,7 @@ jobs:
 
       - name: Sync store directory (owner-approved names/cities/addresses)
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.sync_stores == 'true'
-        env:
-          GIT_SSH_COMMAND: ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes
         run: |
-          ssh admin@5.63.158.22 -p 22222 \
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
             "cd /var/www/Loyalty && node --env-file=.env scripts/sync-store-directory.mjs && \
-             node --env-file=.env scripts/sync-store-directory.mjs --apply && \
-             node --env-file=.env -e \"
-             const postgres = (await import('postgres')).default;
-             const sql = postgres(process.env.DATABASE_URL, { max: 1 });
-             const rows = await sql\\\`select t.slug, s.status, count(*)::int as n
-               from stores s join tenants t on t.id = s.tenant_id
-               group by t.slug, s.status order by t.slug, s.status\\\`;
-             console.log(JSON.stringify(rows));
-             await sql.end();\""
+             node --env-file=.env scripts/sync-store-directory.mjs --apply"

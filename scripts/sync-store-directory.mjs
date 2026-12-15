@@ -172,6 +172,11 @@ try {
   console.log(
     `${apply ? 'Done' : 'Dry run (pass --apply to write)'}: ${upserted} в справочнике, ${closed} служебных к закрытию.`,
   );
+  const summary = await sql`
+    select t.slug, s.status, count(*)::int as n
+    from stores s join tenants t on t.id = s.tenant_id
+    group by t.slug, s.status order by t.slug, s.status`;
+  console.log('Итог в stores:', JSON.stringify(summary));
 } finally {
   await sql.end();
 }
