@@ -89,7 +89,32 @@ const BUNKER = {
   '5062cdeb-46dc-11f0-0a80-19060010fe71': ['Энгельс', 'Фридриха Энгельса, 4', 'проспект Фридриха Энгельса, 4'],
 };
 
+/**
+ * Точки без склада в МойСклад (публикуются сайтами справочно,
+ * server/data/extra-stores.ts): в Лое создаются без external_id.
+ */
+const EXTRA = {
+  bunker: [{ city: 'Саратов', name: 'Чапаева, 45', address: 'ул. Чапаева, 45' }],
+};
+
 const DIRECTORY = { prohook: PROHOOK, bunker: BUNKER };
+
+/**
+ * Реальные магазины, чей учётный склад не попал в публичные списки сайтов
+ * (совпадение по точному учётному имени). «МСК. ЖК Студио - Аэропорта 8» —
+ * московская точка ПроХука, не опубликованная на сайте (владелец считает
+ * сеть из 31 магазина).
+ */
+const REOPEN = {
+  prohook: [
+    {
+      matchName: 'МСК. ЖК Студио - Аэропорта 8',
+      city: 'Москва',
+      name: 'ЖК Студио (Аэропорта, 8)',
+      address: 'ЖК Студио — Аэропорта, 8 (адрес уточняется)',
+    },
+  ],
+};
 
 const sql = postgres(url, { max: 1 });
 try {
@@ -146,9 +171,39 @@ try {
       upserted += 1;
     }
 
+    // Real stores whose accounting warehouse missed the public lists.
+    const reopenedIds = new Set();
+    for (const entry of REOPEN[slug] ?? []) {
+      const row = rows.find((candidate) => candidate.name === entry.matchName);
+      if (!row) {
+        console.log(
+          `NOTE: [${slug}] REOPEN: склад «${entry.matchName}» не найден в stores`,
+        );
+        continue;
+      }
+      reopenedIds.add(row.id);
+      const same =
+        row.city === entry.city &&
+        row.address === entry.address &&
+        row.name === entry.name &&
+        row.status === 'active';
+      if (same) continue;
+      console.log(
+        `${apply ? 'REOPEN' : 'WOULD REOPEN'}: [${slug}] ${row.name} → ${entry.city} / ${entry.name}`,
+      );
+      if (apply) {
+        await sql`
+          update stores
+          set name = ${entry.name}, city = ${entry.city}, address = ${entry.address},
+              status = 'active', updated_at = now()
+          where id = ${row.id}`;
+      }
+    }
+
     // Internal MoySklad warehouses («шаблон», «САМОВЫВОЗ», …) are not public
     // sales points: close them so pickers stop showing them.
     for (const row of rows) {
+      if (reopenedIds.has(row.id)) continue;
       if (!row.external_id || directory[row.external_id]) continue;
       if (row.status === 'closed') continue;
       console.log(
@@ -162,10 +217,44 @@ try {
       closed += 1;
     }
 
+    // Точки без склада в МойСклад (EXTRA, ADR-списки сайтов): upsert по имени.
+    for (const extra of EXTRA[slug] ?? []) {
+      const existing = rows.find((row) => !row.external_id && row.name === extra.name);
+      if (existing) {
+        const same =
+          existing.city === extra.city &&
+          existing.address === extra.address &&
+          existing.status === 'active';
+        if (same) continue;
+        console.log(
+          `${apply ? 'UPDATE' : 'WOULD UPDATE'}: [${slug}] ${extra.name} → ${extra.city} / ${extra.address} (без склада МойСклад)`,
+        );
+        if (apply) {
+          await sql`
+            update stores
+            set city = ${extra.city}, address = ${extra.address},
+                status = 'active', updated_at = now()
+            where id = ${existing.id}`;
+        }
+      } else {
+        console.log(
+          `${apply ? 'CREATE' : 'WOULD CREATE'}: [${slug}] ${extra.city} / ${extra.name} (без склада МойСклад)`,
+        );
+        if (apply) {
+          await sql`
+            insert into stores (tenant_id, name, city, address, status)
+            values (${tenantId}, ${extra.name}, ${extra.city}, ${extra.address}, 'active')`;
+        }
+      }
+    }
+
     for (const row of unmapped) {
-      console.log(
-        `NOTE: [${slug}] "${row.name}" (id ${row.id}) без external_id — оставлен как есть`,
-      );
+      const isExtra = (EXTRA[slug] ?? []).some((extra) => extra.name === row.name);
+      if (!isExtra) {
+        console.log(
+          `NOTE: [${slug}] "${row.name}" (id ${row.id}) без external_id — оставлен как есть`,
+        );
+      }
     }
   }
 
