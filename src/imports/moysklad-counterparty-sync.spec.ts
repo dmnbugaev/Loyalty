@@ -68,6 +68,55 @@ describe("MoyskladCounterpartySyncService.backfillLink", () => {
     expect(state.opLog.some((op) => op.startsWith("lock:"))).toBe(true);
   });
 
+  it("dry-run reports known owner conflicts without writing links", async () => {
+    const { service, state, moysklad } = createSyncService();
+    const free = member({ phone: "79001112233" });
+    const blocked = member({ phone: "79998887766" });
+    const owner = member({ phone: "79111111111", externalRefs: { msCounterpartyId: "ms-2" } });
+    state.members.push(free, blocked, owner);
+    moysklad.counterparties.mockImplementation(async function* () {
+      yield { phone: "+7 900 111-22-33", msCounterpartyId: "ms-1" };
+      yield { phone: "89998887766", msCounterpartyId: "ms-2" };
+    });
+
+    const report = await service.backfillLink(
+      { id: "tenant-1", slug: "bunker" },
+      { dryRun: true, limit: 0 },
+    );
+
+    expect(report.linked).toBe(1);
+    expect(report.errors).toBe(1);
+    expect(report.errorSamples[0]).toContain("ms-2");
+    expect(report.remainingWithoutLink).toBe(1);
+    expect(refsOf(free).msCounterpartyId).toBeUndefined();
+    expect(refsOf(blocked).msCounterpartyId).toBeUndefined();
+    expect(state.opLog.some((op) => op.startsWith("update:"))).toBe(false);
+  });
+
+  it("refuses duplicate phone matches instead of linking an arbitrary counterparty", async () => {
+    const { service, state, moysklad } = createSyncService();
+    const target = member({ phone: "79001112233" });
+    state.members.push(target);
+    moysklad.counterparties.mockImplementation(async function* () {
+      yield { phone: "+7 900 111-22-33", msCounterpartyId: "ms-a" };
+      yield { phone: "89001112233", msCounterpartyId: "ms-b" };
+    });
+
+    const report = await service.backfillLink(
+      { id: "tenant-1", slug: "bunker" },
+      { dryRun: false, limit: 10 },
+    );
+
+    expect(report.linked).toBe(0);
+    expect(report.created).toBe(0);
+    expect(report.errors).toBe(1);
+    expect(report.errorSamples[0]).toContain("ms-a");
+    expect(report.errorSamples[0]).toContain("ms-b");
+    expect(report.remainingWithoutLink).toBe(1);
+    expect(refsOf(target).msCounterpartyId).toBeUndefined();
+    expect(moysklad.createCounterparty).not.toHaveBeenCalled();
+  });
+
   it("phase 2 does not count a created counterparty whose final link conflicts", async () => {
     const { service, state, moysklad } = createSyncService();
     const pendingMember = member({ phone: "79001112233" });
