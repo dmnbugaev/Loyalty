@@ -246,8 +246,9 @@ export class MoySkladClient {
   constructor(@Inject(MOYSKLAD_FETCH) private readonly fetchImpl: FetchLike) {}
 
   /**
-   * One request with network retries — the egress to MoySklad is flaky on
-   * long pagination runs, and a dropped socket must not kill a whole sync
+   * One request with network and temporary-5xx retries — the egress to
+   * MoySklad is flaky on long pagination runs, and a dropped socket must not
+   * kill a whole sync
    * (ProHook's 7k+ products take minutes to walk). HTTP 429 (the account
    * request budget is shared with other integrations: Teyca, opencart,
    * websites) is retried with the server's delay or a polite backoff.
@@ -260,6 +261,7 @@ export class MoySkladClient {
     const rateLimitDelaysMs = [15_000, 30_000, 60_000];
     let lastError: unknown;
     let networkAttempt = 0;
+    let httpAttempt = 0;
     let rateAttempt = 0;
     for (;;) {
       let response: {
@@ -283,6 +285,13 @@ export class MoySkladClient {
           setTimeout(resolve, delaysMs[networkAttempt]),
         );
         networkAttempt += 1;
+        continue;
+      }
+      if (response.status >= 500 && httpAttempt < delaysMs.length) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, delaysMs[httpAttempt]),
+        );
+        httpAttempt += 1;
         continue;
       }
       if (response.status !== 429) return response;
@@ -602,7 +611,7 @@ export class MoySkladClient {
         },
       };
     }
-    const response = await this.fetchWithRetryPost(
+    const response = await this.fetchWithRateLimitRetryPost(
       `https://api.moysklad.ru/api/remap/1.2/entity/counterparty`,
       token,
       body,
@@ -741,6 +750,24 @@ export class MoySkladClient {
     if (!response.ok && response.status !== 404) {
       throw new ServiceUnavailableException(
         `МойСклад API вернул HTTP ${response.status}`,
+      );
+    }
+  }
+
+  /** POST with a JSON body (the shared FetchLike takes no body argument). */
+  private async fetchWithRateLimitRetryPost(
+    url: string,
+    token: string,
+    body: unknown,
+  ): Promise<{ ok: boolean; status: number; text: () => Promise<string> }> {
+    const rateLimitDelaysMs = [15_000, 30_000, 60_000];
+    for (let attempt = 0; ; attempt += 1) {
+      const response = await this.fetchWithRetryPost(url, token, body);
+      if (response.status !== 429 || attempt >= rateLimitDelaysMs.length) {
+        return response;
+      }
+      await new Promise((resolve) =>
+        setTimeout(resolve, rateLimitDelaysMs[attempt]),
       );
     }
   }

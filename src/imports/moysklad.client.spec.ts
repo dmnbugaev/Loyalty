@@ -45,6 +45,7 @@ beforeEach(() => {
 
 afterEach(() => {
   delete process.env.MOYSKLAD_TOKEN_TESTNET;
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -136,6 +137,28 @@ describe("MoySkladClient.searchAllCounterpartiesByPhone", () => {
   });
 });
 
+describe("MoySkladClient.counterparties — transient HTTP failures", () => {
+  it("retries a temporary HTTP 502 and finishes the page walk", async () => {
+    vi.useFakeTimers();
+    const fetchImpl = vi
+      .fn<FetchLike>()
+      .mockResolvedValueOnce(err(502, "bad gateway"))
+      .mockResolvedValueOnce(rowsOf([{ id: "ms-1", phone: PHONE }]));
+    const client = new MoySkladClient(fetchImpl);
+    const pending = (async () => {
+      const ids: string[] = [];
+      for await (const row of client.counterparties(SLUG)) ids.push(row.msCounterpartyId);
+      return ids;
+    })();
+    const assertion = expect(pending).resolves.toEqual(["ms-1"]);
+
+    await vi.runAllTimersAsync();
+
+    await assertion;
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("MoySkladClient.createCounterparty — HTTP 412", () => {
   it("throws the dedicated conflict error on 412, not a generic one", async () => {
     const fetchImpl: FetchLike = () =>
@@ -148,12 +171,28 @@ describe("MoySkladClient.createCounterparty — HTTP 412", () => {
     expect((failure as Error).message).toContain("412");
   });
 
+  it("backs off and retries a rate-limited create", async () => {
+    vi.useFakeTimers();
+    const fetchImpl = vi
+      .fn<FetchLike>()
+      .mockResolvedValueOnce(err(429, "rate limited"))
+      .mockResolvedValueOnce(ok({ id: "ms-created" }));
+    const client = new MoySkladClient(fetchImpl);
+
+    const pending = client.createCounterparty(SLUG, { name: "Тест", phone: PHONE });
+    const assertion = expect(pending).resolves.toMatchObject({ id: "ms-created" });
+    await vi.runAllTimersAsync();
+
+    await assertion;
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps other HTTP failures as ServiceUnavailableException", async () => {
-    const fetchImpl: FetchLike = () =>
-      Promise.resolve(err(500, "internal"));
+    const fetchImpl = vi.fn<FetchLike>().mockResolvedValue(err(500, "internal"));
     const client = new MoySkladClient(fetchImpl);
     await expect(
       client.createCounterparty(SLUG, { name: "Тест", phone: PHONE }),
     ).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 });
