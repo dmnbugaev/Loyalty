@@ -110,8 +110,8 @@ const REOPEN = {
     {
       matchName: 'МСК. ЖК Студио - Аэропорта 8',
       city: 'Москва',
-      name: 'ЖК Студио (Аэропорта, 8)',
-      address: 'ЖК Студио — Аэропорта, 8 (адрес уточняется)',
+      name: 'ЖК Студио - Аэропорта 8',
+      address: 'ЖК Студио - Аэропорта 8',
     },
   ],
 };
@@ -174,7 +174,9 @@ try {
     // Real stores whose accounting warehouse missed the public lists.
     const reopenedIds = new Set();
     for (const entry of REOPEN[slug] ?? []) {
-      const row = rows.find((candidate) => candidate.name === entry.matchName);
+      const row = rows.find(
+        (candidate) => candidate.name === entry.matchName || candidate.name === entry.name,
+      );
       if (!row) {
         console.log(
           `NOTE: [${slug}] REOPEN: склад «${entry.matchName}» не найден в stores`,
