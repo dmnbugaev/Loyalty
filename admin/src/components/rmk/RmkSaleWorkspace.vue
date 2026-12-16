@@ -236,6 +236,62 @@ const confirmedRequest = ref<{
   storeId: string;
 } | null>(null);
 const cancelBusy = ref(false);
+/**
+ * ADR 0027 flow: the sale is rung up in MoySklad, and the webhook patches
+ * the redemption discount into the receipt and binds the purchase. The
+ * panel only watches for the binding — it must NOT commit its own accrual
+ * while waiting (a panel commit would double-accrue against the MoySklad
+ * webhook and hide the redemption from the patch).
+ */
+const awaitingMsReceipt = ref(false);
+const receiptWatchTimer = ref<ReturnType<typeof setInterval> | null>(null);
+const receiptWatchDeadline = ref(0);
+const RECEIPT_WATCH_INTERVAL_MS = 3000;
+const RECEIPT_WATCH_TIMEOUT_MS = 180000;
+
+function stopReceiptWatch(): void {
+  if (receiptWatchTimer.value) clearInterval(receiptWatchTimer.value);
+  receiptWatchTimer.value = null;
+}
+
+function startReceiptWatch(): void {
+  stopReceiptWatch();
+  const active = confirmedRequest.value;
+  if (!active) return;
+  awaitingMsReceipt.value = true;
+  receiptWatchDeadline.value = Date.now() + RECEIPT_WATCH_TIMEOUT_MS;
+  receiptWatchTimer.value = setInterval(() => {
+    const current = confirmedRequest.value;
+    if (!current) {
+      stopReceiptWatch();
+      return;
+    }
+    void api
+      .get<{ status: string; purchaseId: string | null }>(
+        `/v1/ops/redemptions/${current.id}`,
+      )
+      .then((fresh) => {
+        if (!confirmedRequest.value || confirmedRequest.value.id !== current.id)
+          return;
+        if (fresh.status === 'confirmed' && fresh.purchaseId) {
+          stopReceiptWatch();
+          awaitingMsReceipt.value = false;
+          confirmedRequest.value = null;
+          clearDraft();
+          draftNote.value =
+            'Чек МойСклада проведён — скидка по баллам применена, списание привязано к чеку. Начисление баллов придёт из МойСклада.';
+        } else if (
+          Date.now() >= receiptWatchDeadline.value &&
+          receiptWatchTimer.value
+        ) {
+          stopReceiptWatch();
+          draftNote.value =
+            'Чек МойСклада ещё не пришёл. Пробейте чек или проведите продажу вручную / отмените списание с возвратом баллов.';
+        }
+      })
+      .catch(() => undefined);
+  }, RECEIPT_WATCH_INTERVAL_MS);
+}
 
 /* ------------------------------------------------------------------ */
 /* Sale identity & crash-safe draft (one logical sale = one identity)  */
@@ -440,7 +496,8 @@ async function restoreDraft(): Promise<void> {
           storeId: draft.storeId,
         };
         draftNote.value =
-          'Найдено незавершённое списание — проведите продажу или отмените списание с возвратом баллов';
+          'Найдено незавершённое списание — пробейте чек в МойСкладе (скидка применится автоматически) либо проведите вручную или отмените с возвратом баллов';
+        startReceiptWatch();
       } else if (fresh.status === 'pending_verification') {
         // An orphaned OTP request from before the reload: cancel it. On
         // failure the recovery lock keeps the stored id untouchable.
@@ -600,7 +657,8 @@ async function retryVerifyDraftLock(): Promise<boolean> {
           };
           draftLock.value = null;
           draftNote.value =
-            'Найдено незавершённое списание — проведите продажу или отмените списание с возвратом баллов';
+            'Найдено незавершённое списание — пробейте чек в МойСкладе (скидка применится автоматически) либо проведите вручную или отмените с возвратом баллов';
+          startReceiptWatch();
           return true;
         }
         // The snapshot is gone — the points must not move without it; the
@@ -817,7 +875,9 @@ async function confirmCode(): Promise<void> {
     otpRequestId.value = '';
     redeemOpen.value = false;
     writeDraft({ requestStatus: 'confirmed' });
-    await completeSale();
+    // ADR 0027: the receipt is rung up in MoySklad — wait for the webhook
+    // binding instead of committing a panel accrual (double-accrual risk).
+    startReceiptWatch();
     void focusSaleAction();
   } catch (e) {
     redeemError.value = e instanceof Error ? e.message : 'Неверный код';
@@ -839,6 +899,8 @@ async function cancelConfirmedCore(reason: string): Promise<boolean> {
   if (cancelBusy.value || saleBusy.value) return false;
   cancelBusy.value = true;
   saleError.value = '';
+  stopReceiptWatch();
+  awaitingMsReceipt.value = false;
   try {
     await api.post(`/v1/ops/redemptions/${active.id}/cancel`, { reason });
     confirmedRequest.value = null;
@@ -926,6 +988,10 @@ async function cancelConfirmed(): Promise<void> {
 
 async function completeSale(): Promise<void> {
   saleError.value = '';
+  // Manual fallback (e.g. the receipt was paid before the webhook): the
+  // panel commit takes over the binding, the watcher must stop.
+  stopReceiptWatch();
+  awaitingMsReceipt.value = false;
   // A confirmed redemption belongs to the store it was confirmed at —
   // linking it to a sale at another point would corrupt refund attribution.
   if (
@@ -1140,6 +1206,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', onDocKey);
   clearTimeout(productSearchTimer);
+  stopReceiptWatch();
   // Last-resort backstop only: intentional navigation is coordinated by the
   // parent through resolveBeforeLeave, and the persisted draft survives any
   // unmount — so the request id is never lost even if this call fails.
@@ -1491,7 +1558,15 @@ onBeforeUnmount(() => {
         </span>
       </div>
 
-      <div v-if="confirmedRequest" class="pending-redeem" role="status">
+      <div v-if="confirmedRequest && awaitingMsReceipt" class="pending-redeem" role="status">
+        <AppIcon name="wallet" :size="15" />
+        Списание
+        {{ confirmedRequest.pointsRequested.toLocaleString('ru-RU') }} б.
+        подтверждено кодом — пробейте чек в МойСкладе с этим покупателем:
+        скидка применится к чеку автоматически (ждём до 3 минут).
+      </div>
+
+      <div v-else-if="confirmedRequest" class="pending-redeem" role="status">
         <AppIcon name="wallet" :size="15" />
         Списание
         {{ confirmedRequest.pointsRequested.toLocaleString('ru-RU') }} б.
@@ -1508,6 +1583,17 @@ onBeforeUnmount(() => {
       <div class="sale-actions">
         <template v-if="confirmedRequest">
           <button
+            v-if="awaitingMsReceipt"
+            ref="retryButton"
+            type="button"
+            class="ghost"
+            :disabled="saleBusy || cancelBusy"
+            @click="completeSale"
+          >
+            {{ saleBusy ? 'Проводим…' : 'Провести вручную (без МойСклада)' }}
+          </button>
+          <button
+            v-else
             ref="retryButton"
             type="button"
             class="sale-primary"
