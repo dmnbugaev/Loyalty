@@ -458,7 +458,7 @@ export class MoyskladBalancePushAdminController {
           slug: t.slug,
           mode: t.mode,
           pushed: t.pushed,
-          batches: t.batches,
+          initialDone: t.initialDone,
           skippedReason: t.skippedReason,
         })),
       },

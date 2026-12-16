@@ -33,12 +33,13 @@ async function login(app: INestApplication<App>, loginName: string): Promise<str
   return response.body.accessToken as string;
 }
 
-interface CapturedBatch {
-  url: string;
-  rows: { meta: { href: string }; bonusPoints: number }[];
+interface CapturedPut {
+  /** The counterparty uuid from the row URL. */
+  id: string;
+  bonusPoints: number;
 }
 
-const captured: CapturedBatch[] = [];
+const captured: CapturedPut[] = [];
 
 function resetCaptured(): void {
   captured.length = 0;
@@ -56,10 +57,12 @@ function moyskladStub(): (
     if (init?.headers.Authorization !== TOKEN) {
       return { ok: false, status: 401, text: async () => "unauthorized" };
     }
-    if (url.endsWith("/entity/counterparty") && init?.method === "PUT" && init.body) {
-      const rows = JSON.parse(init.body) as CapturedBatch["rows"];
-      captured.push({ url, rows });
-      return { ok: true, status: 200, text: async () => JSON.stringify(rows) };
+    if (init?.method === "PUT" && url.includes("/entity/counterparty/") && init.body) {
+      const match = /entity\/counterparty\/([0-9a-f-]{36})$/.exec(url);
+      if (!match) return { ok: false, status: 400, text: async () => "bad url" };
+      const body = JSON.parse(init.body) as { bonusPoints: number };
+      captured.push({ id: match[1]!, bonusPoints: body.bonusPoints });
+      return { ok: true, status: 200, text: async () => "{}" };
     }
     return { ok: false, status: 503, text: async () => "unexpected call" };
   };
@@ -173,10 +176,8 @@ describe("MoySklad balance push (e2e, ADR 0026)", () => {
     expect(entry.mark).not.toBeNull();
 
     expect(captured).toHaveLength(1);
-    const rows = captured[0]!.rows;
-    expect(rows).toHaveLength(1);
-    expect(rows[0]!.meta.href).toContain(`/entity/counterparty/${CP_LINKED}`);
-    expect(rows[0]!.bonusPoints).toBe(100);
+    expect(captured[0]!.id).toBe(CP_LINKED);
+    expect(captured[0]!.bonusPoints).toBe(100);
 
     const client = postgres(process.env.DATABASE_URL!, { max: 1 });
     const [mark] = await client`
@@ -208,7 +209,8 @@ describe("MoySklad balance push (e2e, ADR 0026)", () => {
 
     const report = await push.pushOnce();
     expect(report.tenants[0]!.pushed).toBe(1);
-    expect(captured[0]!.rows[0]!.bonusPoints).toBe(0);
+    expect(captured[0]!.id).toBe(CP_LINKED);
+    expect(captured[0]!.bonusPoints).toBe(0);
   });
 
   it("manual endpoint runs the push for the tenant and is closed to cashiers", async () => {
@@ -252,9 +254,9 @@ describe("MoySklad balance push (e2e, ADR 0026)", () => {
     const push = app.get(MoyskladBalancePushService);
     const report = await push.pushOnce();
     expect(report.tenants[0]!.mode).toBe("initial");
-    const allRows = captured.flatMap((batch) => batch.rows.map((row) => row.meta.href));
-    expect(allRows.some((href) => href.includes(CP_UNLINKED))).toBe(false);
-    expect(allRows.some((href) => href.includes(CP_LINKED_ZERO))).toBe(false);
-    expect(allRows.some((href) => href.includes(CP_LINKED))).toBe(true);
+    const allIds = captured.map((put) => put.id);
+    expect(allIds).not.toContain(CP_UNLINKED);
+    expect(allIds).not.toContain(CP_LINKED_ZERO);
+    expect(allIds).toContain(CP_LINKED);
   });
 });

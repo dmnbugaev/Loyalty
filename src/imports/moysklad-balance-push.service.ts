@@ -13,10 +13,11 @@ import { MoySkladClient } from "./moysklad.client.js";
 
 export interface BalancePushTenantReport {
   slug: string;
-  /** "initial" (full first pass, balance > 0) or "delta" (ledger activity since the mark). */
+  /** "initial" (first full pass, balance > 0) or "delta" (ledger activity since the mark). */
   mode: "initial" | "delta";
   pushed: number;
-  batches: number;
+  /** True when the initial walk finished and delta mode starts next pass. */
+  initialDone?: boolean;
   /** The persisted watermark after this run (ISO), null when unchanged. */
   mark: string | null;
   /** Present when the tenant was not pushed. */
@@ -28,10 +29,27 @@ export interface BalancePushReport {
   tenants: BalancePushTenantReport[];
 }
 
-/** Counterparty rows per bulk PUT — well under MoySklad's 1000 limit. */
-const CHUNK = 500;
+/**
+ * Push-walk state persisted per network: the initial phase fills the whole
+ * existing base (resumable through the balance/id cursor), the delta phase
+ * follows ledger activity from `since` on. Lives in system_settings and
+ * survives restarts and aborted passes.
+ */
+interface PushState {
+  phase: "initial" | "delta";
+  /** Initial-phase resume cursor: the last pushed (balance, id) pair, DESC. */
+  cursorBalance?: number;
+  cursorId?: string;
+  /** Delta-phase watermark (ISO instant of the last covered ledger entry). */
+  since?: string;
+}
+
+/** PUTs per scheduled pass during the initial walk (rows are ~150 ms each). */
+const INITIAL_BUDGET_DEFAULT = 2000;
+/** Parallel PUTs — the 429 backoff in the client self-limits overruns. */
+const PUT_CONCURRENCY = 8;
 const DEFAULT_INTERVAL_MS = 5 * 60 * 1000;
-const MARK_KEY_PREFIX = "moysklad_balance_push:";
+const STATE_KEY_PREFIX = "moysklad_balance_push:";
 
 /**
  * Networks the balance push serves: MOYSKLAD_BALANCE_PUSH_TENANTS, slugs
@@ -49,15 +67,23 @@ export function balancePushTenants(): string[] {
     .filter(Boolean);
 }
 
+function initialBudget(): number {
+  const raw = Number(process.env.MOYSKLAD_BALANCE_PUSH_BUDGET);
+  return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : INITIAL_BUDGET_DEFAULT;
+}
+
 /**
  * Push-based balance mirror (Лоя → МойСклад, ADR 0026): the cashier enters
  * the customer in the МойСклад касса and sees the Loya balance there — the
- * same UX the retired Teyca integration provided. Runs on a schedule per
- * allowed network: members whose account moved since the previous run (or,
- * on the first run, every linked member with a positive balance) get their
- * current Loya balance written to counterparty.bonusPoints in bulk PUTs.
- * Pushes are idempotent — the value is the current balance, and repeating a
- * boundary window only rewrites the same number.
+ * same UX the retired Teyca integration provided. MoySklad has no bulk
+ * counterparty update (verified live), so rows go one by one with a small
+ * worker pool; every value is the member's CURRENT balance, which makes the
+ * whole walk idempotent — an aborted pass resumes where it stopped and
+ * boundary overlaps rewrite the same numbers.
+ *
+ * Initial phase walks the base ORDER BY balance DESC (the customers cashiers
+ * actually look up appear within the first passes), delta phase follows
+ * ledger activity from the persisted watermark.
  */
 @Injectable()
 export class MoyskladBalancePushService implements OnModuleInit, OnModuleDestroy {
@@ -114,7 +140,7 @@ export class MoyskladBalancePushService implements OnModuleInit, OnModuleDestroy
 
   /**
    * One push pass over all allowed active networks (or one requested tenant).
-   * Shared mutex with the schedule — overlapping runs would just duplicate
+   * Shared mutex with the schedule — overlapping walks would just duplicate
    * the same idempotent writes against the shared MoySklad budget.
    */
   async pushOnce(tenantId?: string): Promise<BalancePushReport> {
@@ -143,7 +169,7 @@ export class MoyskladBalancePushService implements OnModuleInit, OnModuleDestroy
             (slug) => !report.tenants.some((entry) => entry.slug === slug),
           );
       for (const slug of skipped) {
-        report.tenants.push({ slug, mode: "delta", pushed: 0, batches: 0, mark: null, skippedReason: "tenant not active" });
+        report.tenants.push({ slug, mode: "delta", pushed: 0, mark: null, skippedReason: "tenant not active" });
       }
       this.lastReport = report;
       return report;
@@ -181,19 +207,90 @@ export class MoyskladBalancePushService implements OnModuleInit, OnModuleDestroy
     }
   }
 
+  /** Runs `fn` over `items` with at most PUT_CONCURRENCY in flight. */
+  private async putAll(
+    slug: string,
+    rows: { msId: string; balance: number }[],
+  ): Promise<number> {
+    let pushed = 0;
+    for (let i = 0; i < rows.length; i += PUT_CONCURRENCY) {
+      const slice = rows.slice(i, i + PUT_CONCURRENCY);
+      await Promise.all(
+        slice.map((row) =>
+          this.moysklad
+            .updateCounterpartyBalance(slug, row.msId, row.balance)
+            .then(() => {
+              pushed += 1;
+            }),
+        ),
+      );
+    }
+    return pushed;
+  }
+
   private async pushTenant(tenant: { id: string; slug: string }): Promise<BalancePushTenantReport> {
-    const mark = await this.loadMark(tenant.slug);
-    const initial = mark === null;
-    const sinceIso = initial ? null : mark;
+    const state = (await this.loadState(tenant.slug)) ?? { phase: "initial" as const };
     const runStart = new Date();
 
-    // Delta set: linked, not anonymized members whose account saw ledger
-    // activity since the previous run (initial run: every linked member with
-    // a positive balance — zeros carry no information for the cashier).
-    // balance is read as of NOW: a member in the window always gets its
-    // current value, so boundary overlaps are self-healing. The mark binds as
-    // an ISO string with an explicit cast — a Date parameter would serialize
-    // into the locale toString() postgres.js cannot parse back (timestamptz).
+    if (state.phase === "initial") {
+      const budget = initialBudget();
+      // Resumable walk of the existing base, biggest balances first: cashiers
+      // meet the members that matter within the first passes. The (balance,
+      // id) row comparison resumes the DESC ordering exactly.
+      const cursorWhere =
+        state.cursorBalance !== undefined && state.cursorId !== undefined
+          ? sql`(${accounts.balancePoints}, ${members.id}) < (${state.cursorBalance}, ${state.cursorId})`
+          : sql`true`;
+      const rows = await this.db
+        .select({
+          msId: sql<string>`${members.externalRefs}->>'msCounterpartyId'`,
+          balance: accounts.balancePoints,
+          memberId: members.id,
+        })
+        .from(members)
+        .innerJoin(accounts, eq(accounts.memberId, members.id))
+        .where(
+          and(
+            eq(members.tenantId, tenant.id),
+            isNull(members.anonymizedAt),
+            sql`${members.externalRefs}->>'msCounterpartyId' is not null`,
+            sql`${accounts.balancePoints} > 0`,
+            cursorWhere,
+          ),
+        )
+        .orderBy(sql`${accounts.balancePoints} desc, ${members.id} desc`)
+        .limit(budget);
+
+      const pushed = await this.putAll(
+        tenant.slug,
+        rows.map((row) => ({ msId: row.msId, balance: row.balance })),
+      );
+
+      if (rows.length < budget) {
+        // The walk exhausted the base — deltas take over from now.
+        const nextState: PushState = { phase: "delta", since: runStart.toISOString() };
+        await this.saveState(tenant.slug, nextState);
+        return {
+          slug: tenant.slug,
+          mode: "initial",
+          pushed,
+          initialDone: true,
+          mark: nextState.since!,
+        };
+      }
+      const last = rows[rows.length - 1]!;
+      await this.saveState(tenant.slug, {
+        phase: "initial",
+        cursorBalance: last.balance,
+        cursorId: last.memberId,
+      });
+      return { slug: tenant.slug, mode: "initial", pushed, mark: null };
+    }
+
+    // Delta phase: every member whose account saw ledger activity since the
+    // watermark gets its CURRENT balance pushed (zeros included — a customer
+    // who spent down to zero must show zero at the касса).
+    const sinceIso = state.since ?? runStart.toISOString();
     const rows = await this.db
       .select({
         msId: sql<string>`${members.externalRefs}->>'msCounterpartyId'`,
@@ -206,84 +303,69 @@ export class MoyskladBalancePushService implements OnModuleInit, OnModuleDestroy
           eq(members.tenantId, tenant.id),
           isNull(members.anonymizedAt),
           sql`${members.externalRefs}->>'msCounterpartyId' is not null`,
-          sinceIso === null
-            ? sql`${accounts.balancePoints} > 0`
-            : sql`exists (
-                 select 1 from ${ledgerEntries} le
-                 where le.account_id = ${accounts.id}
-                   and le.created_at >= ${sinceIso}::timestamptz
-               )`,
+          sql`exists (
+               select 1 from ${ledgerEntries} le
+               where le.account_id = ${accounts.id}
+                 and le.created_at >= ${sinceIso}::timestamptz
+             )`,
         ),
       );
 
-    let pushed = 0;
-    let batches = 0;
-    for (let i = 0; i < rows.length; i += CHUNK) {
-      const chunk = rows
-        .slice(i, i + CHUNK)
-        .map((row) => ({ id: row.msId, bonusPoints: row.balance }));
-      pushed += await this.moysklad.updateCounterpartiesBatch(tenant.slug, chunk);
-      batches += 1;
-    }
+    const pushed = await this.putAll(
+      tenant.slug,
+      rows.map((row) => ({ msId: row.msId, balance: row.balance })),
+    );
 
-    // Watermark: an initial run covers the whole existing base — deltas start
-    // from now; a delta run re-includes every member touched since the last
-    // mark, so advancing to the max ledger timestamp in the window (inclusive
-    // next time) only re-pushes the same current values.
-    let markToSave: string | null;
-    if (initial) {
-      markToSave = runStart.toISOString();
-    } else {
-      // The watermark advances to the newest ledger entry the window covered
-      // (a separate aggregate — the delta query above has ledger_entries only
-      // inside its EXISTS subquery). Null rows render in the session timezone
-      // — normalize to ISO so the mark round-trips through new Date().
-      const [maxRow] = await this.db
-        .select({ maxTs: sql<string | null>`max(${ledgerEntries.createdAt})` })
-        .from(ledgerEntries)
-        .where(
-          and(
-            eq(ledgerEntries.tenantId, tenant.id),
-            sinceIso !== null
-              ? sql`${ledgerEntries.createdAt} >= ${sinceIso}::timestamptz`
-              : sql`true`,
-          ),
-        );
-      const parsed = maxRow?.maxTs !== undefined && maxRow.maxTs !== null
+    // The watermark advances to the newest ledger entry the window covered —
+    // entries committed mid-run (after the select) land in the next window.
+    const [maxRow] = await this.db
+      .select({ maxTs: sql<string | null>`max(${ledgerEntries.createdAt})` })
+      .from(ledgerEntries)
+      .where(
+        and(
+          eq(ledgerEntries.tenantId, tenant.id),
+          sql`${ledgerEntries.createdAt} >= ${sinceIso}::timestamptz`,
+        ),
+      );
+    const parsed =
+      maxRow?.maxTs !== undefined && maxRow.maxTs !== null
         ? new Date(maxRow.maxTs)
         : null;
-      markToSave =
-        parsed !== null && !Number.isNaN(parsed.getTime())
-          ? parsed.toISOString()
-          : mark;
+    const markToSave =
+      parsed !== null && !Number.isNaN(parsed.getTime())
+        ? parsed.toISOString()
+        : sinceIso;
+    if (markToSave !== sinceIso) {
+      await this.saveState(tenant.slug, { phase: "delta", since: markToSave });
     }
-    if (markToSave !== mark) await this.saveMark(tenant.slug, markToSave);
-
-    return { slug: tenant.slug, mode: initial ? "initial" : "delta", pushed, batches, mark: markToSave };
+    return { slug: tenant.slug, mode: "delta", pushed, mark: markToSave };
   }
 
-  /** Persisted watermark (ISO instant of the last covered ledger entry). */
-  private async loadMark(slug: string): Promise<string | null> {
+  /** Persisted walk state (system_settings), null before the first run. */
+  private async loadState(slug: string): Promise<PushState | null> {
     const [row] = await this.db
       .select({ value: systemSettings.value })
       .from(systemSettings)
-      .where(eq(systemSettings.key, MARK_KEY_PREFIX + slug))
+      .where(eq(systemSettings.key, STATE_KEY_PREFIX + slug))
       .limit(1);
-    const since = (row?.value as { since?: unknown } | undefined)?.since;
-    return typeof since === "string" && since.length > 0 ? since : null;
+    const value = row?.value as { phase?: unknown } | undefined;
+    return value?.phase === "initial" || value?.phase === "delta"
+      ? (value as unknown as PushState)
+      : null;
   }
 
-  private async saveMark(slug: string, sinceIso: string): Promise<void> {
+  private async saveState(slug: string, state: PushState): Promise<void> {
     await this.db
       .insert(systemSettings)
       .values({
-        key: MARK_KEY_PREFIX + slug,
-        value: { since: sinceIso },
-        description: "Водяной знак пуша балансов в МойСклад (ADR 0026) — проводки с этого момента попадают в следующий проход",
+        key: STATE_KEY_PREFIX + slug,
+        value: state,
+        description:
+          "Состояние пуша балансов в МойСклад (ADR 0026): фаза initial/delta, курсор initial-прогона, водяной знак дельты",
       })
       .onConflictDoUpdate({
         target: systemSettings.key,
-        set: { value: { since: sinceIso }, updatedAt: new Date() },
+        set: { value: state, updatedAt: new Date() },
       });
   }
 }

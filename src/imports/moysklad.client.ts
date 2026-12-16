@@ -651,40 +651,31 @@ export class MoySkladClient {
   }
 
   /**
-   * Bulk-updates counterparties (the caller chunks under MoySklad's 1000-row
-   * bulk limit): the Лоя → МойСклад balance push (ADR 0026) writes
-   * bonusPoints so the МойСклад касса displays the Loya balance. retryHttp
-   * rides out 429/5xx — the push shares the account request budget with the
-   * poller and the catalog sync.
+   * Writes the Loya balance into counterparty.bonusPoints (ADR 0026) so the
+   * МойСклад касса displays it. MoySklad has NO bulk counterparty update
+   * (PUT collection answers 1012 "identifier missing" for both meta.href and
+   * id-in-body rows — verified live 16.12.2026), so the push walks rows one
+   * by one. retryHttp rides out 429/5xx — the walk shares the account request
+   * budget with the poller and the catalog sync.
    */
-  async updateCounterpartiesBatch(
+  async updateCounterpartyBalance(
     slug: string,
-    rows: { id: string; bonusPoints: number }[],
-  ): Promise<number> {
-    if (rows.length === 0) return 0;
+    id: string,
+    bonusPoints: number,
+  ): Promise<void> {
     const token = moyskladToken(slug);
-    const body = rows.map((row) => ({
-      meta: {
-        href: `https://api.moysklad.ru/api/remap/1.2/entity/counterparty/${row.id}`,
-        type: 'counterparty',
-        mediaType: 'application/json',
-      },
-      bonusPoints: row.bonusPoints,
-    }));
     const response = await this.fetchWithRetryBody(
-      'https://api.moysklad.ru/api/remap/1.2/entity/counterparty',
+      `https://api.moysklad.ru/api/remap/1.2/entity/counterparty/${id}`,
       token,
       'PUT',
-      body,
+      { bonusPoints },
       true,
     );
     if (!response.ok) {
       throw new ServiceUnavailableException(
-        `МойСклад отклонил массовое обновление контрагентов: HTTP ${response.status}`,
+        `МойСклад отклонил обновление баланса контрагента: HTTP ${response.status}`,
       );
     }
-    const updated = JSON.parse(await response.text()) as unknown[];
-    return updated.length;
   }
 
   /** Walks the account's stores (склады — retail points of the network). */
