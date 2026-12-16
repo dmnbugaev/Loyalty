@@ -115,6 +115,8 @@ try {
   await sql`delete from accounts where member_id in (
     select id from members where tenant_id = ${TENANT} and phone = ${PHONE})`;
   await sql`delete from members where tenant_id = ${TENANT} and phone = ${PHONE}`;
+  await sql`delete from promotion_applications where promotion_id in (
+    select id from promotions where title like ${"LIVE-VERIFY:%"})`;
   await sql`delete from promotions where title like ${"LIVE-VERIFY:%"}`;
   // Дубли контрагентов в МС от прошлых попыток.
   for (const filter of ["phone=79000000011", "phone=+79000000011"]) {
