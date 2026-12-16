@@ -1,8 +1,10 @@
 import { Module, forwardRef } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
+import { EXOLVE_FETCH, exolveFetch } from "./exolve-transport.js";
 import { LedgerModule } from "../ledger/ledger.module.js";
 import {
   ConsoleVerificationSender,
+  ExolveVoiceVerificationSender,
   MaxVerificationSender,
   TelegramVerificationSender,
   VERIFICATION_SENDERS,
@@ -15,13 +17,22 @@ import { VerificationService } from "./verification.service.js";
   providers: [
     TelegramVerificationSender,
     MaxVerificationSender,
+    ExolveVoiceVerificationSender,
     ConsoleVerificationSender,
+    { provide: EXOLVE_FETCH, useValue: exolveFetch },
     {
       provide: VERIFICATION_SENDERS,
-      inject: [TelegramVerificationSender, MaxVerificationSender, ConsoleVerificationSender, ConfigService],
+      inject: [
+        TelegramVerificationSender,
+        MaxVerificationSender,
+        ExolveVoiceVerificationSender,
+        ConsoleVerificationSender,
+        ConfigService,
+      ],
       useFactory: (
         telegram: TelegramVerificationSender,
         max: MaxVerificationSender,
+        voice: ExolveVoiceVerificationSender,
         console_: ConsoleVerificationSender,
         config: ConfigService,
       ): SenderRegistry => {
@@ -29,8 +40,8 @@ import { VerificationService } from "./verification.service.js";
           config.get<boolean>("devVerification.console") === true &&
           process.env.NODE_ENV !== "production";
         return devConsole
-          ? { telegram: console_, max }
-          : { telegram, max };
+          ? { telegram: console_, max, voice: console_ }
+          : { telegram, max, voice };
       },
     },
     VerificationService,

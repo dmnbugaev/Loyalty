@@ -32,6 +32,27 @@ export const devVerificationConfig = registerAs("devVerification", () => ({
 }));
 
 /**
+ * МТС Exolve voice OTP channel (ADR 0024): one account for both networks,
+ * so the API key and the rented sender number are global, not per-tenant.
+ * Empty values fail lazily at send time with a clear delivery error, like
+ * the per-tenant bot tokens.
+ */
+export const exolveConfig = registerAs("exolve", () => ({
+  apiKey: process.env.EXOLVE_API_KEY?.trim() ?? "",
+  sourceNumber: process.env.EXOLVE_SOURCE_NUMBER?.trim() ?? "",
+  /** Voice id per Exolve SynthesisSettings (1 = Алёна). */
+  voice: process.env.EXOLVE_VOICE
+    ? Number.parseInt(process.env.EXOLVE_VOICE, 10)
+    : 1,
+  /** Speech speed 0.1–3.0. */
+  speed: process.env.EXOLVE_SPEED ? Number(process.env.EXOLVE_SPEED) : 1,
+  /** Voice calls are paid: per-phone hourly guard in the delivery worker. */
+  callsPerPhonePerHour: process.env.EXOLVE_CALLS_PER_PHONE_PER_HOUR
+    ? Number.parseInt(process.env.EXOLVE_CALLS_PER_PHONE_PER_HOUR, 10)
+    : 5,
+}));
+
+/**
  * Per-network service tokens for website backends:
  * WEBSITE_API_TOKEN_<SLUG> → tokens.<slug>. Secrets live in env only.
  */

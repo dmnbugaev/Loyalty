@@ -248,7 +248,7 @@ export class VerificationService implements OnModuleInit {
 
     const key = parseKey(this.config.getOrThrow<string>("otp.encryptionKey"), "OTP_ENCRYPTION_KEY");
     const code = decrypt(challenge.codeEncrypted, key);
-    const sender = this.senders[challenge.channel as "telegram" | "max"];
+    const sender = this.senders[challenge.channel as "telegram" | "max" | "voice"];
     if (!sender) {
       throw new ServiceUnavailableException(`No sender for channel ${challenge.channel}`);
     }
@@ -256,11 +256,11 @@ export class VerificationService implements OnModuleInit {
       await sender.send({
         tenantSlug: row.tenantSlug,
         tenantName: row.tenantName,
-        channel: challenge.channel as "telegram" | "max",
+        channel: challenge.channel as "telegram" | "max" | "voice",
         providerUserId: row.providerUserId,
         code,
-        pointsRequested: row.request.pointsRequested,
         ttlSeconds: ttlLeft,
+        context: { kind: "redemption", pointsRequested: row.request.pointsRequested },
       });
     } catch (error) {
       // Surface the failure on the challenge (visible to the cashier via
