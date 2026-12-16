@@ -96,34 +96,18 @@ try {
   // POST /v1/members удалён (ADR 0019): участники приходят из МойСклад,
   // бота или импорта. Для теста делаем то же, что делает вебхук-интэйк:
   // контрагент в МойСклад через API + участник в Лое с той же связью.
-  // Полная зачистка предыдущих попыток: point_lots держат ledger_entries
-  // (RESTRICT), promotion_applications держат member — порядок важен.
-  await sql`delete from point_lots where account_id in (
-    select a.id from accounts a join members m on m.id = a.member_id
-    where m.tenant_id = ${TENANT} and m.phone = ${PHONE})`;
-  await sql`delete from domain_events where ledger_entry_id in (
-    select le.id from ledger_entries le join accounts a on a.id = le.account_id
-    join members m on m.id = a.member_id
-    where m.tenant_id = ${TENANT} and m.phone = ${PHONE})`;
-  await sql`delete from redemption_requests where account_id in (
-    select id from accounts where member_id in (
-      select id from members where tenant_id = ${TENANT} and phone = ${PHONE}))`;
-  await sql`delete from promotion_applications where member_id in (
-    select id from members where tenant_id = ${TENANT} and phone = ${PHONE})`;
-  await sql`delete from ledger_entries where account_id in (
-    select id from accounts where member_id in (
-      select id from members where tenant_id = ${TENANT} and phone = ${PHONE}))`;
-  await sql`delete from accounts where member_id in (
-    select id from members where tenant_id = ${TENANT} and phone = ${PHONE})`;
-  await sql`delete from members where tenant_id = ${TENANT} and phone = ${PHONE}`;
+  // Повторные прогоны РЕЮЗАЮТ участника: ledger append-only, удалять ничего
+  // нельзя. Чистятся только тестовые акции (draft) и дубли контрагентов МС.
   await sql`delete from promotion_applications where promotion_id in (
     select id from promotions where title like ${"LIVE-VERIFY:%"})`;
   await sql`delete from promotions where title like ${"LIVE-VERIFY:%"}`;
-  // Дубли контрагентов в МС от прошлых попыток.
-  for (const filter of ["phone=79000000011", "phone=+79000000011"]) {
-    const found = await ms("GET", `/entity/counterparty?filter=${encodeURIComponent(filter)}&limit=10`).then((r) => r.json.rows ?? []);
+  for (const filter of [PHONE, `+${PHONE}`]) {
+    const found = await ms("GET", `/entity/counterparty?search=${encodeURIComponent(filter)}&limit=10`).then((r) => r.json.rows ?? []);
     for (const row of found) await ms("DELETE", `/entity/counterparty/${row.id}`);
   }
+  let [member] = await sql`
+    select id from members where tenant_id = ${TENANT} and phone = ${PHONE} limit 1`;
+  const balanceReset = [];
   let msCounterpartyId = null;
   const madeCp = await ms("POST", "/entity/counterparty", {
     name: "Тестов Интеграционный (live-verify)",
@@ -131,23 +115,33 @@ try {
   });
   msCounterpartyId = madeCp.json?.id ?? null;
   pass("МС counterparty создан", madeCp.status === 200 || madeCp.status === 201, msCounterpartyId ?? JSON.stringify(madeCp.json).slice(0, 120));
-  const memberId = crypto.randomUUID();
-  await sql`
-    insert into members (id, tenant_id, phone, source, external_refs)
-    values (${memberId}, ${TENANT}, ${PHONE}, ${`manual`},
-            jsonb_build_object(${`msCounterpartyId`}::text, ${msCounterpartyId}::text))`;
-  await sql`
-    insert into accounts (id, member_id, tenant_id, balance_points)
-    values (${crypto.randomUUID()}, ${memberId}, ${TENANT}, 0)`;
+  if (!member) {
+    memberId = crypto.randomUUID();
+    await sql`
+      insert into members (id, tenant_id, phone, source, external_refs)
+      values (${memberId}, ${TENANT}, ${PHONE}, ${`manual`},
+              jsonb_build_object(${`msCounterpartyId`}::text, ${msCounterpartyId}::text))`;
+    await sql`
+      insert into accounts (id, member_id, tenant_id, balance_points)
+      values (${crypto.randomUUID()}, ${memberId}, ${TENANT}, 0)`;
+  } else {
+    memberId = member.id;
+    await sql`
+      update members set external_refs =
+        jsonb_build_object(${`msCounterpartyId`}::text, ${msCounterpartyId}::text), updated_at = now()
+      where id = ${memberId}`;
+  }
   pass("участник в Лое со связью (как после вебхука)", true, memberId);
 
-  const adj = await loya("POST", "/ops/adjustments", {
-    memberId, points: 300, reason: "live-verify: пополнение тестовому участнику",
-    idempotencyKey: `liveverify-topup:${memberId}`,
-  });
-  pass("пополнение +300 через API", adj.status === 201, JSON.stringify(adj.json).slice(0, 120));
-
   const [account] = await sql`select id, balance_points from accounts where member_id = ${memberId}`;
+  const topup = 300 - account.balance_points;
+  if (topup !== 0) {
+    const adj = await loya("POST", "/ops/adjustments", {
+      memberId, points: topup, reason: "live-verify: пополнение тестовому участнику",
+      idempotencyKey: `liveverify-topup:${memberId}:${Date.now()}`,
+    });
+    pass(`пополнение ${topup} через API`, adj.status === 201, JSON.stringify(adj.json).slice(0, 120));
+  }
   pass("баланс тестового участника = 300", account.balance_points === 300, String(account.balance_points));
 
   console.log("[step 2] promotion");
