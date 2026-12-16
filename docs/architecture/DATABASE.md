@@ -46,8 +46,10 @@ erDiagram
     employees ||--o{ audit_logs : "действия"
 
     redemption_requests ||--o{ verification_challenges : "коды"
+    member_registrations ||--o{ verification_challenges : "коды регистрации"
     member_identities ||--o{ verification_challenges : "куда доставлен"
     verification_challenges ||--o{ verification_attempts : "попытки"
+    members ||--o| member_registrations : "карточка после подтверждения"
 
     promotions ||--o{ promotion_rules : "механики"
     promotions ||--o{ promotion_stores : "магазины"
@@ -75,6 +77,7 @@ erDiagram
 | `member_identities` | привязки мессенджеров: `tenant_id` NOT NULL (миграции 0013–0014), `provider` (telegram/max), `provider_user_id`, `verified_at`; уникально `(member_id, provider)` и `(tenant_id, provider, provider_user_id)` (`member_identities_tenant_provider_user_key`); уникальность аккаунта НЕ глобальна — один Telegram может быть участником обеих сетей |
 | `identity_requests` | историческая таблица заявок на ручную привязку (`pairing_code`, `status`, `reviewed_by`): публичные эндпоинты заявок и одобрение персоналом удалены (ADR 0019), таблица сохранена только для старых записей, новые не создаются |
 | `member_consents` | согласия с версией и отзывом (`granted_at`, `revoked_at`) |
+| `member_registrations` | заявки кассира на регистрацию участника (ADR 0024): `tenant_id`, `store_id`, `employee_id`, `phone` (`7XXXXXXXXXX`), ФИО (nullable), `status` (`pending_verification`/`confirmed`/`cancelled`/`expired`), `member_id` (карточка, созданная при подтверждении), `expires_at` (TTL 15 мин), `cancel_reason`. Partial unique `member_registrations_active_phone_key` — одна активная заявка на `(tenant_id, phone)` |
 
 ### Учётная_core (ledger)
 
@@ -85,7 +88,7 @@ erDiagram
 | `ledger_entries` | append-only проводки: `entry_type` (accrual/redemption/refund/adjustment/expire/import_opening), `points` (целое со знаком ≠ 0), `balance_before`, `balance_after` + CHECK `balance_after = balance_before + points`, `store_id`, `employee_id`, `source`, `idempotency_key` (уникальный partial), `related_entry_id` (компенсация), `reason` (для adjustment), `rule_snapshot` jsonb (версия правила на момент применения), ссылки на purchase/redemption_request |
 | `redemption_requests` | заявки на списание: `account_id`, `store_id`, `employee_id`, `purchase_amount_minor`, `points_requested`, `basket` jsonb (позиции для проверки мин. цен), `min_price_cap_points` (зафиксированный потолок, ADR 0008), `status` (pending_verification/confirmed/cancelled/expired/rejected), `expires_at`, `idempotency_key`, `purchase_id` (ссылка назад на покупку продажи РМК — для возврата списанных баллов, этап H) |
 | `purchase_refunds` | акты возврата по чеку (этап H): `purchase_id`, `amount_minor`, `points_reversed` (откат начисления), `points_returned` (возврат списанных), `lines` jsonb (возвращённые позиции), `reason`; из сумм строки считаются допустимые остатки возврата |
-| `verification_challenges` | коды подтверждения: `redemption_request_id`, `channel`, `member_identity_id`, `code_hash` (только хеш!), `attempts_used`/`max_attempts`, `expires_at`, `consumed_at`; partial unique «один активный код на заявку» |
+| `verification_challenges` | коды подтверждения (ADR 0024 — два скоупа): `purpose` (`redemption`/`registration`), nullable `redemption_request_id` и `registration_request_id` (CHECK-и фиксируют соответствие purpose ↔ заполненному FK), `channel` (`telegram`/`max`/`voice`), nullable `member_identity_id` (мессенджеры) и `phone` (голос; CHECK «voice ⟺ phone NOT NULL ⟺ identity NULL»), `provider_message_id` (id у провайдера, напр. Exolve `call_id`), `code_hash` (только хеш!), `attempts_used`/`max_attempts`, `expires_at`, `consumed_at`; partial unique «один активный код на скоуп» для обоих скоупов |
 | `verification_attempts` | журнал попыток (ok/wrong_code/expired/no_attempts/cancelled + ip) |
 | `member_period_stats` | траты месяца (ADR 0006): PK (member, период 'YYYY-MM'), `spend_minor bigint` — только денежная часть покупок; инкремент в транзакции проводки accrue |
 | `point_lots` | партии баллов со сроком годности (ADR 0007): `source_entry_id` (проводка-источник; NULL только у backfill), `earned_period`, `expires_at` (конец месяца M+2), `original_points`/`remaining_points`, `status` active/expired, `expired_entry_id`. Инвариант: `balance_points = Σ remaining_points` активных партий. Partial-индексы: FIFO-выборка `(account_id, expires_at) WHERE remaining > 0 AND active` и скан sweeper'а `expires_at WHERE remaining > 0 AND active` |

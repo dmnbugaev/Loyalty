@@ -66,6 +66,13 @@ MOYSKLAD_WEBHOOK_URL_BASE_PROHOOK=https://loyalty.прохук.рф, PORT=3100
 (приложение читает именно `PORT` — src/main.ts; nginx проксирует на
 127.0.0.1:3100, health-check в post-receive тоже берёт `PORT`).
 
+Голосовой OTP-канал (ADR 0024): `EXOLVE_API_KEY` (API-ключ приложения из
+личного кабинета МТС Exolve), `EXOLVE_SOURCE_NUMBER` (арендованный номер
+отправителя, `7XXXXXXXXXX`). Пустые значения отключают звонки — при попытке
+доставки код голосом будет ошибка в `otp.lastError`. Опционально:
+`EXOLVE_VOICE`, `EXOLVE_SPEED`, `EXOLVE_CALLS_PER_PHONE_PER_HOUR` (лимит
+платных звонков на телефон в час, по умолчанию 5).
+
 POSTGRES_PORT (порт docker-PG на 127.0.0.1) должен быть свободен на хосте —
 на vapeserver 5432 может быть занят чужим PostgreSQL — и совпадать с портом
 в DATABASE_URL. Проверка до bootstrap: `ss -ltn | grep 5432`.

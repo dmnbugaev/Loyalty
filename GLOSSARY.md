@@ -129,8 +129,18 @@ _Avoid_: loyalty system, project
 _Avoid_: order, hold
 
 **Verification Code** (код подтверждения):
-Одноразовый код, доставляемый Member через мессенджер для подтверждения Redemption Request.
+Одноразовый код, доставляемый Member по каскаду каналов — Telegram, затем MAX, затем голосовой звонок (ADR 0024) — для подтверждения Redemption Request или Registration Request.
 _Avoid_: OTP, password, pin
+
+**Voice OTP** (звонок с кодом):
+Канал доставки кода голосом: исходящий звонок через МТС Exolve, синтез речи проговаривает код дважды. Используется, когда у Member нет привязанного мессенджера, и для Registration Request (ADR 0024).
+_Avoid_: voice message, robocall, звонок-секретарь
+
+### Регистрация
+
+**Registration Request** (заявка на регистрацию):
+Заявка кассира на создание карточки Member: телефон подтверждается Voice OTP, карточка создаётся только после ввода кода (ADR 0024). Одна активная заявка на телефон сети, TTL 15 минут.
+_Avoid_: draft member, lead
 
 ### Акции
 
