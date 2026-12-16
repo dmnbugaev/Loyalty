@@ -146,9 +146,9 @@ describe('stackDiscountPercent — targeted percents', () => {
 
 describe('positionPercentDiscount', () => {
   const selections = [
-    { kind: 'percent' as const, percent: 50, targetExternalIds: ['cart'] },
-    { kind: 'percent' as const, percent: 10, targetExternalIds: null },
-    { kind: 'fixed' as const, percent: 0, amountMinor: 500, targetExternalIds: ['cart'] },
+    { id: 'p1', title: 't', version: 1, kind: 'percent' as const, percent: 50, amountMinor: 0, targetExternalIds: ['cart'] },
+    { id: 'p2', title: 't', version: 1, kind: 'percent' as const, percent: 10, amountMinor: 0, targetExternalIds: null },
+    { id: 'f1', title: 't', version: 1, kind: 'fixed' as const, percent: 0, amountMinor: 500, targetExternalIds: ['cart'] },
   ];
 
   it('sums targeted percent promotions matching the product', () => {

@@ -33,10 +33,10 @@ function fakeSelectDb(results: Row[][]) {
 
 describe('allocateRedemptionDiscount', () => {
   const positions: RedeemablePosition[] = [
-    { positionId: 'p1', assortmentId: 'a1', priceMinor: 10000, currentMinor: 10000, minPriceMinor: 8000 },
-    { positionId: 'p2', assortmentId: 'a2', priceMinor: 5000, currentMinor: 5000, minPriceMinor: 4000 },
+    { positionId: 'p1', assortmentId: 'a1', priceMinor: 10000, currentMinor: 10000, minPriceMinor: 8000, quantity: 1 },
+    { positionId: 'p2', assortmentId: 'a2', priceMinor: 5000, currentMinor: 5000, minPriceMinor: 4000, quantity: 2 },
     // no known minimum price — not discountable (ADR 0008)
-    { positionId: 'p3', assortmentId: 'a3', priceMinor: 9000, currentMinor: 9000, minPriceMinor: null },
+    { positionId: 'p3', assortmentId: 'a3', priceMinor: 9000, currentMinor: 9000, minPriceMinor: null, quantity: 1 },
   ];
 
   it('absorbs from the largest headroom first', () => {

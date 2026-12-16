@@ -43,6 +43,8 @@ export interface RedeemablePosition {
   currentMinor: number;
   /** MoySklad minimum price for the product, kopecks; null = not discountable. */
   minPriceMinor: number | null;
+  /** Units on the position (the discount is per position, the sum per unit). */
+  quantity: number;
 }
 
 /**
@@ -259,6 +261,7 @@ export class MoyskladRedemptionService {
             priceMinor,
             currentMinor,
             minPriceMinor,
+            quantity: Math.max(1, Math.round(Number(position.quantity ?? 1))),
           },
         ];
       });
@@ -309,6 +312,20 @@ export class MoyskladRedemptionService {
 
       const fresh = await this.moysklad.saleDocumentById(tenant.slug, entity, docId);
       if (!fresh) throw new Error('sale document disappeared after redemption patch');
+      // The expected total comes from OUR allocation (target price × units) —
+      // deterministic. The document re-read above is kept for the audit, but
+      // MUST NOT feed the accrual: MoySklad answers the patch immediately and
+      // its `sum` can still be the pre-discount value for a while (observed
+      // live 16.12) — accruing on it charges cashback on money the member
+      // never paid.
+      const qtyById = new Map(
+        redeemable.map((position) => [position.positionId, position.quantity]),
+      );
+      const expectedSumMinor = [...allocation].reduce(
+        (sum, [positionId, afterMinor]) =>
+          sum + afterMinor * (qtyById.get(positionId) ?? 1),
+        0,
+      );
       const updatedSumMinor = Math.round(Number(fresh.sum ?? 0));
       if (!Number.isFinite(updatedSumMinor) || updatedSumMinor <= 0) {
         throw new Error('sale document total is unavailable after redemption patch');
@@ -340,6 +357,7 @@ export class MoyskladRedemptionService {
           discountMinor,
           patchedCount: allocation.size,
           updatedSumMinor,
+          expectedSumMinor,
           positions: positionsDetail,
         },
       });
@@ -353,7 +371,7 @@ export class MoyskladRedemptionService {
         redemptionRequestId: candidate.id,
         patchedCount: allocation.size,
         discountMinor,
-        updatedSumMinor,
+        updatedSumMinor: expectedSumMinor,
         note: `redemption discount on ${allocation.size} positions`,
       };
     } catch (error) {
