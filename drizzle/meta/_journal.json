@@ -120,6 +120,13 @@
       "when": 1797355598336,
       "tag": "0016_whole_doctor_doom",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797411439920,
+      "tag": "0017_narrow_energizer",
+      "breakpoints": true
     }
   ]
 }

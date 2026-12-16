@@ -188,7 +188,7 @@ export const members = pgTable(
     check('members_status', sql`${t.status} in ('active', 'blocked')`),
     check(
       'members_source',
-      sql`${t.source} in ('miniapp_telegram', 'miniapp_max', 'website', 'admin_panel', 'import_teyca', 'import_moysklad', 'manual')`,
+      sql`${t.source} in ('miniapp_telegram', 'miniapp_max', 'website', 'admin_panel', 'cashier_panel', 'import_teyca', 'import_moysklad', 'manual')`,
     ),
   ],
 );
@@ -409,20 +409,81 @@ export const redemptionRequests = pgTable(
   ],
 );
 
-export const memberIdentityColumn = () =>
-  uuid()
-    .notNull()
-    .references(() => memberIdentities.id, { onDelete: 'restrict' });
+/**
+ * Cashier-initiated member registration: the cashier enters the client's
+ * phone, the client confirms it with an OTP spoken over a voice call (ADR
+ * 0024). The member card itself is created only when the code is confirmed.
+ */
+export const memberRegistrations = pgTable(
+  'member_registrations',
+  {
+    id: id(),
+    tenantId: uuid()
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'restrict' }),
+    storeId: uuid()
+      .notNull()
+      .references(() => stores.id, { onDelete: 'restrict' }),
+    employeeId: uuid()
+      .notNull()
+      .references(() => employees.id, { onDelete: 'restrict' }),
+    /** Normalized phone: 7XXXXXXXXXX — the OTP voice-call destination. */
+    phone: text().notNull(),
+    lastName: text(),
+    firstName: text(),
+    middleName: text(),
+    status: text().notNull().default('pending_verification'),
+    /** The member card created on confirmation (restrict: keep the link). */
+    memberId: uuid().references(() => members.id, { onDelete: 'restrict' }),
+    expiresAt: timestamp({ withTimezone: true, mode: 'date' }).notNull(),
+    cancelReason: text(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex('member_registrations_active_phone_key')
+      .on(t.tenantId, t.phone)
+      .where(sql`status = 'pending_verification'`),
+    index('member_registrations_status_expires_idx').on(t.status, t.expiresAt),
+    index('member_registrations_tenant_idx').on(t.tenantId, t.createdAt),
+    check(
+      'member_registrations_status',
+      sql`${t.status} in ('pending_verification', 'confirmed', 'cancelled', 'expired')`,
+    ),
+    check(
+      'member_registrations_phone_format',
+      sql`${t.phone} ~ '^7[0-9]{10}$'`,
+    ),
+    check(
+      'member_registrations_confirmed_member',
+      sql`${t.status} <> 'confirmed' or ${t.memberId} is not null`,
+    ),
+  ],
+);
 
 export const verificationChallenges = pgTable(
   'verification_challenges',
   {
     id: id(),
-    redemptionRequestId: uuid()
-      .notNull()
-      .references(() => redemptionRequests.id, { onDelete: 'cascade' }),
+    /** Redemption OTP scope; null for registration OTPs. */
+    redemptionRequestId: uuid().references(() => redemptionRequests.id, {
+      onDelete: 'cascade',
+    }),
+    /** Cashier registration OTP scope; null for redemption OTPs. */
+    registrationRequestId: uuid().references(() => memberRegistrations.id, {
+      onDelete: 'cascade',
+    }),
+    /** What the code protects; must agree with which scope FK is set. */
+    purpose: text().notNull().default('redemption'),
     channel: text().notNull(),
-    memberIdentityId: memberIdentityColumn(),
+    /** Messenger delivery target; null for the voice channel. */
+    memberIdentityId: uuid().references(() => memberIdentities.id, {
+      onDelete: 'restrict',
+    }),
+    /** Voice channel destination (7XXXXXXXXXX); null for messenger channels. */
+    phone: text(),
+    /** Provider message id (e.g. Exolve call_id), set on successful delivery. */
+    providerMessageId: text(),
     /** HMAC-SHA256 of the code — used for verification. */
     codeHash: text().notNull(),
     /**
@@ -444,14 +505,35 @@ export const verificationChallenges = pgTable(
     uniqueIndex('verification_challenges_active_key')
       .on(t.redemptionRequestId)
       .where(sql`consumed_at is null`),
+    uniqueIndex('verification_challenges_registration_active_key')
+      .on(t.registrationRequestId)
+      .where(sql`consumed_at is null and registration_request_id is not null`),
     index('verification_challenges_expires_idx').on(t.expiresAt),
     check(
       'verification_challenges_channel',
-      sql`${t.channel} in ('telegram', 'max')`,
+      sql`${t.channel} in ('telegram', 'max', 'voice')`,
+    ),
+    check(
+      'verification_challenges_purpose',
+      sql`${t.purpose} in ('redemption', 'registration')`,
     ),
     check(
       'verification_challenges_attempts',
       sql`${t.attemptsUsed} >= 0 and ${t.maxAttempts} between 1 and 20`,
+    ),
+    check(
+      'verification_challenges_scope',
+      sql`(${t.purpose} = 'redemption' and ${t.redemptionRequestId} is not null and ${t.registrationRequestId} is null)
+        or (${t.purpose} = 'registration' and ${t.registrationRequestId} is not null and ${t.redemptionRequestId} is null)`,
+    ),
+    check(
+      'verification_challenges_target',
+      sql`(${t.channel} = 'voice' and ${t.memberIdentityId} is null and ${t.phone} is not null)
+        or (${t.channel} in ('telegram', 'max') and ${t.memberIdentityId} is not null and ${t.phone} is null)`,
+    ),
+    check(
+      'verification_challenges_phone_format',
+      sql`${t.phone} is null or ${t.phone} ~ '^7[0-9]{10}$'`,
     ),
   ],
 );
