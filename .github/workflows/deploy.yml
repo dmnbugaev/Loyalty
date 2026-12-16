@@ -85,6 +85,8 @@ jobs:
 
       - name: Live verify Лоя↔МойСклад (test member, self-cleaning)
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.live_verify == 'true'
+        env:
+          LV_PHONE: '79000000012'
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
             "cd /var/www/Loyalty && node --env-file=.env scripts/live-verify-xros.mjs"
