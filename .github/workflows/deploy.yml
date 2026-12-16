@@ -24,6 +24,11 @@ on:
         required: false
         default: false
         type: boolean
+      live_verify:
+        description: Run the one-off Лоя↔МойСклад live verification script (test member, self-cleaning)
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: deploy-production
@@ -77,3 +82,9 @@ jobs:
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
             "cd /var/www/Loyalty && node --env-file=.env scripts/list-moysklad-stores.mjs"
+
+      - name: Live verify Лоя↔МойСклад (test member, self-cleaning)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.live_verify == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/live-verify-xros.mjs"
