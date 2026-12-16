@@ -325,7 +325,7 @@ describe('MoyskladWebhookService sale-before-member ordering', () => {
       bonusProgram: { meta: { href: 'x' } },
     };
     const db = fakeSelectDb([
-      [{ id: 'store-1' }], // store resolves
+      [{ id: 'store-1', status: 'active' }], // store resolves
       [], // member not linked yet
       [{ id: 'm1' }], // retry after the inline counterparty sync
       [{ id: 'a1' }], // account
@@ -362,7 +362,7 @@ describe('MoyskladWebhookService sale-before-member ordering', () => {
       actualMobilePhone: '+7 927 000-00-01',
       // no bonusProgram — not a program member
     };
-    const db = fakeSelectDb([[{ id: 'store-1' }], [], []]);
+    const db = fakeSelectDb([[{ id: 'store-1', status: 'active' }], [], []]);
     const deps = webhookDeps(counterparty);
     const service = makeWebhookService(db, deps);
 
@@ -378,7 +378,7 @@ describe('MoyskladWebhookService sale-before-member ordering', () => {
   });
 
   it('a counterparty that disappeared from MoySklad keeps the sale skipped', async () => {
-    const db = fakeSelectDb([[{ id: 'store-1' }], [], []]);
+    const db = fakeSelectDb([[{ id: 'store-1', status: 'active' }], [], []]);
     const deps = webhookDeps(null);
     const service = makeWebhookService(db, deps);
 
@@ -395,7 +395,7 @@ describe('MoyskladWebhookService sale-before-member ordering', () => {
 
   it('a confirmed redemption is bound to the receipt accrual (ADR 0027)', async () => {
     const db = fakeSelectDb([
-      [{ id: 'store-1' }], // store resolves
+      [{ id: 'store-1', status: 'active' }], // store resolves
       [{ id: 'm1' }], // member already linked
       [{ id: 'a1' }], // account
     ]);
@@ -426,9 +426,29 @@ describe('MoyskladWebhookService sale-before-member ordering', () => {
     );
   });
 
+  it('a sale on a closed store is a terminal skip, not a retry', async () => {
+    const db = fakeSelectDb([
+      [{ id: 'store-1', status: 'closed' }], // РЦ / warehouse
+    ]);
+    const deps = webhookDeps(null);
+    const service = makeWebhookService(db, deps);
+
+    const outcome = await service.syncSaleDoc(
+      { id: 't1', slug: 'bunker' },
+      'retaildemand',
+      saleDoc() as never,
+    );
+
+    expect(outcome).toContain('store is closed');
+    // A permanently failing row would deadlock the poller cursor: the skip
+    // must not reach the ledger or schedule anything.
+    expect(deps.ledger.accrue).not.toHaveBeenCalled();
+    expect(deps.outbox.enqueue).not.toHaveBeenCalled();
+  });
+
   it('a failing redemption patch defers the accrual for retry', async () => {
     const db = fakeSelectDb([
-      [{ id: 'store-1' }],
+      [{ id: 'store-1', status: 'active' }],
       [{ id: 'm1' }],
       [{ id: 'a1' }],
     ]);
@@ -474,7 +494,7 @@ describe('MoyskladWebhookService retryable outcomes', () => {
 
   it('member without an account is retryable — throws instead of a silent skip', async () => {
     const db = fakeSelectDb([
-      [{ id: 'store-1' }],
+      [{ id: 'store-1', status: 'active' }],
       [{ id: 'm1' }], // member resolved
       [], // …but has no account yet (unfinished backfill / drift)
     ]);
@@ -499,7 +519,7 @@ describe('MoyskladWebhookService retryable outcomes', () => {
       bonusProgram: { meta: { href: 'x' } },
     };
     const db = fakeSelectDb([
-      [{ id: 'store-1' }],
+      [{ id: 'store-1', status: 'active' }],
       [], // member not linked
       [], // still not linked after the inline sync (link race / duplicate)
     ]);

@@ -343,7 +343,7 @@ export class MoyskladWebhookService implements OnModuleInit {
     const storeUuid = uuidFromHref(doc.store?.meta?.href);
     if (!storeUuid) return 'skipped (no store on the document)';
     const [store] = await this.db
-      .select({ id: stores.id })
+      .select({ id: stores.id, status: stores.status })
       .from(stores)
       .where(
         and(eq(stores.tenantId, tenant.id), eq(stores.externalId, storeUuid)),
@@ -355,6 +355,13 @@ export class MoyskladWebhookService implements OnModuleInit {
       throw new RetryableSyncError(
         `sync ${tenant.slug}: store ${storeUuid} not mapped to Loya`,
       );
+    }
+    if (store.status !== 'active') {
+      // Закрытый склад (РЦ, «Брак», «САМОВЫВОЗ»…) — не розничная точка, по
+      // политике начислений там нет (ADR 0027-хвост): терминальный skip.
+      // Ретрай здесь — дедлок курсора poller'а: окно не двигается, пока в
+      // нём есть вечно падающий документ.
+      return 'skipped (store is closed — internal warehouse sales do not accrue)';
     }
 
     const agentUuid = uuidFromHref(doc.agent?.meta?.href);
