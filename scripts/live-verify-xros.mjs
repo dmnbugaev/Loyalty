@@ -99,6 +99,7 @@ try {
     await sql`delete from accounts where member_id = ${existing.id}`;
     await sql`delete from members where id = ${existing.id}`;
   }
+  let msCounterpartyId = null;
   const madeCp = await ms("POST", "/entity/counterparty", {
     name: "Тестов Интеграционный (live-verify)",
     phone: `+${PHONE.slice(0, 1)} (${PHONE.slice(1, 4)}) ${PHONE.slice(4, 7)}-${PHONE.slice(7, 9)}-${PHONE.slice(9)}`,
