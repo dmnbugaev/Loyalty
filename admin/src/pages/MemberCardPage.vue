@@ -6,7 +6,7 @@ import AppLayout from "../components/AppLayout.vue";
 import AppIcon from "../components/AppIcon.vue";
 import Drawer from "../components/ui/Drawer.vue";
 import { api, downloadFile } from "../api.js";
-import { auth, FULL_ACCESS_ROLES } from "../auth.js";
+import { auth, FULL_ACCESS_ROLES, HISTORY_ROLES } from "../auth.js";
 
 interface Entry {
   id: string;
@@ -20,7 +20,7 @@ interface Entry {
 interface Card {
   member: {
     id: string;
-    phone: string;
+    phone: string | null;
     cardNumber: number | null;
     lastName: string | null;
     firstName: string | null;
@@ -28,6 +28,7 @@ interface Card {
     birthDate: string | null;
     status: string;
     createdAt: string;
+    anonymizedAt: string | null;
   };
   account: { id: string; balancePoints: number; status: string };
   identities: { provider: string; verifiedAt: string }[];
@@ -217,6 +218,8 @@ async function printMemberCard(): Promise<void> {
 
 function memberName(): string {
   if (!card.value) return "Покупатель";
+  // Anonymized clients carry no name any more (ADR 0025).
+  if (card.value.member.anonymizedAt) return "Удалённый клиент";
   const c = card.value.member;
   return [c.lastName, c.firstName, c.middleName].filter(Boolean).join(" ") || "Покупатель";
 }
@@ -225,6 +228,25 @@ const canManage = () =>
   auth.user !== null && FULL_ACCESS_ROLES.includes(auth.user.role);
 const canExport = () =>
   auth.user !== null && FULL_ACCESS_ROLES.includes(auth.user.role);
+/** Deleting (anonymizing) a client is audit-roles only (ADR 0025). */
+const canDelete = () =>
+  auth.user !== null && HISTORY_ROLES.includes(auth.user.role);
+
+async function anonymize(): Promise<void> {
+  if (!card.value) return;
+  const confirmed = window.confirm(
+    "Удалить клиента? Телефон, имя и привязки мессенджеров будут стёрты " +
+      "безвозвратно. Баланс и история операций сохранятся в учёте.",
+  );
+  if (!confirmed) return;
+  actionError.value = "";
+  try {
+    await api.del(`/v1/members/${props.id}`);
+    void router.push("/members");
+  } catch (e) {
+    actionError.value = e instanceof Error ? e.message : "Ошибка удаления";
+  }
+}
 </script>
 
 <template>
@@ -243,12 +265,13 @@ const canExport = () =>
         <div>
           <h1 style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
             {{ memberName() }}
-            <span v-if="card" class="chip" :class="card.member.status">
+            <span v-if="card?.member.anonymizedAt" class="chip archived">анонимизирован</span>
+            <span v-else-if="card" class="chip" :class="card.member.status">
               {{ card.member.status === "active" ? "активен" : "заблокирован" }}
             </span>
           </h1>
           <p>
-            <span class="mono">{{ card?.member.phone }}</span>
+            <span class="mono">{{ card?.member.phone ?? "—" }}</span>
             <template v-if="card"> · с {{ fmtDate(card.member.createdAt) }}</template>
           </p>
         </div>
@@ -514,41 +537,74 @@ const canExport = () =>
 
       <!-- Действия -->
       <div v-else-if="tab === 'actions'" class="split-2">
-        <div class="panel">
+        <div v-if="card.member.anonymizedAt" class="panel">
           <div class="panel-head">
             <div>
-              <h2>Блокировка счёта</h2>
-              <p>заблокированный счёт не участвует в начислениях и списаниях</p>
+              <h2>Клиент удалён</h2>
+              <p>личные данные стёрты, история операций сохранена (ADR 0025)</p>
             </div>
           </div>
-          <div v-if="actionError" class="error-note">{{ actionError }}</div>
-          <div v-if="actionNote" class="ok-note"><AppIcon name="check" :size="15" />{{ actionNote }}</div>
-          <button v-if="card.member.status === 'active'" type="button" class="danger" @click="toggleStatus">
-            <AppIcon name="lock" :size="15" />
-            Заблокировать счёт
-          </button>
-          <button v-else type="button" @click="toggleStatus">Разблокировать счёт</button>
+          <p class="muted" style="margin: 0; font-size: 13px;">
+            Балансовые операции по анонимизированному клиенту недоступны. Найти
+            карточку снова можно по номеру карты.
+          </p>
         </div>
 
-        <form class="panel" @submit.prevent="adjust">
-          <div class="panel-head">
-            <div>
-              <h2>Корректировка баланса</h2>
-              <p>проводится с причиной — попадает в журнал</p>
+        <template v-else>
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Блокировка счёта</h2>
+                <p>заблокированный счёт не участвует в начислениях и списаниях</p>
+              </div>
             </div>
+            <div v-if="actionError" class="error-note">{{ actionError }}</div>
+            <div v-if="actionNote" class="ok-note"><AppIcon name="check" :size="15" />{{ actionNote }}</div>
+            <button v-if="card.member.status === 'active'" type="button" class="danger" @click="toggleStatus">
+              <AppIcon name="lock" :size="15" />
+              Заблокировать счёт
+            </button>
+            <button v-else type="button" @click="toggleStatus">Разблокировать счёт</button>
           </div>
-          <div class="grid-2">
-            <div class="field">
-              <label for="adj-points">Баллы, ±</label>
-              <input id="adj-points" v-model="adjustPoints" placeholder="Например, 5 или -3" />
+
+          <form class="panel" @submit.prevent="adjust">
+            <div class="panel-head">
+              <div>
+                <h2>Корректировка баланса</h2>
+                <p>проводится с причиной — попадает в журнал</p>
+              </div>
             </div>
-            <div class="field">
-              <label for="adj-reason">Причина (обязательна)</label>
-              <input id="adj-reason" v-model="adjustReason" placeholder="Почему корректируем" />
+            <div class="grid-2">
+              <div class="field">
+                <label for="adj-points">Баллы, ±</label>
+                <input id="adj-points" v-model="adjustPoints" placeholder="Например, 5 или -3" />
+              </div>
+              <div class="field">
+                <label for="adj-reason">Причина (обязательна)</label>
+                <input id="adj-reason" v-model="adjustReason" placeholder="Почему корректируем" />
+              </div>
             </div>
+            <button type="submit" :disabled="!adjustPoints || !adjustReason">Провести корректировку</button>
+          </form>
+
+          <div v-if="canDelete()" class="panel" style="grid-column: 1 / -1;">
+            <div class="panel-head">
+              <div>
+                <h2>Удаление клиента</h2>
+                <p>стирает личные данные, сохраняет историю операций (ADR 0025)</p>
+              </div>
+            </div>
+            <p class="muted" style="margin: 0 0 12px; font-size: 13px;">
+              Телефон, ФИО, дата рождения и привязки мессенджеров будут стёрты
+              безвозвратно; баланс и журнал останутся. Если нужно обнулить
+              баланс — сначала проведите корректировку выше.
+            </p>
+            <button type="button" class="danger" @click="anonymize">
+              <AppIcon name="alert" :size="15" />
+              Удалить (анонимизировать)
+            </button>
           </div>
-          <button type="submit" :disabled="!adjustPoints || !adjustReason">Провести корректировку</button>
-        </form>
+        </template>
       </div>
     </template>
 
@@ -566,7 +622,7 @@ const canExport = () =>
             {{ card.member.cardNumber ?? "—" }}
           </div>
           <p class="muted" style="margin: 6px 0 0; font-size: 13px;">
-            {{ memberName() }} · {{ card.member.phone }}
+            {{ memberName() }} · {{ card.member.phone ?? "—" }}
           </p>
         </div>
         <p class="muted" style="margin: 0; font-size: 13px; text-align: center;">

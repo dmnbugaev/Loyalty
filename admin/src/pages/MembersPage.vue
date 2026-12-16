@@ -3,18 +3,23 @@ import { onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import AppLayout from '../components/AppLayout.vue';
 import AppIcon from '../components/AppIcon.vue';
+import RowActionsMenu, {
+  type RowActionItem,
+} from '../components/pages/RowActionsMenu.vue';
+import Drawer from '../components/ui/Drawer.vue';
 import { api, downloadFile } from '../api.js';
-import { auth, FULL_ACCESS_ROLES } from '../auth.js';
+import { auth, FULL_ACCESS_ROLES, HISTORY_ROLES } from '../auth.js';
 
 interface Member {
   id: string;
-  phone: string;
+  phone: string | null;
   cardNumber: number | null;
   lastName: string | null;
   firstName: string | null;
   status: string;
   source: string;
   createdAt: string;
+  anonymizedAt: string | null;
   balancePoints: number;
   cashbackPercent: number | null;
   purchasesCount: number;
@@ -103,6 +108,117 @@ function toggleColumn(key: string): void {
 const canExport = () =>
   auth.user !== null && FULL_ACCESS_ROLES.includes(auth.user.role);
 
+/** Row actions (adjust/block) are full-access; delete is audit-roles only. */
+const canManage = () =>
+  auth.user !== null && FULL_ACCESS_ROLES.includes(auth.user.role);
+const canDelete = () =>
+  auth.user !== null && HISTORY_ROLES.includes(auth.user.role);
+
+const rowBusy = ref(false);
+const rowError = ref('');
+
+/** Secondary row actions, folded into the «…» menu (PromotionsPage pattern). */
+function menuItems(member: Member): RowActionItem[] {
+  if (!canManage()) return [];
+  // An anonymized client is dead: nothing left to adjust, block or delete.
+  if (member.anonymizedAt)
+    return [{ key: 'open', label: 'Открыть карточку' }];
+  const items: RowActionItem[] = [
+    { key: 'open', label: 'Открыть карточку' },
+    { key: 'adjust', label: 'Начислить / списать баллы' },
+    {
+      key: 'status',
+      label: member.status === 'active' ? 'Заблокировать' : 'Разблокировать',
+    },
+  ];
+  if (canDelete()) items.push({ key: 'delete', label: 'Удалить клиента' });
+  return items.map((item) => ({ ...item, disabled: rowBusy.value }));
+}
+
+async function runAction(member: Member, key: string): Promise<void> {
+  if (key === 'open') {
+    void router.push(`/members/${member.id}`);
+    return;
+  }
+  if (key === 'adjust') {
+    adjustMember.value = member;
+    adjustPoints.value = '';
+    adjustReason.value = '';
+    adjustError.value = '';
+    return;
+  }
+  if (key === 'status') {
+    rowBusy.value = true;
+    rowError.value = '';
+    try {
+      await api.patch(`/v1/members/${member.id}/status`, {
+        status: member.status === 'active' ? 'blocked' : 'active',
+      });
+      await refresh(member);
+    } catch (e) {
+      rowError.value = e instanceof Error ? e.message : 'Ошибка смены статуса';
+    } finally {
+      rowBusy.value = false;
+    }
+    return;
+  }
+  if (key === 'delete') {
+    const confirmed = window.confirm(
+      `Удалить клиента ${displayedName(member)}? ` +
+        'Телефон, имя и привязки мессенджеров будут стёрты безвозвратно. ' +
+        'Баланс и история операций сохранятся в учёте.',
+    );
+    if (!confirmed) return;
+    rowBusy.value = true;
+    rowError.value = '';
+    try {
+      await api.del(`/v1/members/${member.id}`);
+      if (selected.value?.member.id === member.id) selected.value = null;
+      await load();
+    } catch (e) {
+      rowError.value = e instanceof Error ? e.message : 'Ошибка удаления';
+    } finally {
+      rowBusy.value = false;
+    }
+  }
+}
+
+/** Reload the list and, when the row is shown in the inspector, refresh it. */
+async function refresh(member: Member): Promise<void> {
+  await load();
+  if (selected.value?.member.id === member.id) await select(member);
+}
+
+/* -------------------------------------------------------------- */
+/* Quick points adjustment from the list (Drawer)                  */
+/* -------------------------------------------------------------- */
+
+const adjustMember = ref<Member | null>(null);
+const adjustPoints = ref('');
+const adjustReason = ref('');
+const adjustBusy = ref(false);
+const adjustError = ref('');
+
+async function submitAdjust(): Promise<void> {
+  if (!adjustMember.value || !adjustPoints.value || !adjustReason.value) return;
+  adjustBusy.value = true;
+  adjustError.value = '';
+  try {
+    await api.post('/v1/ops/adjustments', {
+      memberId: adjustMember.value.id,
+      points: Number(adjustPoints.value),
+      reason: adjustReason.value,
+    });
+    const adjusted = adjustMember.value;
+    adjustMember.value = null;
+    await refresh(adjusted);
+  } catch (e) {
+    adjustError.value = e instanceof Error ? e.message : 'Ошибка корректировки';
+  } finally {
+    adjustBusy.value = false;
+  }
+}
+
 async function exportMembers(): Promise<void> {
   exportBusy.value = true;
   try {
@@ -171,6 +287,18 @@ function memberName(member: {
   );
 }
 
+/** Anonymized clients carry no name or phone any more (ADR 0025). */
+function displayedName(member: Member): string {
+  return member.anonymizedAt ? 'Удалённый клиент' : memberName(member);
+}
+
+function statusChip(member: Member): { label: string; kind: string } {
+  if (member.anonymizedAt) return { label: 'анонимизирован', kind: 'archived' };
+  return member.status === 'active'
+    ? { label: 'активен', kind: 'active' }
+    : { label: 'заблокирован', kind: 'blocked' };
+}
+
 function totalPages(): number {
   return Math.max(1, Math.ceil(total.value / 25));
 }
@@ -188,6 +316,10 @@ function totalPages(): number {
     <div v-if="error" class="error-note" role="alert">
       <AppIcon name="alert" :size="15" />
       {{ error }}
+    </div>
+    <div v-if="rowError" class="error-note" role="alert">
+      <AppIcon name="alert" :size="15" />
+      {{ rowError }}
     </div>
 
     <div class="split">
@@ -318,6 +450,7 @@ function totalPages(): number {
                 <th v-if="columns.status">Статус</th>
                 <th v-if="columns.source">Источник</th>
                 <th v-if="columns.createdAt">С нами с</th>
+                <th v-if="canManage()" class="actions-head"></th>
               </tr>
             </thead>
             <tbody>
@@ -330,8 +463,10 @@ function totalPages(): number {
                 @keydown.enter="select(member)"
                 tabindex="0"
               >
-                <td v-if="columns.phone" class="mono">{{ member.phone }}</td>
-                <td v-if="columns.name">{{ memberName(member) }}</td>
+                <td v-if="columns.phone" class="mono">
+                  {{ member.phone ?? '—' }}
+                </td>
+                <td v-if="columns.name">{{ displayedName(member) }}</td>
                 <td v-if="columns.card" class="mono">
                   {{ member.cardNumber ?? '—' }}
                 </td>
@@ -355,17 +490,28 @@ function totalPages(): number {
                   <span v-else>—</span>
                 </td>
                 <td v-if="columns.status">
-                  <span class="chip" :class="member.status">
-                    {{
-                      member.status === 'active' ? 'активен' : 'заблокирован'
-                    }}
-                  </span>
+                  <span class="chip" :class="statusChip(member).kind">{{
+                    statusChip(member).label
+                  }}</span>
                 </td>
                 <td v-if="columns.source" class="muted">
                   {{ SOURCE_LABELS[member.source] ?? member.source }}
                 </td>
                 <td v-if="columns.createdAt" class="muted">
                   {{ fmtDate(member.createdAt) }}
+                </td>
+                <td
+                  v-if="canManage()"
+                  class="actions-cell"
+                  @click.stop
+                  @keydown.enter.stop
+                >
+                  <RowActionsMenu
+                    v-if="menuItems(member).length"
+                    :items="menuItems(member)"
+                    :label="`Действия с клиентом ${displayedName(member)}`"
+                    @select="(key) => runAction(member, key)"
+                  />
                 </td>
               </tr>
             </tbody>
@@ -423,12 +569,12 @@ function totalPages(): number {
             "
           >
             <span class="avatar" aria-hidden="true">
-              {{ (memberName(selected.member)[0] ?? '?').toUpperCase() }}
+              {{ (displayedName(selected.member)[0] ?? '?').toUpperCase() }}
             </span>
             <div style="min-width: 0">
-              <b style="font-size: 15px">{{ memberName(selected.member) }}</b>
+              <b style="font-size: 15px">{{ displayedName(selected.member) }}</b>
               <div class="mono muted" style="font-size: 12.5px">
-                {{ selected.member.phone }}
+                {{ selected.member.phone ?? '—' }}
               </div>
             </div>
           </div>
@@ -438,22 +584,16 @@ function totalPages(): number {
           </div>
           <p class="muted" style="margin: 0 0 12px; font-size: 12.5px">
             баллов · счёт
-            {{
-              selected.account.status === 'active' ? 'активен' : 'заблокирован'
-            }}
+            {{ selected.account.status === 'active' ? 'активен' : 'заблокирован' }}
           </p>
 
           <dl style="margin: 0">
             <div class="inspector-row">
               <dt>Статус</dt>
               <dd>
-                <span class="chip" :class="selected.member.status">
-                  {{
-                    selected.member.status === 'active'
-                      ? 'активен'
-                      : 'заблокирован'
-                  }}
-                </span>
+                <span class="chip" :class="statusChip(selected.member).kind">{{
+                  statusChip(selected.member).label
+                }}</span>
               </dd>
             </div>
             <div class="inspector-row">
@@ -507,5 +647,56 @@ function totalPages(): number {
         </template>
       </aside>
     </div>
+
+    <Drawer
+      :open="adjustMember !== null"
+      title="Корректировка баллов"
+      :subtitle="adjustMember ? displayedName(adjustMember) : ''"
+      @close="adjustMember = null"
+    >
+      <form
+        style="display: grid; gap: 12px"
+        @submit.prevent="submitAdjust"
+      >
+        <label class="filter-field">
+          <span>Баллы (минус — списание)</span>
+          <input
+            v-model="adjustPoints"
+            inputmode="numeric"
+            placeholder="Например, 5 или -3"
+            autocomplete="off"
+          />
+        </label>
+        <label class="filter-field">
+          <span>Причина (обязательна)</span>
+          <input
+            v-model="adjustReason"
+            placeholder="Почему корректируем"
+            autocomplete="off"
+          />
+        </label>
+        <p v-if="adjustError" class="error-note" role="alert">
+          <AppIcon name="alert" :size="15" />
+          {{ adjustError }}
+        </p>
+        <div style="display: flex; gap: 10px; justify-content: flex-end">
+          <button
+            type="button"
+            class="ghost"
+            @click="adjustMember = null"
+          >
+            Отмена
+          </button>
+          <button
+            type="submit"
+            :disabled="
+              adjustBusy || !adjustPoints || !adjustReason
+            "
+          >
+            {{ adjustBusy ? 'Проводим…' : 'Провести корректировку' }}
+          </button>
+        </div>
+      </form>
+    </Drawer>
   </AppLayout>
 </template>
