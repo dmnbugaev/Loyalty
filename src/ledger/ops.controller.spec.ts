@@ -3,6 +3,7 @@ import type { AuthenticatedEmployee } from "../auth/decorators/current-employee.
 import type { AuditService } from "../audit/audit.service.js";
 import type { EmployeesService } from "../employees/employees.service.js";
 import type { MoyskladCatalogService } from "../imports/moysklad-catalog.service.js";
+import type { MemberRegistrationsService } from "../members/member-registrations.service.js";
 import type { MembersService } from "../members/members.service.js";
 import type { RateLimitService } from "../auth/rate-limit.service.js";
 import type { VerificationService } from "../verification/verification.service.js";
@@ -34,6 +35,7 @@ function makeController() {
   const controller = new OpsController(
     ledger as unknown as LedgerService,
     membersService as unknown as MembersService,
+    {} as unknown as MemberRegistrationsService,
     {} as unknown as EmployeesService,
     audit as unknown as AuditService,
     {} as unknown as VerificationService,

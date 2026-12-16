@@ -21,6 +21,7 @@ import {
 import { DB, type Db } from "../database/database.module.js";
 import {
   accounts,
+  memberRegistrations,
   memberIdentities,
   members,
   outboxEvents,
@@ -248,6 +249,158 @@ export class VerificationService implements OnModuleInit {
   }
 
   /* ---------------------------------------------------------------- */
+  /* Registration OTP (ADR 0024)                                       */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * First voice code for a cashier registration, created inside the
+   * caller's registration transaction.
+   */
+  async createRegistrationChallengeTx(
+    tx: Db,
+    registrationId: string,
+    phone: string,
+  ) {
+    const challenge = await this.createChallengeTx(tx, registrationId, "registration", {
+      channel: "voice",
+      identityId: null,
+      phone,
+    });
+    await tx.insert(outboxEvents).values({
+      eventType: "otp.send",
+      payload: { challengeId: challenge.id } as Record<string, unknown>,
+    });
+    return challenge;
+  }
+
+  /** Repeated code for a registration: same limits as redemption resends. */
+  async resendRegistrationOtp(
+    registrationId: string,
+    phone: string,
+  ): Promise<{ expiresAt: Date }> {
+    const result = await this.db.transaction(async (tx) => {
+      const existing = await tx
+        .select({ createdAt: verificationChallenges.createdAt })
+        .from(verificationChallenges)
+        .where(eq(verificationChallenges.registrationRequestId, registrationId))
+        .orderBy(desc(verificationChallenges.createdAt));
+      if (existing.length >= MAX_CHALLENGES_PER_REQUEST) {
+        throw new ConflictException(
+          "Слишком много кодов для этой заявки, начните регистрацию заново",
+        );
+      }
+      const cooldownMs = Date.now() - existing[0].createdAt.getTime();
+      if (cooldownMs < RESEND_COOLDOWN_SECONDS * 1000) {
+        throw new ConflictException(
+          `Подождите ${Math.ceil((RESEND_COOLDOWN_SECONDS * 1000 - cooldownMs) / 1000)} с перед повторной отправкой`,
+        );
+      }
+      const challenge = await this.createChallengeTx(tx, registrationId, "registration", {
+        channel: "voice",
+        identityId: null,
+        phone,
+      });
+      await tx.insert(outboxEvents).values({
+        eventType: "otp.send",
+        payload: { challengeId: challenge.id } as Record<string, unknown>,
+      });
+      return { expiresAt: challenge.expiresAt };
+    });
+    void this.outbox.kick();
+    return result;
+  }
+
+  /**
+   * Code verification inside the caller's registration-confirm transaction:
+   * wrong-code counters MUST commit, so a mismatch returns a discriminated
+   * result instead of throwing (same contract as redemption confirm).
+   */
+  async verifyRegistrationCodeTx(
+    tx: Db,
+    registrationId: string,
+    code: string,
+    meta: { ip?: string },
+  ): Promise<{ ok: true } | { ok: false; message: string }> {
+    const [challenge] = await tx
+      .select()
+      .from(verificationChallenges)
+      .where(
+        and(
+          eq(verificationChallenges.registrationRequestId, registrationId),
+          isNull(verificationChallenges.consumedAt),
+        ),
+      )
+      .limit(1)
+      .for("update");
+    if (!challenge) {
+      throw new ConflictException("Нет активного кода, запросите повторную отправку");
+    }
+    if (challenge.expiresAt.getTime() <= Date.now()) {
+      throw new ConflictException("Код истёк, запросите повторную отправку");
+    }
+    if (challenge.attemptsUsed >= challenge.maxAttempts) {
+      throw new ConflictException(
+        "Попытки ввода исчерпаны, запросите повторную отправку кода",
+      );
+    }
+
+    const key = parseKey(this.config.getOrThrow<string>("otp.hmacSecret"), "OTP_HMAC_SECRET");
+    if (!safeEqualHex(hmacHex(code, key), challenge.codeHash)) {
+      const attemptsUsed = challenge.attemptsUsed + 1;
+      await tx
+        .update(verificationChallenges)
+        .set({ attemptsUsed })
+        .where(eq(verificationChallenges.id, challenge.id));
+      await tx.insert(verificationAttempts).values({
+        challengeId: challenge.id,
+        outcome: "wrong_code",
+        ip: meta.ip,
+      });
+      const left = challenge.maxAttempts - attemptsUsed;
+      return {
+        ok: false,
+        message:
+          left > 0 ? `Неверный код, осталось попыток: ${left}` : "Попытки ввода исчерпаны",
+      };
+    }
+
+    await tx
+      .update(verificationChallenges)
+      .set({ consumedAt: new Date(), codeEncrypted: null })
+      .where(eq(verificationChallenges.id, challenge.id));
+    await tx
+      .insert(verificationAttempts)
+      .values({ challengeId: challenge.id, outcome: "ok", ip: meta.ip });
+    return { ok: true };
+  }
+
+  /** Delivery state of the latest code of a registration, for the cashier UI. */
+  async statusForRegistration(registrationId: string): Promise<{
+    channel: string;
+    status: "pending" | "sent" | "failed";
+    sentAt: Date | null;
+    lastError: string | null;
+  } | null> {
+    const [row] = await this.db
+      .select({
+        channel: verificationChallenges.channel,
+        deliveredAt: verificationChallenges.deliveredAt,
+        deliveryError: verificationChallenges.deliveryError,
+      })
+      .from(verificationChallenges)
+      .where(eq(verificationChallenges.registrationRequestId, registrationId))
+      .orderBy(desc(verificationChallenges.createdAt))
+      .limit(1);
+    if (!row) return null;
+    return {
+      channel: row.channel,
+      status: row.deliveredAt ? "sent" : row.deliveryError ? "failed" : "pending",
+      sentAt: row.deliveredAt,
+      lastError: row.deliveryError,
+    };
+  }
+
+  /* ---------------------------------------------------------------- */
   /* Outbox delivery                                                   */
   /* ---------------------------------------------------------------- */
 
@@ -256,16 +409,27 @@ export class VerificationService implements OnModuleInit {
       .select({
         challenge: verificationChallenges,
         request: redemptionRequests,
+        registration: memberRegistrations,
         tenantSlug: tenants.slug,
         tenantName: tenants.name,
         providerUserId: memberIdentities.providerUserId,
       })
       .from(verificationChallenges)
-      .innerJoin(
+      .leftJoin(
         redemptionRequests,
         eq(redemptionRequests.id, verificationChallenges.redemptionRequestId),
       )
-      .innerJoin(tenants, eq(tenants.id, redemptionRequests.tenantId))
+      .leftJoin(
+        memberRegistrations,
+        eq(memberRegistrations.id, verificationChallenges.registrationRequestId),
+      )
+      .innerJoin(
+        tenants,
+        eq(
+          tenants.id,
+          sql`coalesce(${redemptionRequests.tenantId}, ${memberRegistrations.tenantId})`,
+        ),
+      )
       // Voice challenges have no identity — the phone lives on the challenge.
       .leftJoin(
         memberIdentities,
@@ -281,6 +445,13 @@ export class VerificationService implements OnModuleInit {
       Math.round((challenge.expiresAt.getTime() - Date.now()) / 1000),
     );
     if (ttlLeft <= 0) return;
+    const context =
+      challenge.purpose === "registration"
+        ? { kind: "registration" as const }
+        : {
+            kind: "redemption" as const,
+            pointsRequested: row.request?.pointsRequested ?? 0,
+          };
 
     // Paid-call guard: stop retrying a phone that already got its hourly
     // share of voice codes. Recorded as a delivery error without rethrow so
@@ -317,7 +488,7 @@ export class VerificationService implements OnModuleInit {
         phone: challenge.phone ?? undefined,
         code,
         ttlSeconds: ttlLeft,
-        context: { kind: "redemption", pointsRequested: row.request.pointsRequested },
+        context,
       });
     } catch (error) {
       // Surface the failure on the challenge (visible to the cashier via

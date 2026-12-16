@@ -40,8 +40,9 @@ import {
 } from './dto/ops.dto.js';
 import { minPriceCapPoints } from './rules-engine.js';
 import type { ReceiptItem } from '../promotions/promotion-conditions.js';
-import { IsString, Matches } from 'class-validator';
+import { IsString, IsUUID, IsOptional, Length, Matches, MaxLength } from 'class-validator';
 import { VerificationService } from '../verification/verification.service.js';
+import { MemberRegistrationsService } from '../members/member-registrations.service.js';
 import { Ip } from '@nestjs/common';
 import { RateLimitService } from '../auth/rate-limit.service.js';
 
@@ -51,16 +52,51 @@ export class ConfirmRedemptionDto {
   code!: string;
 }
 
+export class MemberRegistrationDto {
+  /** Raw phone as typed; normalized to 7XXXXXXXXXX in the service. */
+  @IsString()
+  @Length(6, 20)
+  phone!: string;
+
+  @IsUUID()
+  storeId!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  lastName?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  firstName?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  middleName?: string;
+}
+
+export class CancelRegistrationDto {
+  @IsOptional()
+  @IsString()
+  @Length(3, 200)
+  reason?: string;
+}
+
 /** Per-IP throttle for code confirmation attempts (brute-force guard on top of per-challenge limits). */
 const CONFIRM_RATE_LIMIT = 30;
 /** Per-IP throttle for manual resends. */
 const RESEND_RATE_LIMIT = 10;
+/** Per-IP throttle for new registrations — each one places a paid voice call. */
+const REGISTER_RATE_LIMIT = 6;
 
 @Controller('ops')
 export class OpsController {
   constructor(
     private readonly ledger: LedgerService,
     private readonly membersService: MembersService,
+    private readonly registrationsService: MemberRegistrationsService,
     private readonly employeesService: EmployeesService,
     private readonly audit: AuditService,
     private readonly verification: VerificationService,
@@ -595,6 +631,131 @@ export class OpsController {
       return { accountId, tenantId: card.member.tenantId };
     }
     throw new NotFoundException('memberId or accountId is required');
+  }
+
+  /**
+   * Cashier registration (ADR 0024): the cashier enters the client's phone,
+   * the client confirms it with a code spoken over a voice call, and only
+   * then is the card created.
+   */
+  @Post('member-registrations')
+  @Roles(...RMK_ROLES)
+  @HttpCode(HttpStatus.CREATED)
+  async createMemberRegistration(
+    @Body() dto: MemberRegistrationDto,
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+    @Ip() ip: string,
+  ) {
+    if (!this.rate.hit(`member-register:${ip}`, REGISTER_RATE_LIMIT, 60 * 1000)) {
+      throw new HttpException('Too many requests', HttpStatus.TOO_MANY_REQUESTS);
+    }
+    await this.assertStoreAccess(actor, dto.storeId);
+    const registration = await this.registrationsService.start(
+      {
+        tenantId: actor.tenantId!,
+        employeeId: actor.id,
+        storeId: dto.storeId,
+        phone: dto.phone,
+        lastName: dto.lastName ?? null,
+        firstName: dto.firstName ?? null,
+        middleName: dto.middleName ?? null,
+      },
+      { actor, ip },
+    );
+    return {
+      id: registration.id,
+      phone: registration.phone,
+      status: registration.status,
+      expiresAt: registration.expiresAt,
+      otp: { channel: 'voice', status: 'pending' },
+    };
+  }
+
+  @Get('member-registrations/:id')
+  @Roles(...RMK_ROLES)
+  async getMemberRegistration(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+  ) {
+    const { registration, otp } = await this.registrationsService.status(id);
+    await this.assertRegistrationAccess(actor, registration);
+    return { ...registration, otp };
+  }
+
+  /** Cashier enters the code the client heard over the call. */
+  @Post('member-registrations/:id/confirm')
+  @Roles(...RMK_ROLES)
+  @HttpCode(HttpStatus.OK)
+  async confirmMemberRegistration(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ConfirmRedemptionDto,
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+    @Ip() ip: string,
+  ) {
+    if (!this.rate.hit(`otpconfirm:${ip}`, CONFIRM_RATE_LIMIT, 60 * 1000)) {
+      throw new HttpException('Too many requests', HttpStatus.TOO_MANY_REQUESTS);
+    }
+    const { registration } = await this.registrationsService.status(id);
+    await this.assertRegistrationAccess(actor, registration);
+    return this.registrationsService.confirm(id, dto.code, {
+      tenantId: actor.tenantId!,
+      actor,
+      ip,
+    });
+  }
+
+  @Post('member-registrations/:id/resend')
+  @Roles(...RMK_ROLES)
+  async resendMemberRegistration(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+    @Ip() ip: string,
+  ) {
+    if (!this.rate.hit(`otpresend:${ip}`, RESEND_RATE_LIMIT, 60 * 1000)) {
+      throw new HttpException('Too many requests', HttpStatus.TOO_MANY_REQUESTS);
+    }
+    const { registration } = await this.registrationsService.status(id);
+    await this.assertRegistrationAccess(actor, registration);
+    const result = await this.registrationsService.resend(id);
+    this.audit.record({
+      actor,
+      tenantId: registration.tenantId,
+      action: 'ops.member_registration.code_resent',
+      entityType: 'member_registration',
+      entityId: id,
+    });
+    return { id, ...result, message: 'Новый код отправлен звонком' };
+  }
+
+  @Post('member-registrations/:id/cancel')
+  @Roles(...RMK_ROLES)
+  async cancelMemberRegistration(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CancelRegistrationDto,
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+    @Ip() ip: string,
+  ) {
+    const { registration } = await this.registrationsService.status(id);
+    await this.assertRegistrationAccess(actor, registration);
+    const row = await this.registrationsService.cancel(id, dto.reason ?? null, {
+      tenantId: actor.tenantId!,
+      actor,
+      ip,
+    });
+    return { id: row.id, status: row.status };
+  }
+
+  private async assertRegistrationAccess(
+    actor: AuthenticatedEmployee,
+    registration: { tenantId: string; storeId: string; employeeId: string },
+  ): Promise<void> {
+    assertTenantAccess(actor, registration.tenantId);
+    await this.assertStoreAccess(actor, registration.storeId);
+    if (actor.role === 'cashier' && registration.employeeId !== actor.id) {
+      throw new ForbiddenException(
+        'Только создатель заявки или администратор может работать с ней',
+      );
+    }
   }
 
   private async assertRedemptionAccess(

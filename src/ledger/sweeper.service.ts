@@ -1,5 +1,6 @@
-import { Injectable, Logger } from "@nestjs/common";
+import { Inject, Injectable, Logger, forwardRef } from "@nestjs/common";
 import { Cron, CronExpression, Interval } from "@nestjs/schedule";
+import { MemberRegistrationsService } from "../members/member-registrations.service.js";
 import { LedgerService } from "./ledger.service.js";
 
 /** Periodic housekeeping: overdue requests and expiring point lots. */
@@ -7,7 +8,11 @@ import { LedgerService } from "./ledger.service.js";
 export class SweeperService {
   private readonly logger = new Logger(SweeperService.name);
 
-  constructor(private readonly ledger: LedgerService) {}
+  constructor(
+    private readonly ledger: LedgerService,
+    @Inject(forwardRef(() => MemberRegistrationsService))
+    private readonly registrations: MemberRegistrationsService,
+  ) {}
 
   @Interval(30_000)
   async expireOverdueRedemptions(): Promise<void> {
@@ -19,6 +24,18 @@ export class SweeperService {
     } catch (error) {
       this.logger.error(
         `redemption sweeper failed: ${error instanceof Error ? error.message : "unknown"}`,
+      );
+    }
+  }
+
+  /** Pending cashier registrations die quietly when their TTL passes. */
+  @Interval(30_000)
+  async expireOverdueRegistrations(): Promise<void> {
+    try {
+      await this.registrations.expireOverdue();
+    } catch (error) {
+      this.logger.error(
+        `registration sweeper failed: ${error instanceof Error ? error.message : "unknown"}`,
       );
     }
   }

@@ -21,6 +21,7 @@ import {
 } from "../database/schema.js";
 import { normalizePhone } from "../common/phone.js";
 import { enqueueCounterpartySync } from "../imports/moysklad-counterparty-sync.service.js";
+import { insertMemberTx } from "./member-create-tx.js";
 import { LedgerService } from "../ledger/ledger.service.js";
 import { periodOf } from "../ledger/period.js";
 import { computeCashbackPercent, type TieredCashbackParams } from "../ledger/rules-engine.js";
@@ -74,13 +75,18 @@ const MEMBER_SOURCES = new Set([
   "miniapp_max",
   "website",
   "admin_panel",
+  "cashier_panel",
   "import_teyca",
   "import_moysklad",
   "manual",
 ]);
 
-/** Manual creation sources — the only ones that grant a welcome bonus (ADR 0009). */
-const WELCOME_BONUS_SOURCES = new Set(["admin_panel", "manual"]);
+/**
+ * Manual creation sources — the only ones that grant a welcome bonus
+ * (ADR 0009); cashier_panel joined in ADR 0024: a card created at the till
+ * is staff-created for this purpose, the client stands right there.
+ */
+const WELCOME_BONUS_SOURCES = new Set(["admin_panel", "manual", "cashier_panel"]);
 
 @Injectable()
 export class MembersService {
@@ -133,27 +139,12 @@ export class MembersService {
     for (let attempt = 0; ; attempt++) {
       try {
         return await this.db.transaction(async (tx) => {
-          const cardNumber = await nextCardNumber(tx, tenantId);
-          const [member] = await tx
-            .insert(members)
-            .values({
-              tenantId,
-              phone,
-              cardNumber,
-              lastName: dto.lastName ?? null,
-              firstName: dto.firstName ?? null,
-              middleName: dto.middleName ?? null,
-              birthDate: dto.birthDate ?? null,
-              source,
-            })
-            .returning();
-          const [account] = await tx
-            .insert(accounts)
-            .values({ memberId: member.id, tenantId })
-            .returning();
-          // ADR 0014: the member becomes a MoySklad counterparty — the push
-          // event commits atomically with the creation itself.
-          await enqueueCounterpartySync(tx, member.id, tenantId);
+          const { member, account } = await insertMemberTx(
+            tx,
+            { ...dto, phone },
+            tenantId,
+            source,
+          );
           return { member, account: toAccountDto(account), identities: [] };
         });
       } catch (error) {
