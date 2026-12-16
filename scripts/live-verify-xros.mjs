@@ -100,6 +100,10 @@ try {
   await sql`delete from point_lots where account_id in (
     select a.id from accounts a join members m on m.id = a.member_id
     where m.tenant_id = ${TENANT} and m.phone = ${PHONE})`;
+  await sql`delete from domain_events where ledger_entry_id in (
+    select le.id from ledger_entries le join accounts a on a.id = le.account_id
+    join members m on m.id = a.member_id
+    where m.tenant_id = ${TENANT} and m.phone = ${PHONE})`;
   await sql`delete from redemption_requests where account_id in (
     select id from accounts where member_id in (
       select id from members where tenant_id = ${TENANT} and phone = ${PHONE}))`;
