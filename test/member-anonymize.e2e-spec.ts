@@ -8,7 +8,7 @@ import { RateLimitService } from "../src/auth/rate-limit.service.js";
 import { DB, type Db } from "../src/database/database.module.js";
 import {
   accounts,
-  ledgerEntries,
+
   memberIdentities,
   verificationChallenges,
 } from "../src/database/schema.js";
@@ -139,7 +139,7 @@ describe("Member anonymization (e2e, ADR 0025)", () => {
   }
 
   it("anonymize erases personal data and identities, keeps the ledger, is audited and role-gated", async () => {
-    const { memberId, accountId, challengeId } = await seedMemberWithHistory();
+    const { memberId, challengeId } = await seedMemberWithHistory();
 
     // Marketer and cashier must not delete clients.
     await request(app.getHttpServer())

@@ -4,12 +4,14 @@ import { LedgerModule } from '../ledger/ledger.module.js';
 import { TenantsModule } from '../tenants/tenants.module.js';
 import { ImportsModule } from './imports.module.js';
 import { MoyskladCatalogModule } from './moysklad-catalog.module.js';
+import { MoyskladBalancePushService } from './moysklad-balance-push.service.js';
 import { MoyskladCounterpartySyncService } from './moysklad-counterparty-sync.service.js';
 import { MoyskladDiscountService } from './moysklad-discount.service.js';
 import { MoyskladPollerService } from './moysklad-poller.service.js';
 import { MoyskladRetryController } from './moysklad-retry.controller.js';
 import { MoyskladStoreSyncService } from './moysklad-store-sync.service.js';
 import {
+  MoyskladBalancePushAdminController,
   MoyskladCounterpartyAdminController,
   MoyskladDiscountDeliveryAdminController,
   MoyskladPollAdminController,
@@ -32,6 +34,7 @@ import { MoyskladWebhookService } from './moysklad-webhook.service.js';
     MoyskladPollAdminController,
     MoyskladCounterpartyAdminController,
     MoyskladStoreSyncAdminController,
+    MoyskladBalancePushAdminController,
     MoyskladRetryController,
   ],
   providers: [
@@ -40,6 +43,7 @@ import { MoyskladWebhookService } from './moysklad-webhook.service.js';
     MoyskladDiscountService,
     MoyskladWebhookService,
     MoyskladPollerService,
+    MoyskladBalancePushService,
   ],
   exports: [
     MoyskladCounterpartySyncService,

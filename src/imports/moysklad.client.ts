@@ -650,6 +650,43 @@ export class MoySkladClient {
     return JSON.parse(await response.text()) as MsCounterparty;
   }
 
+  /**
+   * Bulk-updates counterparties (the caller chunks under MoySklad's 1000-row
+   * bulk limit): the Лоя → МойСклад balance push (ADR 0026) writes
+   * bonusPoints so the МойСклад касса displays the Loya balance. retryHttp
+   * rides out 429/5xx — the push shares the account request budget with the
+   * poller and the catalog sync.
+   */
+  async updateCounterpartiesBatch(
+    slug: string,
+    rows: { id: string; bonusPoints: number }[],
+  ): Promise<number> {
+    if (rows.length === 0) return 0;
+    const token = moyskladToken(slug);
+    const body = rows.map((row) => ({
+      meta: {
+        href: `https://api.moysklad.ru/api/remap/1.2/entity/counterparty/${row.id}`,
+        type: 'counterparty',
+        mediaType: 'application/json',
+      },
+      bonusPoints: row.bonusPoints,
+    }));
+    const response = await this.fetchWithRetryBody(
+      'https://api.moysklad.ru/api/remap/1.2/entity/counterparty',
+      token,
+      'PUT',
+      body,
+      true,
+    );
+    if (!response.ok) {
+      throw new ServiceUnavailableException(
+        `МойСклад отклонил массовое обновление контрагентов: HTTP ${response.status}`,
+      );
+    }
+    const updated = JSON.parse(await response.text()) as unknown[];
+    return updated.length;
+  }
+
   /** Walks the account's stores (склады — retail points of the network). */
   async *stores(slug: string): AsyncGenerator<MsStore> {
     const token = moyskladToken(slug);

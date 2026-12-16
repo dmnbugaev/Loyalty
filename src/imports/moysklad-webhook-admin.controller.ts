@@ -44,6 +44,7 @@ import {
 import { MOYSKLAD_DISCOUNT_APPLY_EVENT } from './moysklad-discount.service.js';
 import { TenantsService } from '../tenants/tenants.service.js';
 import { MoyskladCounterpartySyncService } from './moysklad-counterparty-sync.service.js';
+import { MoyskladBalancePushService } from './moysklad-balance-push.service.js';
 import { MoySkladClient } from './moysklad.client.js';
 import { MoyskladPollerService } from './moysklad-poller.service.js';
 import { MoyskladStoreSyncService } from './moysklad-store-sync.service.js';
@@ -422,4 +423,51 @@ export class MoyskladDiscountDeliveryAdminController {
 
 function sqlTenant(tenantId: string) {
   return sql`${outboxEvents.payload}->>'tenantId' = ${tenantId}`;
+}
+
+/**
+ * Manual run and status of the MoySklad balance push (ADR 0026): Loya writes
+ * member balances to counterparty.bonusPoints so the МойСклад касса displays
+ * them. Super admins run all allowlisted networks; tenant employees run only
+ * their own. Serves MOYSKLAD_BALANCE_PUSH_TENANTS — a tenant outside the
+ * allowlist reports an empty run.
+ */
+@Controller('moysklad/balances/push')
+@Roles(...FULL_ACCESS_ROLES)
+export class MoyskladBalancePushAdminController {
+  constructor(
+    private readonly balancePush: MoyskladBalancePushService,
+    private readonly audit: AuditService,
+  ) {}
+
+  @Post()
+  @HttpCode(HttpStatus.OK)
+  async run(@CurrentEmployee() actor: AuthenticatedEmployee) {
+    const report = await this.balancePush.pushOnce(
+      actor.role === 'super_admin' ? undefined : (actor.tenantId as string),
+    );
+    this.audit.record({
+      actor,
+      tenantId: actor.tenantId ?? null,
+      action: 'moysklad.balance_push',
+      entityType: 'tenant',
+      entityId: actor.tenantId ?? null,
+      details: {
+        scope: actor.tenantId ?? 'all',
+        tenants: report.tenants.map((t) => ({
+          slug: t.slug,
+          mode: t.mode,
+          pushed: t.pushed,
+          batches: t.batches,
+          skippedReason: t.skippedReason,
+        })),
+      },
+    });
+    return report;
+  }
+
+  @Get()
+  status() {
+    return this.balancePush.status();
+  }
 }
