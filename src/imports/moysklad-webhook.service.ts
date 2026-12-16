@@ -23,6 +23,10 @@ import {
 } from './moysklad-redemption.service.js';
 import { OutboxService } from '../outbox/outbox.service.js';
 import {
+  linkMsCounterpartyAutoTx,
+} from './ms-counterparty-link.js';
+import {
+  counterpartyPhoneDigits,
   MoySkladClient,
   toCatalogProduct,
   type MsCounterparty,
@@ -366,27 +370,42 @@ export class MoyskladWebhookService implements OnModuleInit {
 
     const agentUuid = uuidFromHref(doc.agent?.meta?.href);
     if (!agentUuid) return 'skipped (no counterparty on the document)';
-    let member = await this.findMemberByCounterparty(tenant.id, agentUuid);
+    // Резолюция участника: связь/алиас по id контрагента, а для дублей-строк
+    // (Тур Константин, Толстов Егор — касса создаёт новую строку при другом
+    // формате телефона) — по нормализованным цифрам телефона с АВТОЛИНКОЙ:
+    // основная ссылка, если свободна, иначе алиас (linkMsCounterpartyAutoTx
+    // никогда не крадёт чужую связь). Контрагент дёргается только когда
+    // участник не найден — экономим бюджет запросов аккаунта.
+    let member = await this.resolveMemberForSale(tenant.id, agentUuid, '');
     if (!member) {
-      // Продажа пришла раньше своего контрагента (переупорядочивание вебхуков
-      // или строка старше курсора poller'а): подтягиваем контрагента и гоняем
-      // тот же intake по флагу бонусной программы/телефону, затем повторяем
-      // резолюцию один раз. Не-бонусный/бестелефонный/исчезнувший контрагент —
-      // терминальный skip; валидный контрагент, не резолвящийся в участника
-      // (гонка связи, дубль), — ретраибельная ошибка, окно должно повториться.
       const row = await this.moysklad.counterpartyById(tenant.slug, agentUuid);
-      const hasPhone = Boolean(
-        (row?.actualMobilePhone ?? row?.phone ?? '').trim(),
-      );
-      if (!row || !row.bonusProgram || !hasPhone) {
-        return 'skipped (counterparty is not a member)';
+      const digits = row ? counterpartyPhoneDigits(row) : '';
+      if (row && digits) {
+        member = await this.resolveMemberForSale(tenant.id, agentUuid, digits);
+        if (member?.needsLink) {
+          const candidate = member;
+          await this.db.transaction((tx) =>
+            linkMsCounterpartyAutoTx(tx, tenant.id, candidate.id, agentUuid),
+          );
+        }
       }
-      await this.syncCounterpartyRow(tenant, row);
-      member = await this.findMemberByCounterparty(tenant.id, agentUuid);
       if (!member) {
-        throw new RetryableSyncError(
-          `sync ${tenant.slug}: counterparty ${agentUuid} is in the bonus program but resolves to no member`,
-        );
+        // Продажа пришла раньше своего контрагента (переупорядочивание вебхуков
+        // или строка старше курсора poller'а): гоняем тот же intake по флагу
+        // бонусной программы/телефону, затем повторяем резолюцию один раз.
+        // Не-бонусный/бестелефонный/исчезнувший контрагент — терминальный skip;
+        // валидный контрагент, не резолвящийся в участника (гонка связи, дубль),
+        // — ретраибельная ошибка, окно должно повториться.
+        if (!row || !row.bonusProgram || !digits) {
+          return 'skipped (counterparty is not a member)';
+        }
+        await this.syncCounterpartyRow(tenant, row);
+        member = await this.resolveMemberForSale(tenant.id, agentUuid, digits);
+        if (!member) {
+          throw new RetryableSyncError(
+            `sync ${tenant.slug}: counterparty ${agentUuid} is in the bonus program but resolves to no member`,
+          );
+        }
       }
     }
 
@@ -528,22 +547,48 @@ export class MoyskladWebhookService implements OnModuleInit {
     return `accrued ${result.points}`;
   }
 
-  /** Member linked to the MoySklad counterparty uuid, if any. */
-  private async findMemberByCounterparty(
+  /**
+   * Member resolution for a sale document, one query: the primary link, an
+   * alias (duplicate counterparty rows of the same person, ADR 0026-followup)
+   * — or, when the counterparty's normalized phone matches a member, that
+   * member as the self-heal candidate (Тур Константин, Толстов Егор: the
+   * касса creates a new counterparty row when the phone format differs and
+   * the sale would silently skip). needsLink = found by phone but not yet
+   * linked to this counterparty id.
+   */
+  private async resolveMemberForSale(
     tenantId: string,
     msCounterpartyId: string,
-  ): Promise<{ id: string } | undefined> {
-    const [member] = await this.db
-      .select({ id: members.id })
+    phoneDigits: string,
+  ): Promise<{ id: string; needsLink: boolean } | undefined> {
+    const [row] = await this.db
+      .select({
+        id: members.id,
+        linked: sql<boolean>`(
+          ${members.externalRefs}->>'msCounterpartyId' = ${msCounterpartyId}
+          or jsonb_exists(
+            coalesce(${members.externalRefs}->'msAliasCounterpartyIds', '[]'::jsonb),
+            ${msCounterpartyId}
+          )
+        )`,
+      })
       .from(members)
       .where(
         and(
           eq(members.tenantId, tenantId),
-          sql`${members.externalRefs}->>'msCounterpartyId' = ${msCounterpartyId}`,
+          sql`(
+            ${members.externalRefs}->>'msCounterpartyId' = ${msCounterpartyId}
+            or jsonb_exists(
+              coalesce(${members.externalRefs}->'msAliasCounterpartyIds', '[]'::jsonb),
+              ${msCounterpartyId}
+            )
+            or (${phoneDigits} <> '' and ${members.phone} = ${phoneDigits})
+          )`,
         ),
       )
       .limit(1);
-    return member;
+    if (!row) return undefined;
+    return { id: row.id, needsLink: !row.linked };
   }
 }
 

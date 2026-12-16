@@ -254,6 +254,25 @@ function fakeSelectDb(results: Row[][]) {
     select() {
       return selectReturning(queue.shift() ?? []);
     },
+    update() {
+      return {
+        set() {
+          return {
+            where() {
+              return {
+                returning() {
+                  return Promise.resolve([{ id: 'updated' }]);
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+    execute: vi.fn(async () => undefined),
+    transaction(fn: (tx: unknown) => unknown) {
+      return fn(this);
+    },
   };
 }
 
@@ -326,8 +345,9 @@ describe('MoyskladWebhookService sale-before-member ordering', () => {
     };
     const db = fakeSelectDb([
       [{ id: 'store-1', status: 'active' }], // store resolves
-      [], // member not linked yet
-      [{ id: 'm1' }], // retry after the inline counterparty sync
+      [], // member not linked yet (by id/alias)
+      [], // member not found by the counterparty phone either
+      [{ id: 'm1', linked: true }], // member registered by the inline sync
       [{ id: 'a1' }], // account
     ]);
     const deps = webhookDeps(counterparty);
@@ -396,7 +416,7 @@ describe('MoyskladWebhookService sale-before-member ordering', () => {
   it('a confirmed redemption is bound to the receipt accrual (ADR 0027)', async () => {
     const db = fakeSelectDb([
       [{ id: 'store-1', status: 'active' }], // store resolves
-      [{ id: 'm1' }], // member already linked
+      [{ id: 'm1', linked: true }], // member already linked
       [{ id: 'a1' }], // account
     ]);
     const deps = webhookDeps(null);
@@ -449,7 +469,7 @@ describe('MoyskladWebhookService sale-before-member ordering', () => {
   it('a failing redemption patch defers the accrual for retry', async () => {
     const db = fakeSelectDb([
       [{ id: 'store-1', status: 'active' }],
-      [{ id: 'm1' }],
+      [{ id: 'm1', linked: true }],
       [{ id: 'a1' }],
     ]);
     const deps = webhookDeps(null);
