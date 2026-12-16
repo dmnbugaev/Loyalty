@@ -29,6 +29,7 @@ const MS_TOKEN = process.env.MOYSKLAD_TOKEN_PROHOOK;
 const TENANT = "01a2274e-3421-79da-9699-bd302499ebcf";
 const PHONE = process.env.LV_PHONE ?? "79000000011";
 const report = [];
+let memberId = null;
 const pass = (name, ok, detail = "") =>
   report.push(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
 
