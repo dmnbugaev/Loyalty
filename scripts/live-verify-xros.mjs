@@ -64,6 +64,7 @@ async function ms(method, path, body) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 try {
+  console.log("[step 0] fixtures");
   // --- 0. fixtures -------------------------------------------------------
   const [store] = await sql`
     select id, name, external_id from stores
@@ -83,6 +84,7 @@ try {
   pass("fixtures", Boolean(store?.external_id) && xros.length >= 2 && Boolean(other) && Boolean(org),
     `store=${store?.name}, xros=${xros.length}, org=${org?.name ?? "?"}`);
 
+  console.log("[step 1] test member");
   // --- 1. test member + МС counterparty + points -------------------------
   const [existing] = await sql`select id from members where tenant_id = ${TENANT} and phone = ${PHONE} limit 1`;
   if (existing) {
@@ -116,6 +118,7 @@ try {
   const [account] = await sql`select id, balance_points from accounts where member_id = ${memberId}`;
   pass("баланс тестового участника = 300", account.balance_points === 300, String(account.balance_points));
 
+  console.log("[step 2] promotion");
   // --- 2. promotion XROS −50% -------------------------------------------
   const promo = await loya("POST", "/promotions", {
     title: "LIVE-VERIFY: XROS картриджи от 2 шт — −50%",
@@ -138,6 +141,7 @@ try {
   const activated = await loya("PATCH", `/promotions/${promoId}/status`, { status: "active" });
   pass("акция активирована", activated.status === 200);
 
+  console.log("[step 3] MS sale 1");
   // --- 3. МС продажа: 2 картриджа + 1 посторонний ------------------------
   const price = Math.max(...xros.map((r) => r.sale_price_minor ?? 0), ...xros.map((r) => (r.min_price_minor ?? 0) * 3), 20_000);
   const otherPrice = 30_000;
@@ -180,6 +184,7 @@ try {
   pass("начисление по сумме со скидкой", Boolean(accrual1) && accrual1.amount_minor === expectedSum,
     `amount=${accrual1?.amount_minor} / ${expectedSum}, points=${accrual1?.points}`);
 
+  console.log("[step 4] redemption");
   // --- 4. списание через МС (ADR 0027) -----------------------------------
   const confirmAt = new Date(Date.now() + 60 * 60 * 1000);
   const [redemption] = await sql`
@@ -247,6 +252,12 @@ try {
   for (const line of report) console.log(line);
   const failed = report.filter((line) => line.startsWith("FAIL")).length;
   console.log(`===== ${report.length - failed} PASS / ${failed} FAIL =====`);
+} catch (error) {
+  console.log("\n===== CRASH =====");
+  console.log(error instanceof Error ? `${error.message}\n${error.stack}` : String(error));
+  console.log("===== partial report =====");
+  for (const line of report) console.log(line);
+  process.exitCode = 1;
 } finally {
   await sql.end();
 }
