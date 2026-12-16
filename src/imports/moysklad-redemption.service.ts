@@ -25,6 +25,14 @@ const KOPECKS_PER_POINT = 100;
  */
 const REDEMPTION_SALE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * Same anti-storm guards as the promotion-discount service (ADR 0027):
+ * webhook re-deliveries, the poller and outbox retries can converge on one
+ * document; concurrent passes are dropped and an echo right after a
+ * successful patch is absorbed by the cooldown.
+ */
+const APPLY_COOLDOWN_MS = 15_000;
+
 /** One sale position with the data the allocator needs. */
 export interface RedeemablePosition {
   positionId: string;
@@ -88,6 +96,10 @@ export interface RedemptionPatchResult {
 @Injectable()
 export class MoyskladRedemptionService {
   private readonly logger = new Logger(MoyskladRedemptionService.name);
+  /** Documents with an apply pass currently running (in-process). */
+  private readonly inFlight = new Set<string>();
+  /** Document → when the last apply pass with patches finished. */
+  private readonly lastAppliedAt = new Map<string, number>();
 
   constructor(
     @Inject(DB) private readonly db: Db,
@@ -107,6 +119,52 @@ export class MoyskladRedemptionService {
     docId: string,
     loyaStoreId: string,
     context: { accountId: string; memberId: string } = { accountId: '', memberId: '' },
+  ): Promise<RedemptionPatchResult> {
+    const docKey = `${tenant.id}:${entity}:${docId}`;
+    if (this.inFlight.has(docKey)) {
+      return {
+        redemptionRequestId: null,
+        patchedCount: 0,
+        discountMinor: 0,
+        updatedSumMinor: null,
+        note: 'another apply pass is already running',
+      };
+    }
+    const lastApplied = this.lastAppliedAt.get(docKey);
+    if (
+      lastApplied !== undefined &&
+      Date.now() - lastApplied < APPLY_COOLDOWN_MS
+    ) {
+      return {
+        redemptionRequestId: null,
+        patchedCount: 0,
+        discountMinor: 0,
+        updatedSumMinor: null,
+        note: 'redemption recently applied (echo absorbed)',
+      };
+    }
+    this.inFlight.add(docKey);
+    try {
+      return await this.applyForSaleDocInner(
+        tenant,
+        entity,
+        docId,
+        loyaStoreId,
+        context,
+        docKey,
+      );
+    } finally {
+      this.inFlight.delete(docKey);
+    }
+  }
+
+  private async applyForSaleDocInner(
+    tenant: { id: string; slug: string },
+    entity: 'demand' | 'retaildemand',
+    docId: string,
+    loyaStoreId: string,
+    context: { accountId: string; memberId: string },
+    docKey: string,
   ): Promise<RedemptionPatchResult> {
     const skip = (note: string): RedemptionPatchResult => ({
       redemptionRequestId: null,
@@ -288,6 +346,9 @@ export class MoyskladRedemptionService {
       this.logger.log(
         `redemption ${tenant.slug}: ${candidate.pointsRequested} pts confirmed on ${entity}/${docId}; changed=${allocation.size}`,
       );
+      // Echo cooldown: MoySklad fires UPDATE for the document we just rewrote.
+      this.lastAppliedAt.set(docKey, Date.now());
+      if (this.lastAppliedAt.size > 10_000) this.lastAppliedAt.clear();
       return {
         redemptionRequestId: candidate.id,
         patchedCount: allocation.size,

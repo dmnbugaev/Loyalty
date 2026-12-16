@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   discountPercentForTarget,
   effectivePriceMinor,
+  positionPercentDiscount,
   stackDiscountPercent,
   targetPositionPriceMinor,
 } from './discount-engine.js';
@@ -120,5 +121,60 @@ describe('discountPercentForTarget', () => {
   it('returns null for a zero/negative base price', () => {
     expect(discountPercentForTarget(0, 100)).toBeNull();
     expect(discountPercentForTarget(-5, 100)).toBeNull();
+  });
+});
+
+describe('stackDiscountPercent — targeted percents', () => {
+  it('counts only receipt-wide percents, skips targeted ones', () => {
+    expect(
+      stackDiscountPercent([
+        { ruleParameters: { percent: 10 } },
+        { ruleParameters: { percent: 50, targetExternalIds: ['a'] } },
+      ]),
+    ).toBe(10);
+  });
+
+  it('still caps receipt-wide percents at 100%', () => {
+    expect(
+      stackDiscountPercent([
+        { ruleParameters: { percent: 70 } },
+        { ruleParameters: { percent: 60 } },
+      ]),
+    ).toBe(100);
+  });
+});
+
+describe('positionPercentDiscount', () => {
+  const selections = [
+    { kind: 'percent' as const, percent: 50, targetExternalIds: ['cart'] },
+    { kind: 'percent' as const, percent: 10, targetExternalIds: null },
+    { kind: 'fixed' as const, percent: 0, amountMinor: 500, targetExternalIds: ['cart'] },
+  ];
+
+  it('sums targeted percent promotions matching the product', () => {
+    expect(positionPercentDiscount(selections, 'cart')).toBe(50);
+  });
+
+  it('returns 0 for products outside the targets and for null ids', () => {
+    expect(positionPercentDiscount(selections, 'other')).toBe(0);
+    expect(positionPercentDiscount(selections, null)).toBe(0);
+  });
+});
+
+describe('targetPositionPriceMinor — position percent', () => {
+  it('applies the position percent on top of the receipt-wide one', () => {
+    // 10 000 kopecks, 10% receipt-wide + 50% position = 40% of the price.
+    expect(targetPositionPriceMinor(10_000, 10_000, null, 10, 0, 50)).toBe(4_000);
+  });
+
+  it('caps the combined percent at 100 and floors kopecks', () => {
+    // 30% receipt-wide + 50% position = 80% combined → 2000.2 floored to 2000.
+    expect(targetPositionPriceMinor(10_001, 10_001, null, 30, 0, 50)).toBe(2_000);
+    // 80 + 50 caps at 100% → the position costs nothing.
+    expect(targetPositionPriceMinor(10_001, 10_001, null, 80, 0, 50)).toBe(0);
+  });
+
+  it('still clamps to the minimum price', () => {
+    expect(targetPositionPriceMinor(10_000, 10_000, 6_000, 10, 0, 50)).toBe(6_000);
   });
 });

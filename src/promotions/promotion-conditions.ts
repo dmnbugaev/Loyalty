@@ -7,7 +7,10 @@
  * a promotion triggers identically no matter which effect it carries.
  *
  * Conditions JSON shape (stored in promotions.conditions):
- *   products:   { externalIds: string[], minQtyPerItem: int >= 1 }
+ *   products:   { externalIds: string[], minQtyPerItem?: int >= 1, minQtyTotal?: int >= 1 }
+ *               exactly one of minQtyPerItem / minQtyTotal:
+ *               minQtyPerItem — every listed SKU alone must reach the qty;
+ *               minQtyTotal  — the listed SKUs together must reach the qty.
  *   daysOfWeek: number[] (ISO 1..7, Monday = 1)
  *
  * Limits JSON shape (stored in promotions.limits):
@@ -21,7 +24,11 @@ export interface ReceiptItem {
 }
 
 export interface ParsedConditions {
-  products: { externalIds: Set<string>; minQtyPerItem: number } | null;
+  products: {
+    externalIds: Set<string>;
+    minQtyPerItem?: number;
+    minQtyTotal?: number;
+  } | null;
   daysOfWeek: Set<number> | null;
 }
 
@@ -69,10 +76,12 @@ export function parseConditions(raw: unknown): ParsedConditions | null {
   if (raw.products !== undefined) {
     if (!isRecord(raw.products)) return null;
     for (const key of Object.keys(raw.products)) {
-      if (key !== 'externalIds' && key !== 'minQtyPerItem') return null;
+      if (key !== 'externalIds' && key !== 'minQtyPerItem' && key !== 'minQtyTotal')
+        return null;
     }
     const externalIds = raw.products.externalIds;
     const minQtyPerItem = raw.products.minQtyPerItem;
+    const minQtyTotal = raw.products.minQtyTotal;
     if (
       !Array.isArray(externalIds) ||
       externalIds.length === 0 ||
@@ -80,16 +89,24 @@ export function parseConditions(raw: unknown): ParsedConditions | null {
     ) {
       return null;
     }
+    const validQty = (value: unknown): boolean =>
+      typeof value === 'number' && Number.isInteger(value) && value >= 1;
+    // Exactly one threshold: mixing them would make the semantics ambiguous.
+    if (minQtyPerItem !== undefined && minQtyTotal !== undefined) return null;
     if (
-      typeof minQtyPerItem !== 'number' ||
-      !Number.isInteger(minQtyPerItem) ||
-      minQtyPerItem < 1
+      minQtyPerItem === undefined &&
+      minQtyTotal === undefined
     ) {
       return null;
     }
+    if (minQtyPerItem !== undefined && !validQty(minQtyPerItem)) return null;
+    if (minQtyTotal !== undefined && !validQty(minQtyTotal)) return null;
     products = {
       externalIds: new Set(externalIds as string[]),
-      minQtyPerItem,
+      ...(minQtyPerItem !== undefined
+        ? { minQtyPerItem: minQtyPerItem as number }
+        : {}),
+      ...(minQtyTotal !== undefined ? { minQtyTotal: minQtyTotal as number } : {}),
     };
   }
   if (raw.daysOfWeek !== undefined) {
@@ -112,17 +129,29 @@ export function parseConditions(raw: unknown): ParsedConditions | null {
   return { products, daysOfWeek };
 }
 
-/** True when at least one receipt item satisfies the product condition (ИЛИ across items). */
+/**
+ * True when the receipt satisfies the product condition. minQtyPerItem: at
+ * least one listed SKU alone carries the qty (ИЛИ across items). minQtyTotal:
+ * the listed SKUs together carry the qty. No position data — fail-safe no.
+ */
 export function productsConditionMet(
   parsed: ParsedConditions,
   items: ReceiptItem[] | null | undefined,
 ): boolean {
   if (!parsed.products) return true;
   if (!items) return false;
+  const products = parsed.products;
+  if (products.minQtyTotal !== undefined) {
+    let total = 0;
+    for (const item of items) {
+      if (products.externalIds.has(item.externalId)) total += item.quantity;
+    }
+    return total >= products.minQtyTotal;
+  }
   return items.some(
     (item) =>
-      parsed.products!.externalIds.has(item.externalId) &&
-      item.quantity >= parsed.products!.minQtyPerItem,
+      products.externalIds.has(item.externalId) &&
+      item.quantity >= (products.minQtyPerItem ?? 1),
   );
 }
 

@@ -5,7 +5,10 @@
  * its positions discounted automatically when a member is punched in.
  *
  * Two rule kinds:
- *   discount_percent — whole-receipt percent, stacked by summation (cap 100%).
+ *   discount_percent — percent, receipt-wide or scoped to target products
+ *                      (targetExternalIds); receipt-wide percents stack by
+ *                      summation (cap 100%), targeted percents apply to their
+ *                      positions on top of the receipt-wide stack.
  *   discount_fixed   — fixed kopecks off each matching position (ADR 0023).
  *
  * Receipt-level conditions (products/daysOfWeek) and per-member limits gate
@@ -40,8 +43,13 @@ import {
 
 /** Parameters of a promotion_rules row with ruleType "discount_percent". */
 export interface DiscountPercentParams {
-  /** Receipt discount percent, integer 1..100. */
+  /** Discount percent, integer 1..100. */
   percent: number;
+  /**
+   * Positions the percent applies to (ADR 0026/0028); omitted = the whole
+   * receipt. A targeted percent never counts into the receipt-wide sum.
+   */
+  targetExternalIds?: string[];
 }
 
 /** Parameters of a promotion_rules row with ruleType "discount_fixed" (ADR 0023). */
@@ -57,11 +65,15 @@ export interface DiscountPromotionSelection {
   title: string;
   version: number;
   kind: 'percent' | 'fixed';
-  /** Stacked percent contribution (0 for fixed-kind promotions). */
+  /** Stacked percent contribution: receipt-wide (0 for fixed-kind promotions). */
   percent: number;
   /** Fixed kopecks per matching position (0 for percent-kind promotions). */
   amountMinor: number;
-  /** Position filter of a fixed promotion; null = all positions. */
+  /**
+   * Position filter: null = the promotion applies receipt-wide (its percent
+   * is already summed into DiscountSelection.percent); a list = the percent
+   * (percent kind) or kopecks (fixed kind) apply to those products only.
+   */
   targetExternalIds: string[] | null;
 }
 
@@ -129,6 +141,30 @@ export function validDiscountPercent(parameters: unknown): number | null {
     : null;
 }
 
+/**
+ * Full percent-params validation: percent 1..100 plus the optional position
+ * targets. Targets must be non-empty strings; an empty array is a config
+ * error (an always-false filter would silently disable the promotion).
+ */
+export function validDiscountPercentParams(
+  parameters: unknown,
+): DiscountPercentParams | null {
+  const percent = validDiscountPercent(parameters);
+  if (percent === null) return null;
+  const targets = (parameters as DiscountPercentParams).targetExternalIds;
+  if (
+    targets !== undefined &&
+    (!Array.isArray(targets) ||
+      targets.length === 0 ||
+      !targets.every((id) => typeof id === 'string' && id.length > 0))
+  ) {
+    return null;
+  }
+  return targets === undefined
+    ? { percent }
+    : { percent, targetExternalIds: targets };
+}
+
 export function validDiscountFixed(
   parameters: unknown,
 ): DiscountFixedParams | null {
@@ -158,8 +194,10 @@ export function validDiscountFixed(
 }
 
 /**
- * Stacked discount percent of the active promotions for the store: each
- * stacked promotion contributes its percent, the sum may never exceed 100%
+ * Stacked RECEIPT-WIDE discount percent of the active promotions: only
+ * percent promotions without position targets count here — a targeted
+ * percent rides on the position (see positionPercentDiscount), counting it
+ * here would discount the whole receipt. The sum may never exceed 100%
  * (same greedy selection as accrual promotions, ADR 0011/0016).
  */
 export function stackDiscountPercent(
@@ -167,8 +205,10 @@ export function stackDiscountPercent(
 ): number {
   let percent = 0;
   for (const promotion of stacked) {
-    const value = validDiscountPercent(promotion.ruleParameters);
-    if (value !== null) percent += value;
+    const params = validDiscountPercentParams(promotion.ruleParameters);
+    if (params !== null && params.targetExternalIds === undefined) {
+      percent += params.percent;
+    }
   }
   return Math.min(percent, DISCOUNT_PERCENT_MAX);
 }
@@ -200,9 +240,13 @@ export function targetPositionPriceMinor(
   minPriceMinor: number | null,
   discountPercent: number,
   discountFixedMinor = 0,
+  positionPercent = 0,
 ): number | null {
   if (priceMinor <= 0) return null;
-  const capped = Math.min(Math.max(discountPercent, 0), DISCOUNT_PERCENT_MAX);
+  const capped = Math.min(
+    Math.max(discountPercent + Math.max(positionPercent, 0), 0),
+    DISCOUNT_PERCENT_MAX,
+  );
   let target = Math.floor((priceMinor * (100 - capped)) / 100);
   target -= Math.max(discountFixedMinor, 0);
   if (target < 0) target = 0;
@@ -229,6 +273,31 @@ export function positionFixedDiscountMinor(
         promotion.targetExternalIds.includes(externalId))
     ) {
       total += promotion.amountMinor;
+    }
+  }
+  return total;
+}
+
+/**
+ * Percent off a specific position from TARGETED percent promotions (ADR 0026
+ * name-mode sibling for receipts): every percent-kind promotion whose
+ * targets include the product contributes its percent. Receipt-wide percent
+ * promotions are NOT counted here — their percent is already summed into
+ * DiscountSelection.percent.
+ */
+export function positionPercentDiscount(
+  promotions: DiscountPromotionSelection[],
+  externalId: string | null,
+): number {
+  if (externalId === null) return 0;
+  let total = 0;
+  for (const promotion of promotions) {
+    if (promotion.kind !== 'percent') continue;
+    if (
+      promotion.targetExternalIds !== null &&
+      promotion.targetExternalIds.includes(externalId)
+    ) {
+      total += promotion.percent;
     }
   }
   return total;
@@ -326,15 +395,15 @@ export async function selectActiveDiscount(
     ReturnType<typeof parseConditions>
   >();
   for (const row of candidateRows) {
-    const percent =
+    const percentParams =
       row.ruleType === 'discount_percent'
-        ? validDiscountPercent(row.ruleParameters)
+        ? validDiscountPercentParams(row.ruleParameters)
         : null;
     const fixed =
-      percent === null && row.ruleType === 'discount_fixed'
+      percentParams === null && row.ruleType === 'discount_fixed'
         ? validDiscountFixed(row.ruleParameters)
         : null;
-    if (percent === null && fixed === null) {
+    if (percentParams === null && fixed === null) {
       rejected.push({
         id: row.id,
         title: row.title,
@@ -465,16 +534,16 @@ export async function selectActiveDiscount(
   );
 
   const selections: DiscountPromotionSelection[] = stacked.map((row) => {
-    const percent = validDiscountPercent(row.ruleParameters);
-    if (percent !== null) {
+    const percentParams = validDiscountPercentParams(row.ruleParameters);
+    if (percentParams !== null) {
       return {
         id: row.id,
         title: row.title,
         version: row.version,
         kind: 'percent' as const,
-        percent,
+        percent: percentParams.percent,
         amountMinor: 0,
-        targetExternalIds: null,
+        targetExternalIds: percentParams.targetExternalIds ?? null,
       };
     }
     const fixed = validDiscountFixed(row.ruleParameters)!;

@@ -855,9 +855,9 @@ export class PromotionsService implements OnModuleInit {
         throw new BadRequestException('conditions.products должен быть объектом');
       }
       for (const key of Object.keys(products)) {
-        if (key !== 'externalIds' && key !== 'minQtyPerItem') {
+        if (key !== 'externalIds' && key !== 'minQtyPerItem' && key !== 'minQtyTotal') {
           throw new BadRequestException(
-            `conditions.products: неизвестный ключ ${key} (допустимы externalIds, minQtyPerItem)`,
+            `conditions.products: неизвестный ключ ${key} (допустимы externalIds, minQtyPerItem, minQtyTotal)`,
           );
         }
       }
@@ -868,9 +868,31 @@ export class PromotionsService implements OnModuleInit {
         );
       }
       const minQtyPerItem = this.integer(products.minQtyPerItem);
-      if (minQtyPerItem === undefined || minQtyPerItem < 1) {
+      const minQtyTotal = this.integer(products.minQtyTotal);
+      if (
+        minQtyPerItem !== undefined &&
+        minQtyTotal !== undefined
+      ) {
+        throw new BadRequestException(
+          'conditions.products: укажите minQtyPerItem ИЛИ minQtyTotal, но не оба сразу',
+        );
+      }
+      if (
+        minQtyPerItem === undefined &&
+        minQtyTotal === undefined
+      ) {
+        throw new BadRequestException(
+          'conditions.products: укажите порог minQtyPerItem (каждый вид отдельно) или minQtyTotal (суммарно по списку)',
+        );
+      }
+      if (minQtyPerItem !== undefined && minQtyPerItem < 1) {
         throw new BadRequestException(
           'conditions.products.minQtyPerItem должен быть целым числом не меньше 1',
+        );
+      }
+      if (minQtyTotal !== undefined && minQtyTotal < 1) {
+        throw new BadRequestException(
+          'conditions.products.minQtyTotal должен быть целым числом не меньше 1',
         );
       }
     }
@@ -923,6 +945,14 @@ export class PromotionsService implements OnModuleInit {
       throw new BadRequestException(
         'discount_percent: параметр percent должен быть целым числом от 1 до 100',
       );
+    }
+    if (params.targetExternalIds !== undefined) {
+      const targets = this.stringList(params.targetExternalIds, 200);
+      if (targets === undefined) {
+        throw new BadRequestException(
+          'discount_percent.targetExternalIds должен быть непустым массивом строк (до 200 позиций); без него скидка действует на весь чек',
+        );
+      }
     }
   }
 

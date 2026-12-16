@@ -9,6 +9,7 @@ import {
   effectivePriceMinor,
   hasActiveDiscountPromotions,
   positionFixedDiscountMinor,
+  positionPercentDiscount,
   PRICE_TOLERANCE_MINOR,
   selectActiveDiscount,
   targetPositionPriceMinor,
@@ -181,10 +182,9 @@ export class MoyskladDiscountService {
       if (discount.promotions.length === 0)
         return empty('no active discount promotions');
 
-      const percentTotal = discount.promotions.reduce(
-        (sum, promotion) => sum + promotion.percent,
-        0,
-      );
+      // Receipt-wide percent: the engine sums ONLY untargected percent
+      // promotions there — targeted ones ride on their positions below.
+      const percentTotal = discount.percent;
       const minPrices = await this.minPriceMap(tenant.id, positions);
       for (const position of positions) {
         const priceMinor = Math.round(Number(position.price ?? 0));
@@ -205,6 +205,7 @@ export class MoyskladDiscountService {
           minPriceMinor,
           percentTotal,
           positionFixedDiscountMinor(discount.promotions, assortmentId),
+          positionPercentDiscount(discount.promotions, assortmentId),
         );
         if (target !== null) {
           changes.push({

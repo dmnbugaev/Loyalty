@@ -336,6 +336,87 @@ describe('MoySklad automatic receipt discounts (e2e, ADR 0016)', () => {
     await client.end();
   });
 
+  it('a targeted percent discounts only its positions (XROS case)', async () => {
+    const cpId = '11111111-1111-7000-8000-111111111111';
+    const storeUuid = '33333333-3333-7000-8000-333333333333';
+    const saleId = '44444444-4444-7000-8000-444444444448';
+    const cart1 = '45454545-4545-7000-8000-454545454545';
+    const cart2 = '46464646-4646-7000-8000-464646464646';
+    const otherPosition = '47474747-4747-7000-8000-474747474747';
+    const productUuid = '77777777-7777-7000-8000-777777777777';
+
+    await registerMember(cpId, '+7 927 100-20-30');
+    await createMappedStore(storeUuid);
+    const created = await request(app.getHttpServer())
+      .post('/v1/promotions')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        title: 'XROS картриджи от 2 шт — −50%',
+        rules: [
+          {
+            ruleType: 'discount_percent',
+            parameters: { percent: 50, targetExternalIds: [productUuid] },
+          },
+        ],
+        conditions: {
+          products: { externalIds: [productUuid], minQtyTotal: 2 },
+        },
+      })
+      .expect(201);
+    await request(app.getHttpServer())
+      .patch(`/v1/promotions/${created.body.id}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'active' })
+      .expect(200);
+
+    // The receipt: two cartridges of the targeted product + one unrelated.
+    entityStore.set(`retaildemand/${saleId}`, {
+      id: saleId,
+      name: '0009',
+      moment: '2026-12-16 12:00:00',
+      sum: 30_000,
+      agent: { meta: { href: href('counterparty', cpId) } },
+      store: { meta: { href: href('store', storeUuid) } },
+      positions: {
+        rows: [
+          {
+            id: cart1,
+            quantity: 1,
+            price: 10_000,
+            assortment: { meta: { href: href('product', productUuid) } },
+          },
+          {
+            id: cart2,
+            quantity: 1,
+            price: 10_000,
+            assortment: { meta: { href: href('product', productUuid) } },
+          },
+          {
+            id: otherPosition,
+            quantity: 1,
+            price: 10_000,
+            assortment: {
+              meta: { href: href('product', '88888888-8888-7000-8000-888888888888') },
+            },
+          },
+        ],
+      },
+    });
+
+    const sale = await request(app.getHttpServer())
+      .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
+      .send(notify('retaildemand', saleId))
+      .expect(200);
+    // Only the two cartridges got −50%: sum = 5 000 + 5 000 + 10 000 = 20 000
+    // kopecks (200 ₽) → base 5% accrues 10 points.
+    expect(sale.body.details[0]).toContain('accrued 10');
+    expect(positionPuts).toHaveLength(2);
+    expect(
+      positionPuts.every((put) => [cart1, cart2].includes(put.positionId)),
+    ).toBe(true);
+    expect(positionPuts.every((put) => put.body.discount === 50)).toBe(true);
+  });
+
   it('replayed and updated notifications do not patch or accrue again', async () => {
     const cpId = '11111111-1111-7000-8000-111111111111';
     const storeUuid = '33333333-3333-7000-8000-333333333333';

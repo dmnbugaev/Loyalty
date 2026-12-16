@@ -145,10 +145,14 @@ const expiresAfterDays = ref('');
 /** discount_fixed fields (ADR 0023); the amount is typed in roubles. */
 const fixedRoubles = ref('50');
 const targetProducts = ref<{ externalId: string; name: string }[]>([]);
+/** discount_percent scope: whole receipt (false) or the picked targets only. */
+const percentTargetsEnabled = ref(false);
 /** Receipt conditions (ADR 0023). */
 const daysOfWeek = ref<number[]>([]);
 const triggerProducts = ref<{ externalId: string; name: string }[]>([]);
 const triggerQty = ref('2');
+/** How the trigger threshold counts: one SKU alone vs listed SKUs together. */
+const triggerQtyMode = ref<'per_item' | 'total'>('per_item');
 const triggerSearch = ref('');
 const targetSearch = ref('');
 const productOptions = ref<CatalogProduct[]>([]);
@@ -305,9 +309,11 @@ function openCreate(): void {
   expiresAfterDays.value = '';
   fixedRoubles.value = '50';
   targetProducts.value = [];
+  percentTargetsEnabled.value = false;
   daysOfWeek.value = [];
   triggerProducts.value = [];
   triggerQty.value = '2';
+  triggerQtyMode.value = 'per_item';
   triggerSearch.value = '';
   targetSearch.value = '';
   productOptions.value = [];
@@ -362,12 +368,27 @@ async function openEdit(promotion: Promotion): Promise<void> {
     daysOfWeek.value = Array.isArray(conditions.daysOfWeek)
       ? (conditions.daysOfWeek as number[])
       : [];
-    triggerQty.value =
+    if (
       conditions.products &&
-      typeof (conditions.products as Record<string, unknown>).minQtyPerItem ===
+      typeof (conditions.products as Record<string, unknown>).minQtyTotal ===
         'number'
-        ? String((conditions.products as Record<string, unknown>).minQtyPerItem)
-        : '2';
+    ) {
+      triggerQtyMode.value = 'total';
+      triggerQty.value = String(
+        (conditions.products as Record<string, unknown>).minQtyTotal,
+      );
+    } else {
+      triggerQtyMode.value = 'per_item';
+      triggerQty.value =
+        conditions.products &&
+        typeof (conditions.products as Record<string, unknown>).minQtyPerItem ===
+          'number'
+          ? String((conditions.products as Record<string, unknown>).minQtyPerItem)
+          : '2';
+    }
+    if (promoKind.value === 'discount_percent') {
+      percentTargetsEnabled.value = targetProducts.value.length > 0;
+    }
     triggerProducts.value =
       conditions.products &&
       Array.isArray((conditions.products as Record<string, unknown>).externalIds)
@@ -454,6 +475,12 @@ const periodInvalid = computed(
     Boolean(startsAt.value && endsAt.value) &&
     new Date(endsAt.value).getTime() <= new Date(startsAt.value).getTime(),
 );
+const percentTargetsInvalid = computed(
+  () =>
+    promoKind.value === 'discount_percent' &&
+    percentTargetsEnabled.value &&
+    targetProducts.value.length === 0,
+);
 const formInvalid = computed(
   () =>
     busy.value ||
@@ -463,7 +490,8 @@ const formInvalid = computed(
     fixedInvalid.value ||
     conditionsInvalid.value ||
     limitInvalid.value ||
-    periodInvalid.value,
+    periodInvalid.value ||
+    percentTargetsInvalid.value,
 );
 
 /** Rule payload for the selected kind (ADR 0016 percent + ADR 0023 fixed). */
@@ -486,6 +514,17 @@ function rulePayload(): { ruleType: PromoKind; parameters: Record<string, unknow
     }
     return { ruleType: 'discount_fixed', parameters };
   }
+  if (promoKind.value === 'discount_percent') {
+    const parameters: Record<string, unknown> = {
+      percent: Number(percent.value),
+    };
+    // Picked targets = the percent applies to those positions only; without
+    // targets the receipt-wide stack takes over (ADR 0016/0023).
+    if (percentTargetsEnabled.value && targetProducts.value.length > 0) {
+      parameters.targetExternalIds = targetProducts.value.map((p) => p.externalId);
+    }
+    return { ruleType: 'discount_percent', parameters };
+  }
   return {
     ruleType: promoKind.value,
     parameters: { percent: Number(percent.value) },
@@ -500,7 +539,9 @@ function conditionsPayload(): Record<string, unknown> {
   if (triggerProducts.value.length > 0) {
     conditions.products = {
       externalIds: triggerProducts.value.map((p) => p.externalId),
-      minQtyPerItem: Number(triggerQty.value),
+      ...(triggerQtyMode.value === 'total'
+        ? { minQtyTotal: Number(triggerQty.value) }
+        : { minQtyPerItem: Number(triggerQty.value) }),
     };
   }
   return conditions;
@@ -924,8 +965,9 @@ const filtered = computed(() =>
                 value="discount_percent"
                 v-model="promoKind"
               />
-              Даёт скидку в процентах — в МойСкладе цена чека снизится
-              автоматически, когда пробьют номер покупателя
+              Даёт скидку в процентах — на весь чек или только на выбранные
+              товары; в МойСкладе цена снизится автоматически, когда пробьют
+              номер покупателя
             </label>
             <label class="check">
               <input type="radio" value="discount_fixed" v-model="promoKind" />
@@ -972,6 +1014,14 @@ const filtered = computed(() =>
               class="num"
             />
           </div>
+          <label
+            v-if="promoKind === 'discount_percent'"
+            class="check"
+            style="align-self: center"
+          >
+            <input type="checkbox" v-model="percentTargetsEnabled" />
+            только на выбранные товары (иначе — на весь чек)
+          </label>
           <div v-if="promoKind === 'accrual_fixed'" class="field">
             <label for="p-expiry">Сгорание через, дней (пусто — стандарт)</label>
             <input
@@ -1094,10 +1144,7 @@ const filtered = computed(() =>
           </div>
         </div>
         <div class="field">
-          <label
-            >Товары-триггеры (пусто — любой чек); условие — количество одной
-            позиции</label
-          >
+          <label>Товары-триггеры (пусто — любой чек)</label>
           <div style="display: flex; gap: 8px; align-items: center">
             <input
               v-model="triggerSearch"
@@ -1105,6 +1152,14 @@ const filtered = computed(() =>
               style="flex: 1"
               @input="onProductSearch('trigger')"
             />
+            <select
+              v-model="triggerQtyMode"
+              style="width: 210px"
+              title="Как считать порог количества"
+            >
+              <option value="per_item">шт. одной позиции от</option>
+              <option value="total">шт. суммарно по списку от</option>
+            </select>
             <input
               v-model="triggerQty"
               type="number"
@@ -1112,9 +1167,8 @@ const filtered = computed(() =>
               step="1"
               class="num"
               style="width: 110px"
-              title="Минимум штук одной позиции, чтобы акция сработала"
+              title="Порог количества, чтобы акция сработала"
             />
-            <span class="faint" style="font-size: 11.5px">шт. от</span>
           </div>
           <div
             v-if="productOptions.length > 0"
@@ -1172,12 +1226,19 @@ const filtered = computed(() =>
             </span>
           </div>
           <p class="faint" style="margin-top: 4px; font-size: 11.5px">
-            акция сработает, если в чеке есть хотя бы одна позиция из списка в
-            указанном количестве (например «от 2 шт одной позиции»; 1+1 разных
-            товаров порог не выполняют)
+            «шт. одной позиции от» — порог выполняет одна позиция из списка
+            (например «от 2 шт одного товара»); «шт. суммарно по списку от» —
+            перечисленные товары вместе (например «от 2 любых картриджей
+            списка»)
           </p>
         </div>
-        <div v-if="promoKind === 'discount_fixed'" class="field">
+        <div
+          v-if="
+            promoKind === 'discount_fixed' ||
+            (promoKind === 'discount_percent' && percentTargetsEnabled)
+          "
+          class="field"
+        >
           <label
             >На какие товары давать скидку (пусто — на все позиции чека)</label
           >

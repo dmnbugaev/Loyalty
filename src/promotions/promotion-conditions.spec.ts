@@ -165,3 +165,54 @@ describe('parsePerMemberLimit', () => {
     expect(parsePerMemberLimit({ perMember: { period: 'per_day' } })).toBeNull();
   });
 });
+
+describe('minQtyTotal condition (суммарно по списку)', () => {
+  const items = [
+    { externalId: 'xros-mango', quantity: 1 },
+    { externalId: 'xros-ice', quantity: 1 },
+    { externalId: 'other', quantity: 5 },
+  ];
+
+  it('parses minQtyTotal and rejects mixing it with minQtyPerItem', () => {
+    const parsed = parseConditions({
+      products: { externalIds: ['xros-mango', 'xros-ice'], minQtyTotal: 2 },
+    });
+    expect(parsed?.products?.minQtyTotal).toBe(2);
+    expect(parsed?.products?.minQtyPerItem).toBeUndefined();
+    expect(
+      parseConditions({
+        products: {
+          externalIds: ['a'],
+          minQtyPerItem: 1,
+          minQtyTotal: 2,
+        },
+      }),
+    ).toBeNull();
+    expect(parseConditions({ products: { externalIds: ['a'] } })).toBeNull();
+  });
+
+  it('fires when listed SKUs together reach the threshold', () => {
+    const parsed = parseConditions({
+      products: { externalIds: ['xros-mango', 'xros-ice'], minQtyTotal: 2 },
+    })!;
+    expect(productsConditionMet(parsed, items)).toBe(true);
+  });
+
+  it('does not fire below the total threshold and ignores other products', () => {
+    const parsed = parseConditions({
+      products: { externalIds: ['xros-mango', 'xros-ice'], minQtyTotal: 3 },
+    })!;
+    expect(productsConditionMet(parsed, items)).toBe(false);
+    const alone = parseConditions({
+      products: { externalIds: ['other'], minQtyTotal: 6 },
+    })!;
+    expect(productsConditionMet(alone, items)).toBe(false);
+  });
+
+  it('keeps the per-item mode working', () => {
+    const parsed = parseConditions({
+      products: { externalIds: ['xros-mango'], minQtyPerItem: 2 },
+    })!;
+    expect(productsConditionMet(parsed, items)).toBe(false);
+  });
+});
