@@ -127,6 +127,13 @@
       "when": 1797411439920,
       "tag": "0017_narrow_energizer",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797415585958,
+      "tag": "0018_fresh_falcon",
+      "breakpoints": true
     }
   ]
 }

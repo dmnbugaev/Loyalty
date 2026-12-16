@@ -301,7 +301,10 @@ export class CutoverReadinessService {
       total,
       withMsCounterparty: linked,
       withoutMsCounterparty: without,
-      withoutSamples: samples.map((s) => s.phone),
+      // Anonymized members have no phone and are never MoySklad-sync targets.
+      withoutSamples: samples.flatMap((s) =>
+        s.phone === null ? [] : [s.phone],
+      ),
       duplicateMsCounterparty,
       failedMoyskladSync,
       failedDiscountSync,

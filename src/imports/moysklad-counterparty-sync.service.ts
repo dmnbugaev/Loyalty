@@ -132,6 +132,12 @@ export class MoyskladCounterpartySyncService {
       .limit(1);
     if (!row) return; // member or tenant disappeared — nothing to push
     const { member, slug } = row;
+    // Anonymized members (ADR 0025) have no personal data left: a queued
+    // event must close without pushing a half-empty counterparty.
+    if (member.phone === null || member.anonymizedAt) {
+      this.logger.warn(`member ${member.id}: anonymized, MoySklad push skipped`);
+      return;
+    }
 
     const refs = (member.externalRefs ?? {}) as Record<string, unknown>;
     if (refs.msCounterpartyId) return;
@@ -274,7 +280,7 @@ export class MoyskladCounterpartySyncService {
     const dryRun = options.dryRun ?? true;
     const createLimit = options.limit ?? BACKFILL_CREATE_LIMIT_DEFAULT;
 
-    const pending = await this.db
+    const pendingRows = await this.db
       .select({
         id: members.id,
         phone: members.phone,
@@ -288,6 +294,11 @@ export class MoyskladCounterpartySyncService {
           sql`${members.externalRefs}->>'msCounterpartyId' is null`,
         ),
       );
+    // Anonymized members (ADR 0025) carry no phone and are never backfill
+    // targets: they cannot match or create counterparties.
+    const pending = pendingRows.filter(
+      (row): row is typeof row & { phone: string } => row.phone !== null,
+    );
 
     const report: BackfillLinkReport = {
       slug: tenant.slug,

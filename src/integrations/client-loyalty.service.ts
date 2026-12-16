@@ -15,7 +15,8 @@ export interface ClientLoyaltySnapshot {
   status: "bound";
   member: {
     id: string;
-    phone: string;
+    /** Null for anonymized members (ADR 0025). */
+    phone: string | null;
     firstName: string | null;
     lastName: string | null;
     middleName: string | null;

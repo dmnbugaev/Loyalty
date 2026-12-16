@@ -249,7 +249,7 @@ export class RfmService {
       (rows as unknown as { rows?: unknown[] }).rows ?? (rows as unknown as unknown[]);
     return (list as Record<string, unknown>[]).map((r) => ({
       memberId: String(r.member_id),
-      phone: String(r.phone),
+      phone: typeof r.phone === "string" ? r.phone : "",
       cardNumber: r.card_number === null ? null : Number(r.card_number),
       lastName: r.last_name as string | null,
       firstName: r.first_name as string | null,
@@ -287,7 +287,7 @@ export class RfmService {
       (rows as unknown as { rows?: unknown[] }).rows ?? (rows as unknown as unknown[]);
     return (list as Record<string, unknown>[]).map((r) => ({
       memberId: String(r.member_id),
-      phone: String(r.phone),
+      phone: typeof r.phone === "string" ? r.phone : "",
       cardNumber: r.card_number === null ? null : Number(r.card_number),
       lastName: r.last_name as string | null,
       firstName: r.first_name as string | null,

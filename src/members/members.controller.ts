@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   DefaultValuePipe,
+  Delete,
   ForbiddenException,
   Get,
   Param,
@@ -18,7 +19,7 @@ import {
   type AuthenticatedEmployee,
 } from '../auth/decorators/current-employee.decorator.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
-import { FULL_ACCESS_ROLES, RMK_ROLES } from '../auth/roles.js';
+import { FULL_ACCESS_ROLES, HISTORY_ROLES, RMK_ROLES } from '../auth/roles.js';
 import {
   assertTenantAccess,
   listTenantFilter,
@@ -150,6 +151,23 @@ export class MembersController {
       details: { from: card.member.status, to: dto.status },
     });
     return { id, status: dto.status };
+  }
+
+  /**
+   * "Delete client" = anonymization (ADR 0025): personal data is erased, the
+   * member row and the append-only ledger stay. Restricted to the roles that
+   * also see audit history — this is the most destructive staff action.
+   */
+  @Delete(':id')
+  @Roles(...HISTORY_ROLES)
+  async anonymize(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentEmployee() actor: AuthenticatedEmployee,
+  ) {
+    const card = await this.membersService.findById(id);
+    assertTenantAccess(actor, card.member.tenantId);
+    await this.membersService.anonymize(id, actor);
+    return this.membersService.findById(id);
   }
 }
 

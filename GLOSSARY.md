@@ -48,6 +48,10 @@ _Avoid_: staff member creation, identity request approval
 Статус Member, определяющий условия начисления и доступные Reward. В «Лое» — Friend / Insider / Boss, присваивается по Monthly Spend предыдущего календарного месяца.
 _Avoid_: level, rank, status
 
+**Anonymization** (анонимизация):
+«Удаление клиента» в админке (`DELETE /v1/members/:id`, ADR 0025): в одной транзакции стираются личные данные Member — телефон, ФИО, дата рождения, привязки мессенджеров, OTP-челленджи, заявки кассирской регистрации, teyca-refs; Member и Account остаются в учёте заблокированными (`anonymized_at`), Ledger не трогается. Балансовые операции по анонимизированному отклоняются; обнуление баланса делается до анонимизации.
+_Avoid_: delete (для участника), hard delete, GDPR erase
+
 **Friend** (Друг):
 Базовый Tier: 0 ₽ Monthly Spend, стартовый Cashback Percent без надбавок.
 _Avoid_: basic, default

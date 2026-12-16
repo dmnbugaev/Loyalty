@@ -353,7 +353,8 @@ export class TeycaRemediationService {
   ): Promise<{
     member: {
       id: string;
-      phone: string;
+      /** Null for anonymized members (ADR 0025); remediation never targets one. */
+      phone: string | null;
       status: string;
       externalRefs: Record<string, unknown>;
     };
@@ -477,7 +478,7 @@ export class TeycaRemediationService {
   private assertPreconditions(
     operation: TeycaRemediationOperation,
     member: {
-      phone: string;
+      phone: string | null;
       status: string;
       externalRefs: Record<string, unknown>;
     },

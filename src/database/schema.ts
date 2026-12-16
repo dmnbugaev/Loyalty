@@ -159,8 +159,8 @@ export const members = pgTable(
     tenantId: uuid()
       .notNull()
       .references(() => tenants.id, { onDelete: 'restrict' }),
-    /** Normalized phone: 7XXXXXXXXXX. */
-    phone: text().notNull(),
+    /** Normalized phone: 7XXXXXXXXXX; null after anonymization (ADR 0025). */
+    phone: text(),
     lastName: text(),
     firstName: text(),
     middleName: text(),
@@ -168,6 +168,11 @@ export const members = pgTable(
     birthDate: date({ mode: 'string' }),
     status: text().notNull().default('active'),
     source: text().notNull(),
+    /**
+     * When personal data was erased (anonymization, ADR 0025): the member row
+     * stays for the append-only ledger, but phone/name/identities are gone.
+     */
+    anonymizedAt: timestamp({ withTimezone: true, mode: 'date' }),
     /**
      * Short member card number (7 digits from 1000001), unique per tenant —
      * the cashier-facing identifier scanned/typed at the workstation (ADR 0010).

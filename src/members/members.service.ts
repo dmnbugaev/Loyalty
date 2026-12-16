@@ -16,8 +16,11 @@ import {
   loyaltyRules,
   memberIdentities,
   memberPeriodStats,
+  memberRegistrations,
   members,
   purchases,
+  redemptionRequests,
+  verificationChallenges,
 } from "../database/schema.js";
 import { normalizePhone } from "../common/phone.js";
 import { enqueueCounterpartySync } from "../imports/moysklad-counterparty-sync.service.js";
@@ -27,6 +30,7 @@ import { periodOf } from "../ledger/period.js";
 import { computeCashbackPercent, type TieredCashbackParams } from "../ledger/rules-engine.js";
 import { nextCardNumber } from "./card-number.js";
 import type { CreateMemberDto, UpdateMemberDto } from "./dto/member.dto.js";
+import type { AuthenticatedEmployee } from "../auth/decorators/current-employee.decorator.js";
 
 export type MemberRow = typeof members.$inferSelect;
 
@@ -380,7 +384,7 @@ export class MembersService {
     memberId: string,
     providerUserId: string,
     username: string | null,
-    phone: string,
+    phone: string | null,
   ): void {
     this.audit.record({
       actor: { system: true },
@@ -581,6 +585,102 @@ export class MembersService {
       await tx.update(members).set({ status, updatedAt: new Date() }).where(eq(members.id, id));
       await tx.update(accounts).set({ status, updatedAt: new Date() }).where(eq(accounts.memberId, id));
     });
+  }
+
+  /**
+   * Anonymization (ADR 0025) — what the admin panel's "delete client" does.
+   * The member row survives (accounts/purchases/ledger/promotion
+   * applications reference it with onDelete restrict, and the ledger is
+   * append-only), but every personal attribute is erased in one transaction:
+   * phone, full name, birth date, messenger identities with their OTP
+   * challenges (attempts carry IPs), cashier registrations (they hold
+   * phone/name too) and the teyca external refs. The account is blocked, so
+   * nothing accrues or redeems afterwards. The MoySklad counterparty link
+   * stays on purpose: the remote counterparty cannot be deleted and keeping
+   * the id stops the intake poller from re-linking a new member to it.
+   */
+  async anonymize(id: string, actor: AuthenticatedEmployee): Promise<MemberRow> {
+    const member = await this.mustExist(id);
+    if (member.anonymizedAt !== null) {
+      throw new ConflictException("Участник уже анонимизирован");
+    }
+    const anonymizedAt = new Date();
+    const refs = { ...((member.externalRefs ?? {}) as Record<string, unknown>) };
+    delete refs.teycaUserId;
+    delete refs.teycaUserIds;
+
+    await this.db.transaction(async (tx) => {
+      // Identity ids first: challenges reference them with onDelete restrict,
+      // so the challenges (and their cascaded attempts) go before identities.
+      const identities = await tx
+        .select({ id: memberIdentities.id })
+        .from(memberIdentities)
+        .where(eq(memberIdentities.memberId, id));
+      const identityIds = identities.map((row) => row.id);
+      const [account] = await tx
+        .select({ id: accounts.id })
+        .from(accounts)
+        .where(eq(accounts.memberId, id))
+        .limit(1);
+      const redemptionIds = account
+        ? await tx
+            .select({ id: redemptionRequests.id })
+            .from(redemptionRequests)
+            .where(eq(redemptionRequests.accountId, account.id))
+        : [];
+      // Voice redemption challenges carry the phone but no identity link —
+      // clear them through the member's redemption requests.
+      const challengeScope = or(
+        identityIds.length > 0
+          ? inArray(verificationChallenges.memberIdentityId, identityIds)
+          : undefined,
+        redemptionIds.length > 0
+          ? inArray(
+              verificationChallenges.redemptionRequestId,
+              redemptionIds.map((row) => row.id),
+            )
+          : undefined,
+      );
+      // A scope-less delete would wipe other members' challenges — never run it.
+      if (challengeScope !== undefined) {
+        await tx.delete(verificationChallenges).where(challengeScope);
+      }
+      // Registrations reference the member with restrict; deleting the rows
+      // cascades their registration OTP challenges.
+      await tx.delete(memberRegistrations).where(eq(memberRegistrations.memberId, id));
+      await tx.delete(memberIdentities).where(eq(memberIdentities.memberId, id));
+      await tx
+        .update(members)
+        .set({
+          phone: null,
+          lastName: null,
+          firstName: null,
+          middleName: null,
+          birthDate: null,
+          status: "blocked",
+          anonymizedAt,
+          externalRefs: refs,
+          updatedAt: anonymizedAt,
+        })
+        .where(eq(members.id, id));
+      await tx
+        .update(accounts)
+        .set({ status: "blocked", updatedAt: anonymizedAt })
+        .where(eq(accounts.memberId, id));
+      await this.audit.recordTx(tx, {
+        actor,
+        tenantId: member.tenantId,
+        action: "member.anonymized",
+        entityType: "member",
+        entityId: id,
+        details: {
+          hadPhone: member.phone !== null,
+          identityCount: identityIds.length,
+          clearedFields: ["phone", "lastName", "firstName", "middleName", "birthDate"],
+        },
+      });
+    });
+    return this.mustExist(id);
   }
 
   private async mustExist(id: string): Promise<MemberRow> {

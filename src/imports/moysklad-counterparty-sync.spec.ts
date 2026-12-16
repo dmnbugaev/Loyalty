@@ -9,6 +9,7 @@ const member = (over: Record<string, unknown>): Record<string, unknown> => ({
   tenantId: "tenant-1",
   phone: "79001112233",
   source: "telegram",
+  anonymizedAt: null,
   externalRefs: {},
   ...over,
 });

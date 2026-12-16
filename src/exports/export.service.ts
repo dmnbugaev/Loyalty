@@ -99,7 +99,7 @@ export class ExportService {
       const totalSpendMinor = spend?.total ?? 0;
       const purchasesCount = spend?.count ?? 0;
       sheet.addRow({
-        phone: row.phone,
+        phone: row.phone ?? "",
         cardNumber: row.cardNumber ?? "",
         lastName: row.lastName ?? "",
         firstName: row.firstName ?? "",
