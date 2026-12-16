@@ -29,21 +29,36 @@ import {
   verificationAttempts,
   verificationChallenges,
 } from "../database/schema.js";
+import { RateLimitService } from "../auth/rate-limit.service.js";
 import { LedgerService, type RedemptionInput, type RedemptionRequestRow } from "../ledger/ledger.service.js";
 import { OutboxService } from "../outbox/outbox.service.js";
-import { VERIFICATION_SENDERS, type SenderRegistry } from "./senders.js";
+import { VERIFICATION_SENDERS, type Channel, type SenderRegistry } from "./senders.js";
 
 const CODE_TTL_SECONDS = 180;
 const CODE_LENGTH = 6;
 /** Initial code + 3 resends per redemption request. */
 const MAX_CHALLENGES_PER_REQUEST = 4;
 const RESEND_COOLDOWN_SECONDS = 30;
+/** Voice calls are paid: per-phone hourly cap for the delivery worker. */
+const VOICE_CALL_WINDOW_MS = 60 * 60 * 1000;
 
 export type IdentityRow = typeof memberIdentities.$inferSelect;
 
+/**
+ * Where an OTP for the account owner goes (ADR 0024 cascade): a bound
+ * messenger identity when there is one (telegram preferred), otherwise a
+ * voice call to the member phone. Phone is kept on the target either way —
+ * the resend fallback switches a failing messenger delivery to it.
+ */
+export interface OtpTarget {
+  channel: Channel;
+  identityId: string | null;
+  phone: string | null;
+}
+
 export interface RedemptionStartResult {
   request: RedemptionRequestRow;
-  channel: IdentityRow["provider"];
+  channel: Channel;
 }
 
 @Injectable()
@@ -54,6 +69,7 @@ export class VerificationService implements OnModuleInit {
     @Inject(DB) private readonly db: Db,
     private readonly ledger: LedgerService,
     private readonly outbox: OutboxService,
+    private readonly rate: RateLimitService,
     @Inject(VERIFICATION_SENDERS) private readonly senders: SenderRegistry,
     private readonly config: ConfigService,
   ) {}
@@ -73,19 +89,19 @@ export class VerificationService implements OnModuleInit {
     input: RedemptionInput,
   ): Promise<RedemptionStartResult> {
     const result = await this.db.transaction(async (tx) => {
-      const identity = await this.identityForAccount(tx, input.accountId);
-      if (!identity) {
+      const target = await this.resolveOtpTarget(tx, input.accountId);
+      if (target.channel === "voice" && !target.phone) {
         throw new UnprocessableEntityException(
-          "У участника нет привязанного мессенджера для подтверждения списаний",
+          "У участника нет ни привязанного мессенджера, ни телефона для звонка",
         );
       }
       const request = await this.ledger.createRedemptionTx(tx, input);
-      const challenge = await this.createChallengeTx(tx, request, identity);
+      const challenge = await this.createChallengeTx(tx, request.id, "redemption", target);
       await tx.insert(outboxEvents).values({
         eventType: "otp.send",
         payload: { challengeId: challenge.id } as Record<string, unknown>,
       });
-      return { request, channel: identity.provider as RedemptionStartResult["channel"] };
+      return { request, channel: target.channel };
     });
     void this.outbox.kick();
     return result;
@@ -94,13 +110,17 @@ export class VerificationService implements OnModuleInit {
   async resend(requestId: string): Promise<{ channel: string; expiresAt: Date }> {
     const result = await this.db.transaction(async (tx) => {
       const request = await this.lockPendingRequest(tx, requestId);
-      const identity = await this.identityForAccount(tx, request.accountId);
-      if (!identity) {
-        throw new ServiceUnavailableException("Identity disappeared");
+      let target = await this.resolveOtpTarget(tx, request.accountId);
+      if (target.channel === "voice" && !target.phone) {
+        throw new ServiceUnavailableException("Delivery target disappeared");
       }
 
       const existing = await tx
-        .select({ createdAt: verificationChallenges.createdAt })
+        .select({
+          createdAt: verificationChallenges.createdAt,
+          channel: verificationChallenges.channel,
+          deliveryError: verificationChallenges.deliveryError,
+        })
         .from(verificationChallenges)
         .where(eq(verificationChallenges.redemptionRequestId, requestId))
         .orderBy(desc(verificationChallenges.createdAt));
@@ -114,12 +134,27 @@ export class VerificationService implements OnModuleInit {
         );
       }
 
-      const challenge = await this.createChallengeTx(tx, request, identity);
+      // Cascade fallback (ADR 0024): a persistently failing messenger
+      // delivery switches the resend to a voice call on the member phone.
+      const latest = existing[0];
+      if (
+        latest.channel !== "voice" &&
+        latest.deliveryError &&
+        target.channel !== "voice" &&
+        target.phone
+      ) {
+        this.logger.warn(
+          `resend ${requestId}: switching cascade ${latest.channel} → voice after delivery failure`,
+        );
+        target = { ...target, channel: "voice", identityId: null };
+      }
+
+      const challenge = await this.createChallengeTx(tx, request.id, "redemption", target);
       await tx.insert(outboxEvents).values({
         eventType: "otp.send",
         payload: { challengeId: challenge.id } as Record<string, unknown>,
       });
-      return { channel: identity.provider, expiresAt: challenge.expiresAt };
+      return { channel: target.channel, expiresAt: challenge.expiresAt };
     });
     void this.outbox.kick();
     return result;
@@ -231,7 +266,8 @@ export class VerificationService implements OnModuleInit {
         eq(redemptionRequests.id, verificationChallenges.redemptionRequestId),
       )
       .innerJoin(tenants, eq(tenants.id, redemptionRequests.tenantId))
-      .innerJoin(
+      // Voice challenges have no identity — the phone lives on the challenge.
+      .leftJoin(
         memberIdentities,
         eq(memberIdentities.id, verificationChallenges.memberIdentityId),
       )
@@ -246,18 +282,39 @@ export class VerificationService implements OnModuleInit {
     );
     if (ttlLeft <= 0) return;
 
+    // Paid-call guard: stop retrying a phone that already got its hourly
+    // share of voice codes. Recorded as a delivery error without rethrow so
+    // the outbox does not keep hammering Exolve until the window resets.
+    if (challenge.channel === "voice") {
+      const limit = this.config.get<number>("exolve.callsPerPhonePerHour") ?? 5;
+      const allowed = this.rate.hit(
+        `voice-otp:${challenge.phone}`,
+        limit,
+        VOICE_CALL_WINDOW_MS,
+      );
+      if (!allowed) {
+        await this.db
+          .update(verificationChallenges)
+          .set({ deliveryError: "Превышен лимит звонков на этот номер, попробуйте позже" })
+          .where(eq(verificationChallenges.id, challenge.id));
+        return;
+      }
+    }
+
     const key = parseKey(this.config.getOrThrow<string>("otp.encryptionKey"), "OTP_ENCRYPTION_KEY");
     const code = decrypt(challenge.codeEncrypted, key);
     const sender = this.senders[challenge.channel as "telegram" | "max" | "voice"];
     if (!sender) {
       throw new ServiceUnavailableException(`No sender for channel ${challenge.channel}`);
     }
+    let providerMessageId: string | null;
     try {
-      await sender.send({
+      providerMessageId = await sender.send({
         tenantSlug: row.tenantSlug,
         tenantName: row.tenantName,
         channel: challenge.channel as "telegram" | "max" | "voice",
-        providerUserId: row.providerUserId,
+        providerUserId: row.providerUserId ?? undefined,
+        phone: challenge.phone ?? undefined,
         code,
         ttlSeconds: ttlLeft,
         context: { kind: "redemption", pointsRequested: row.request.pointsRequested },
@@ -274,7 +331,7 @@ export class VerificationService implements OnModuleInit {
     }
     await this.db
       .update(verificationChallenges)
-      .set({ deliveredAt: new Date(), deliveryError: null })
+      .set({ deliveredAt: new Date(), deliveryError: null, providerMessageId })
       .where(eq(verificationChallenges.id, challenge.id));
     this.logger.debug(`otp delivered: challenge ${challenge.id}`);
   }
@@ -315,18 +372,28 @@ export class VerificationService implements OnModuleInit {
   /* Internals                                                         */
   /* ---------------------------------------------------------------- */
 
+  /**
+   * Shared by both OTP purposes: deactivates previous active codes of the
+   * scope and creates the next one for the cascade target.
+   */
   private async createChallengeTx(
     tx: Db,
-    request: RedemptionRequestRow,
-    identity: IdentityRow,
+    scopeId: string,
+    purpose: "redemption" | "registration",
+    target: OtpTarget,
   ) {
-    // Deactivate previous active codes of this request (one active at a time).
+    // Deactivate previous active codes of this scope (one active at a time).
     await tx
       .update(verificationChallenges)
       .set({ consumedAt: new Date(), codeEncrypted: null })
       .where(
         and(
-          eq(verificationChallenges.redemptionRequestId, request.id),
+          eq(
+            purpose === "redemption"
+              ? verificationChallenges.redemptionRequestId
+              : verificationChallenges.registrationRequestId,
+            scopeId,
+          ),
           isNull(verificationChallenges.consumedAt),
         ),
       );
@@ -338,9 +405,12 @@ export class VerificationService implements OnModuleInit {
     const [challenge] = await tx
       .insert(verificationChallenges)
       .values({
-        redemptionRequestId: request.id,
-        channel: identity.provider,
-        memberIdentityId: identity.id,
+        redemptionRequestId: purpose === "redemption" ? scopeId : null,
+        registrationRequestId: purpose === "registration" ? scopeId : null,
+        purpose,
+        channel: target.channel,
+        memberIdentityId: target.identityId,
+        phone: target.channel === "voice" ? target.phone : null,
         codeHash: hmacHex(code, hmacKey),
         codeEncrypted: encrypt(code, encKey),
         maxAttempts: 5,
@@ -350,17 +420,32 @@ export class VerificationService implements OnModuleInit {
     return challenge;
   }
 
-  /** Active identity for the account owner; telegram preferred. */
-  private async identityForAccount(tx: Db, accountId: string): Promise<IdentityRow | null> {
+  /**
+   * Cascade target for the account owner (ADR 0024): bound telegram, then
+   * bound max, otherwise a voice call to the member phone.
+   */
+  private async resolveOtpTarget(tx: Db, accountId: string): Promise<OtpTarget> {
     const [row] = await tx
-      .select({ identity: memberIdentities })
-      .from(memberIdentities)
-      .innerJoin(members, eq(members.id, memberIdentities.memberId))
-      .innerJoin(accounts, eq(accounts.memberId, members.id))
+      .select({
+        identityId: memberIdentities.id,
+        provider: memberIdentities.provider,
+        phone: members.phone,
+      })
+      .from(accounts)
+      .innerJoin(members, eq(members.id, accounts.memberId))
+      .leftJoin(memberIdentities, eq(memberIdentities.memberId, members.id))
       .where(eq(accounts.id, accountId))
-      .orderBy(sql`case when ${memberIdentities.provider} = 'telegram' then 0 else 1 end`)
+      .orderBy(
+        sql`case when ${memberIdentities.provider} = 'telegram' then 0 when ${memberIdentities.provider} = 'max' then 1 else 2 end`,
+      )
       .limit(1);
-    return row?.identity ?? null;
+    if (!row) {
+      throw new NotFoundException("Account not found");
+    }
+    if (row.provider === "telegram" || row.provider === "max") {
+      return { channel: row.provider, identityId: row.identityId, phone: row.phone };
+    }
+    return { channel: "voice", identityId: null, phone: row.phone };
   }
 
   private async lockPendingRequest(tx: Db, requestId: string): Promise<RedemptionRequestRow> {

@@ -1,6 +1,7 @@
 import { Module, forwardRef } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { EXOLVE_FETCH, exolveFetch } from "./exolve-transport.js";
+import { AuthModule } from "../auth/auth.module.js";
 import { LedgerModule } from "../ledger/ledger.module.js";
 import {
   ConsoleVerificationSender,
@@ -13,7 +14,7 @@ import {
 import { VerificationService } from "./verification.service.js";
 
 @Module({
-  imports: [forwardRef(() => LedgerModule)],
+  imports: [forwardRef(() => LedgerModule), AuthModule],
   providers: [
     TelegramVerificationSender,
     MaxVerificationSender,

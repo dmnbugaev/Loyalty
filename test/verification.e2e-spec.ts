@@ -25,11 +25,23 @@ class CapturingSender implements VerificationSender {
   /** When true, send() throws — simulates a broken messenger channel. */
   static failMode = false;
 
-  async send(input: SendCodeInput): Promise<void> {
+  async send(input: SendCodeInput): Promise<string | null> {
     if (CapturingSender.failMode) {
       throw new Error("Telegram API is unreachable (test failure mode)");
     }
     CapturingSender.sent.push(input);
+    return null;
+  }
+}
+
+/** Voice OTP mock (Exolve stands in for it in tests). */
+class CapturingVoiceSender implements VerificationSender {
+  readonly channel = "voice" as const;
+  static sent: SendCodeInput[] = [];
+
+  async send(input: SendCodeInput): Promise<string | null> {
+    CapturingVoiceSender.sent.push(input);
+    return "cal-test-voice-1";
   }
 }
 
@@ -41,12 +53,15 @@ async function login(app: INestApplication<App>, loginName: string): Promise<str
   return response.body.accessToken as string;
 }
 
-async function waitForCode(minCount = 1): Promise<string> {
+async function waitForCode(
+  sender: typeof CapturingSender | typeof CapturingVoiceSender = CapturingSender,
+  minCount = 1,
+): Promise<string> {
   // Generous budget: the outbox worker ticks every 3s and can lag under a
   // full parallel suite run; exits immediately when delivery is quick.
   for (let i = 0; i < 200; i += 1) {
-    if (CapturingSender.sent.length >= minCount) {
-      return CapturingSender.sent.at(-1)!.code;
+    if (sender.sent.length >= minCount) {
+      return sender.sent.at(-1)!.code;
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
@@ -90,10 +105,11 @@ describe("OTP verification and identity binding (e2e)", () => {
         telegram: new CapturingSender(),
         max: {
           channel: "max" as const,
-          send: async () => {
+          send: async (): Promise<string | null> => {
             throw new Error("MAX bot token is not configured (external blocker)");
           },
         },
+        voice: new CapturingVoiceSender(),
       })
       .compile();
     app = await bootApp(moduleRef);
@@ -111,6 +127,7 @@ describe("OTP verification and identity binding (e2e)", () => {
     app.get(RateLimitService).reset();
     CapturingSender.sent = [];
     CapturingSender.failMode = false;
+    CapturingVoiceSender.sent = [];
 
     tenantId = (await tenants.create({ slug: "prohook", name: "ProHook" })).id;
     await employees.create({
@@ -164,13 +181,68 @@ describe("OTP verification and identity binding (e2e)", () => {
     await accessClient.end();
   });
 
-  it("redemption without a bound messenger is rejected", async () => {
+  it("redemption without a bound messenger falls back to a voice call (cascade)", async () => {
     await accrue(100_000);
-    await request(app.getHttpServer())
+    const started = await request(app.getHttpServer())
       .post("/v1/ops/redemptions")
       .set("Authorization", `Bearer ${cashierToken}`)
       .send({ memberId, storeId, purchaseAmountMinor: 100_000, pointsRequested: 10 })
-      .expect(422);
+      .expect(201);
+    expect(started.body.channel).toBe("voice");
+    const requestId = started.body.id as string;
+
+    const code = await waitForCode(CapturingVoiceSender);
+    const call = CapturingVoiceSender.sent.at(-1)!;
+    expect(call.phone).toBe("79001112233");
+    expect(call.providerUserId).toBeUndefined();
+    expect(call.context).toEqual({ kind: "redemption", pointsRequested: 10 });
+
+    const status = await waitForOtpStatus(app, cashierToken, requestId, "sent");
+    expect(status).toMatchObject({ channel: "voice", status: "sent" });
+
+    const confirmed = await request(app.getHttpServer())
+      .post(`/v1/ops/redemptions/${requestId}/confirm`)
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ code })
+      .expect(200);
+    expect(confirmed.body.status).toBe("confirmed");
+  });
+
+  it("resend switches the cascade to a voice call after failed messenger delivery", async () => {
+    await bindViaApi();
+    await accrue(100_000);
+
+    CapturingSender.failMode = true;
+    const started = await request(app.getHttpServer())
+      .post("/v1/ops/redemptions")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId, purchaseAmountMinor: 100_000, pointsRequested: 10 })
+      .expect(201);
+    expect(started.body.channel).toBe("telegram");
+    const requestId = started.body.id as string;
+    await waitForOtpStatus(app, cashierToken, requestId, "failed", 10_000);
+
+    // Rewind creation time to bypass the resend cooldown (SQL — test-only).
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    await client`update verification_challenges set created_at = created_at - interval '1 minute' where redemption_request_id = ${requestId}`;
+    await client.end();
+
+    const resent = await request(app.getHttpServer())
+      .post(`/v1/ops/redemptions/${requestId}/resend`)
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .expect(201);
+    expect(resent.body.channel).toBe("voice");
+
+    const code = await waitForCode(CapturingVoiceSender);
+    expect(CapturingVoiceSender.sent.at(-1)!.phone).toBe("79001112233");
+
+    // The voice code confirms the redemption even though telegram stayed broken.
+    const confirmed = await request(app.getHttpServer())
+      .post(`/v1/ops/redemptions/${requestId}/confirm`)
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ code })
+      .expect(200);
+    expect(confirmed.body.status).toBe("confirmed");
   });
 
   it("the retired miniapp identity request endpoint is gone", async () => {
@@ -196,7 +268,7 @@ describe("OTP verification and identity binding (e2e)", () => {
     expect(code).toMatch(/^\d{6}$/);
     // Message includes the required pieces (network, points, warning).
     const message = CapturingSender.sent.at(-1)!;
-    expect(message.pointsRequested).toBe(30);
+    expect(message.context).toEqual({ kind: "redemption", pointsRequested: 30 });
     expect(message.tenantName).toBe("ProHook");
 
     // Delivery state is visible to the cashier UI.
@@ -286,7 +358,7 @@ describe("OTP verification and identity binding (e2e)", () => {
       .post(`/v1/ops/redemptions/${requestId}/resend`)
       .set("Authorization", `Bearer ${cashierToken}`)
       .expect(201);
-    const secondCode = await waitForCode(2);
+    const secondCode = await waitForCode(undefined, 2);
     expect(secondCode).not.toBe(firstCode);
 
     // Old code is dead.

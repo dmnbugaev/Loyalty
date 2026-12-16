@@ -57,8 +57,9 @@ class CapturingSender implements VerificationSender {
   readonly channel = 'telegram' as const;
   static sent: SendCodeInput[] = [];
 
-  async send(input: SendCodeInput): Promise<void> {
+  async send(input: SendCodeInput): Promise<string | null> {
     CapturingSender.sent.push(input);
+    return null;
   }
 }
 

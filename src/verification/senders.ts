@@ -25,7 +25,12 @@ export interface SendCodeInput {
 
 export interface VerificationSender {
   readonly channel: Channel;
-  send(input: SendCodeInput): Promise<void>;
+  /**
+   * Delivers the code; resolves to the provider message id (e.g. the Exolve
+   * call_id) when the provider returns one, or null. Throws on failure —
+   * the outbox retries and the challenge records the deliveryError.
+   */
+  send(input: SendCodeInput): Promise<string | null>;
 }
 
 export const VERIFICATION_SENDERS = Symbol("VERIFICATION_SENDERS");
@@ -68,7 +73,7 @@ export class TelegramVerificationSender implements VerificationSender {
   readonly channel = "telegram" as const;
   private readonly logger = new Logger(TelegramVerificationSender.name);
 
-  async send(input: SendCodeInput): Promise<void> {
+  async send(input: SendCodeInput): Promise<string | null> {
     const token = envToken("TELEGRAM_BOT_TOKEN_", input.tenantSlug);
     if (!token) {
       throw new Error(`Telegram bot token is not configured for ${input.tenantSlug}`);
@@ -86,6 +91,7 @@ export class TelegramVerificationSender implements VerificationSender {
       );
     }
     this.logger.debug(`otp sent via telegram to user ${input.providerUserId}`);
+    return null;
   }
 }
 
@@ -99,7 +105,7 @@ export class MaxVerificationSender implements VerificationSender {
   readonly channel = "max" as const;
   private readonly logger = new Logger(MaxVerificationSender.name);
 
-  async send(input: SendCodeInput): Promise<void> {
+  async send(input: SendCodeInput): Promise<string | null> {
     const token = envToken("MAX_BOT_TOKEN_", input.tenantSlug);
     if (!token) {
       throw new Error(`MAX bot token is not configured for ${input.tenantSlug} (external blocker)`);
@@ -120,6 +126,7 @@ export class MaxVerificationSender implements VerificationSender {
       throw new Error(`MAX messages failed: HTTP ${response.status} ${body.slice(0, 200)}`);
     }
     this.logger.debug(`otp sent via max to user ${input.providerUserId}`);
+    return null;
   }
 }
 
@@ -138,7 +145,7 @@ export class ExolveVoiceVerificationSender implements VerificationSender {
     private readonly config: ConfigService,
   ) {}
 
-  async send(input: SendCodeInput): Promise<void> {
+  async send(input: SendCodeInput): Promise<string | null> {
     if (!input.phone) {
       throw new Error("Voice sender requires the member phone");
     }
@@ -155,6 +162,7 @@ export class ExolveVoiceVerificationSender implements VerificationSender {
       { destination: input.phone, text: spokenOtpText(input) },
     );
     this.logger.debug(`otp call placed via exolve to ${input.phone}: ${result.callId}`);
+    return result.callId;
   }
 }
 
@@ -164,11 +172,12 @@ export class ConsoleVerificationSender implements VerificationSender {
   readonly channel = "telegram" as const;
   private readonly logger = new Logger(ConsoleVerificationSender.name);
 
-  async send(input: SendCodeInput): Promise<void> {
+  async send(input: SendCodeInput): Promise<string | null> {
     if (process.env.NODE_ENV === "production" && process.env.DEV_VERIFICATION_CONSOLE !== "true") {
       throw new Error("Console sender is not allowed in production");
     }
     const target = input.phone ?? input.providerUserId;
     this.logger.warn(`[DEV OTP] tenant=${input.tenantSlug} channel=${input.channel} target=${target} code=${input.code}`);
+    return null;
   }
 }
