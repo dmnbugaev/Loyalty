@@ -36,7 +36,7 @@ async function login(app: INestApplication<App>, loginName: string): Promise<str
 interface CapturedPut {
   /** The counterparty uuid from the row URL. */
   id: string;
-  bonusPoints: number;
+  name: string;
 }
 
 const captured: CapturedPut[] = [];
@@ -45,8 +45,15 @@ function resetCaptured(): void {
   captured.length = 0;
 }
 
+/** Учётные имена контрагентов в МойСклад, которые видит GET (name-режим). */
+const MS_NAMES: Record<string, string> = {
+  [CP_LINKED]: "Смирнов Алексей",
+  [CP_LINKED_ZERO]: "Иванова Анна",
+  [CP_UNLINKED]: "Петров Пётр",
+};
+
 /**
- * Стаб МойСклад: перехватывает только bulk PUT контрагентов (пуш балансов);
+ * Стаб МойСклад: GET контрагента (текущее имя) и PUT имени (name-режим пуша);
  * всё прочее — отказ, чтобы случайно уехавшие запросы были видны.
  */
 function moyskladStub(): (
@@ -60,9 +67,16 @@ function moyskladStub(): (
     if (init?.method === "PUT" && url.includes("/entity/counterparty/") && init.body) {
       const match = /entity\/counterparty\/([0-9a-f-]{36})$/.exec(url);
       if (!match) return { ok: false, status: 400, text: async () => "bad url" };
-      const body = JSON.parse(init.body) as { bonusPoints: number };
-      captured.push({ id: match[1]!, bonusPoints: body.bonusPoints });
+      const body = JSON.parse(init.body) as { name: string };
+      captured.push({ id: match[1]!, name: body.name });
+      MS_NAMES[match[1]!] = body.name;
       return { ok: true, status: 200, text: async () => "{}" };
+    }
+    if (init?.method === undefined && url.includes("/entity/counterparty/")) {
+      const match = /entity\/counterparty\/([0-9a-f-]{36})$/.exec(url);
+      const name = match ? MS_NAMES[match[1]!] : undefined;
+      if (name === undefined) return { ok: false, status: 404, text: async () => "not found" };
+      return { ok: true, status: 200, text: async () => JSON.stringify({ id: match![1], name }) };
     }
     return { ok: false, status: 503, text: async () => "unexpected call" };
   };
@@ -177,7 +191,7 @@ describe("MoySklad balance push (e2e, ADR 0026)", () => {
 
     expect(captured).toHaveLength(1);
     expect(captured[0]!.id).toBe(CP_LINKED);
-    expect(captured[0]!.bonusPoints).toBe(100);
+    expect(captured[0]!.name).toBe("Смирнов Алексей · 100 б.");
 
     const client = postgres(process.env.DATABASE_URL!, { max: 1 });
     const [mark] = await client`
@@ -210,7 +224,8 @@ describe("MoySklad balance push (e2e, ADR 0026)", () => {
     const report = await push.pushOnce();
     expect(report.tenants[0]!.pushed).toBe(1);
     expect(captured[0]!.id).toBe(CP_LINKED);
-    expect(captured[0]!.bonusPoints).toBe(0);
+    // Суффикс снят, имя вернулось к учётному — ноль суффикс не носит.
+    expect(captured[0]!.name).toBe("Смирнов Алексей");
   });
 
   it("manual endpoint runs the push for the tenant and is closed to cashiers", async () => {

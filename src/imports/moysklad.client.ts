@@ -658,11 +658,10 @@ export class MoySkladClient {
 
   /**
    * Writes the Loya balance into counterparty.bonusPoints (ADR 0026) so the
-   * МойСклад касса displays it. MoySklad has NO bulk counterparty update
-   * (PUT collection answers 1012 "identifier missing" for both meta.href and
-   * id-in-body rows — verified live 16.12.2026), so the push walks rows one
-   * by one. retryHttp rides out 429/5xx — the walk shares the account request
-   * budget with the poller and the catalog sync.
+   * МойСклад касса displays it. KNOWN DEAD END: MoySklad silently IGNORES the
+   * field — 200 never persists (verified for participants and non-participants
+   * alike, 16.12.2026). Also no bulk form exists (1012). Kept for the record;
+   * the working display mode is updateCounterpartyName.
    */
   async updateCounterpartyBalance(
     slug: string,
@@ -680,6 +679,32 @@ export class MoySkladClient {
     if (!response.ok) {
       throw new ServiceUnavailableException(
         `МойСклад отклонил обновление баланса контрагента: HTTP ${response.status}`,
+      );
+    }
+  }
+
+  /**
+   * Balance display mode (ADR 0026): the balance travels in the counterparty
+   * NAME — «Иванов Иван · 745 б.» — the only API-writable field the МойСклад
+   * касса shows to the cashier at customer entry. `name` must already carry
+   * the base name with the suffix applied (the push service builds it).
+   */
+  async updateCounterpartyName(
+    slug: string,
+    id: string,
+    name: string,
+  ): Promise<void> {
+    const token = moyskladToken(slug);
+    const response = await this.fetchWithRetryBody(
+      `https://api.moysklad.ru/api/remap/1.2/entity/counterparty/${id}`,
+      token,
+      'PUT',
+      { name },
+      true,
+    );
+    if (!response.ok) {
+      throw new ServiceUnavailableException(
+        `МойСклад отклонил переименование контрагента: HTTP ${response.status}`,
       );
     }
   }

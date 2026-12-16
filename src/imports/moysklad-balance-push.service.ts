@@ -70,6 +70,24 @@ function initialBudget(): number {
   return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : INITIAL_BUDGET_DEFAULT;
 }
 
+/** Display surface: "name" (counterparty name suffix — works) or the dead "bonuspoints". */
+export function displayMode(): "name" | "bonuspoints" {
+  return process.env.MOYSKLAD_BALANCE_PUSH_MODE?.trim().toLowerCase() === "bonuspoints"
+    ? "bonuspoints"
+    : "name";
+}
+
+const NAME_SUFFIX = /\s*·\s*\d+\s*б\.\s*$/u;
+
+/**
+ * Strips the balance suffix («Иванов Иван · 745 б.» → «Иванов Иван») from a
+ * counterparty name, whatever form a previous pass left there. The suffix is
+ * always ours — the remainder is the accounting name Loya never touches.
+ */
+export function stripBalanceSuffix(name: string): string {
+  return name.replace(NAME_SUFFIX, "").trimEnd();
+}
+
 /**
  * Push-based balance mirror (Лоя → МойСклад, ADR 0026): the cashier enters
  * the customer in the МойСклад касса and sees the Loya balance there — the
@@ -235,7 +253,19 @@ export class MoyskladBalancePushService implements OnModuleInit, OnModuleDestroy
   ): Promise<number> {
     let pushed = 0;
     for (const row of rows) {
-      await this.moysklad.updateCounterpartyBalance(slug, row.msId, row.balance);
+      if (displayMode() === "name") {
+        // The suffix rides on the MoySklad-side name, so read the CURRENT
+        // name first — Loya never overwrites the accounting name itself.
+        const counterparty = await this.moysklad.counterpartyById(slug, row.msId);
+        if (!counterparty) continue; // row vanished in MoySklad — nothing to rename
+        const base = stripBalanceSuffix(counterparty.name ?? "");
+        const name = row.balance > 0 ? `${base} · ${row.balance} б.` : base;
+        await this.moysklad.updateCounterpartyName(slug, row.msId, name);
+      } else {
+        // bonusPoints mode: known dead end (MoySklad ignores the field),
+        // kept only for the record — see ADR 0026.
+        await this.moysklad.updateCounterpartyBalance(slug, row.msId, row.balance);
+      }
       pushed += 1;
     }
     return pushed;
