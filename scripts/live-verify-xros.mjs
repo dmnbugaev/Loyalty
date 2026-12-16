@@ -15,6 +15,7 @@
  *
  * Run: node --env-file=.env scripts/live-verify-xros.mjs
  */
+import crypto from "node:crypto";
 import pg from "postgres";
 import jwt from "jsonwebtoken";
 
@@ -130,14 +131,14 @@ try {
   });
   msCounterpartyId = madeCp.json?.id ?? null;
   pass("МС counterparty создан", madeCp.status === 200 || madeCp.status === 201, msCounterpartyId ?? JSON.stringify(madeCp.json).slice(0, 120));
-  const memberId = `aaaaaaaa-1111-7000-8000-00000000000c`;
+  const memberId = crypto.randomUUID();
   await sql`
     insert into members (id, tenant_id, phone, source, external_refs)
     values (${memberId}, ${TENANT}, ${PHONE}, ${`manual`},
-            ${JSON.stringify({ msCounterpartyId })}::jsonb)`;
+            jsonb_build_object(${`msCounterpartyId`}::text, ${msCounterpartyId}::text))`;
   await sql`
     insert into accounts (id, member_id, tenant_id, balance_points)
-    values (${`aaaaaaaa-2222-7000-8000-00000000000c`}, ${memberId}, ${TENANT}, 0)`;
+    values (${crypto.randomUUID()}, ${memberId}, ${TENANT}, 0)`;
   pass("участник в Лое со связью (как после вебхука)", true, memberId);
 
   const adj = await loya("POST", "/ops/adjustments", {
