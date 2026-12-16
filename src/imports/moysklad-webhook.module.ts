@@ -8,6 +8,7 @@ import { MoyskladBalancePushService } from './moysklad-balance-push.service.js';
 import { MoyskladCounterpartySyncService } from './moysklad-counterparty-sync.service.js';
 import { MoyskladDiscountService } from './moysklad-discount.service.js';
 import { MoyskladPollerService } from './moysklad-poller.service.js';
+import { MoyskladRedemptionService } from './moysklad-redemption.service.js';
 import { MoyskladRetryController } from './moysklad-retry.controller.js';
 import { MoyskladStoreSyncService } from './moysklad-store-sync.service.js';
 import {
@@ -41,6 +42,7 @@ import { MoyskladWebhookService } from './moysklad-webhook.service.js';
     MoyskladCounterpartySyncService,
     MoyskladStoreSyncService,
     MoyskladDiscountService,
+    MoyskladRedemptionService,
     MoyskladWebhookService,
     MoyskladPollerService,
     MoyskladBalancePushService,

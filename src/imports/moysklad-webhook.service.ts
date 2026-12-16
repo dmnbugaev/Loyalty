@@ -17,6 +17,10 @@ import {
   MOYSKLAD_DISCOUNT_APPLY_EVENT,
   MoyskladDiscountService,
 } from './moysklad-discount.service.js';
+import {
+  MOYSKLAD_REDEMPTION_APPLY_EVENT,
+  MoyskladRedemptionService,
+} from './moysklad-redemption.service.js';
 import { OutboxService } from '../outbox/outbox.service.js';
 import {
   MoySkladClient,
@@ -68,6 +72,14 @@ type DiscountRetryPayload = {
   promotionIds: string[];
 };
 
+type RedemptionRetryPayload = {
+  tenantId: string;
+  slug: string;
+  entity: 'demand' | 'retaildemand';
+  docId: string;
+  storeId: string;
+};
+
 @Injectable()
 export class MoyskladWebhookService implements OnModuleInit {
   private readonly logger = new Logger(MoyskladWebhookService.name);
@@ -79,6 +91,7 @@ export class MoyskladWebhookService implements OnModuleInit {
     private readonly catalog: MoyskladCatalogService,
     private readonly ledger: LedgerService,
     private readonly discount: MoyskladDiscountService,
+    private readonly redemption: MoyskladRedemptionService,
     private readonly outbox: OutboxService,
   ) {}
 
@@ -88,6 +101,14 @@ export class MoyskladWebhookService implements OnModuleInit {
       (payload, context) =>
         this.retryDiscount(
           payload as unknown as DiscountRetryPayload,
+          context.attempt,
+        ),
+    );
+    this.outbox.registerHandler(
+      MOYSKLAD_REDEMPTION_APPLY_EVENT,
+      (payload, context) =>
+        this.retryRedemption(
+          payload as unknown as RedemptionRetryPayload,
           context.attempt,
         ),
     );
@@ -111,7 +132,24 @@ export class MoyskladWebhookService implements OnModuleInit {
     );
   }
 
-  /** Resolves the network by the URL secret (constant-time per candidate). */
+  /** Redemption-discount retry (ADR 0027): mirrors the promotion retry. */
+  private async retryRedemption(
+    payload: RedemptionRetryPayload,
+    attempt: number,
+  ): Promise<void> {
+    const doc = await this.moysklad.saleDocumentById(
+      payload.slug,
+      payload.entity,
+      payload.docId,
+    );
+    if (!doc) return;
+    await this.syncSaleDoc(
+      { id: payload.tenantId, slug: payload.slug },
+      payload.entity,
+      doc,
+      attempt,
+    );
+  }
   async resolveTenant(secret: string): Promise<{ id: string; slug: string }> {
     const active = await this.db
       .select({ id: tenants.id, slug: tenants.slug })
@@ -426,6 +464,45 @@ export class MoyskladWebhookService implements OnModuleInit {
       );
     }
 
+    // Redemption discount (ADR 0027): a confirmed, unbound redemption of
+    // this member's account is patched into the receipt. Failures schedule a
+    // retry and defer the accrual — points are already burned at OTP confirm,
+    // so the member must not be charged the undiscounted price.
+    let redemptionRequestId: string | null = null;
+    try {
+      const redemptionPatch = await this.redemption.applyForSaleDoc(
+        tenant,
+        entity,
+        id,
+        store.id,
+        { accountId: account.id, memberId: member.id },
+      );
+      if (redemptionPatch.updatedSumMinor && redemptionPatch.updatedSumMinor > 0) {
+        effectiveSum = redemptionPatch.updatedSumMinor;
+      }
+      redemptionRequestId = redemptionPatch.redemptionRequestId;
+    } catch (error) {
+      await this.outbox.enqueue({
+        eventType: MOYSKLAD_REDEMPTION_APPLY_EVENT,
+        payload: {
+          tenantId: tenant.id,
+          slug: tenant.slug,
+          entity,
+          docId: id,
+          storeId: store.id,
+        },
+        dedupeKey: `moysklad.redemption:${tenant.id}:${entity}:${id}`,
+      });
+      void this.outbox.kick();
+      const message = error instanceof Error ? error.message : 'unknown';
+      this.logger.warn(
+        `redemption patch ${tenant.slug} ${entity}/${id} scheduled for retry: ${message}`,
+      );
+      throw new RetryableSyncError(
+        `redemption ${tenant.slug} ${entity}/${id} requires retry: ${message}`,
+      );
+    }
+
     const result = await this.ledger.accrue({
       tenantId: tenant.id,
       accountId: account.id,
@@ -436,6 +513,7 @@ export class MoyskladWebhookService implements OnModuleInit {
       externalRef: `ms:${entity}:${id}`,
       items,
       purchasedAt: saleAt,
+      redemptionRequestId,
       idempotencyKey: `moysklad:${entity}:${id}`,
       source: 'system',
     });

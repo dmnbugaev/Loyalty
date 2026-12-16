@@ -284,6 +284,15 @@ function webhookDeps(
         note: 'no active discount promotions',
       })),
     },
+    redemption: {
+      applyForSaleDoc: vi.fn(async () => ({
+        redemptionRequestId: null,
+        patchedCount: 0,
+        discountMinor: 0,
+        updatedSumMinor: null,
+        note: 'no confirmed redemption pending a receipt',
+      })),
+    },
     outbox: { registerHandler: vi.fn(), enqueue: vi.fn(), kick: vi.fn() },
   };
 }
@@ -296,6 +305,7 @@ function makeWebhookService(db: unknown, deps: ReturnType<typeof webhookDeps>) {
     {} as never,
     deps.ledger as never,
     deps.discount as never,
+    deps.redemption as never,
     deps.outbox as never,
   );
 }
@@ -374,6 +384,67 @@ describe('MoyskladWebhookService sale-before-member ordering', () => {
 
     expect(outcome).toBe('skipped (counterparty is not a member)');
     expect(deps.imports.importOneCounterparty).not.toHaveBeenCalled();
+    expect(deps.ledger.accrue).not.toHaveBeenCalled();
+  });
+
+  it('a confirmed redemption is bound to the receipt accrual (ADR 0027)', async () => {
+    const db = fakeSelectDb([
+      [{ id: 'store-1' }], // store resolves
+      [{ id: 'm1' }], // member already linked
+      [{ id: 'a1' }], // account
+    ]);
+    const deps = webhookDeps(null);
+    deps.redemption.applyForSaleDoc = vi.fn(async () => ({
+      redemptionRequestId: 'r1',
+      patchedCount: 1,
+      discountMinor: 15000,
+      updatedSumMinor: 15000,
+      note: 'redemption discount on 1 positions',
+    }));
+    const service = makeWebhookService(db, deps);
+
+    const outcome = await service.syncSaleDoc(
+      { id: 't1', slug: 'bunker' },
+      'retaildemand',
+      saleDoc() as never,
+    );
+
+    expect(outcome).toBe('accrued 50');
+    expect(deps.redemption.applyForSaleDoc).toHaveBeenCalled();
+    expect(deps.ledger.accrue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        redemptionRequestId: 'r1',
+        // accrual runs on the money actually paid after the redemption patch
+        amountMinor: 15000,
+      }),
+    );
+  });
+
+  it('a failing redemption patch defers the accrual for retry', async () => {
+    const db = fakeSelectDb([
+      [{ id: 'store-1' }],
+      [{ id: 'm1' }],
+      [{ id: 'a1' }],
+    ]);
+    const deps = webhookDeps(null);
+    deps.redemption.applyForSaleDoc = vi.fn(async () => {
+      throw new Error('MoySklad отклонил обновление позиции документа: HTTP 500');
+    });
+    const service = makeWebhookService(db, deps);
+
+    await expect(
+      service.syncSaleDoc(
+        { id: 't1', slug: 'bunker' },
+        'retaildemand',
+        saleDoc() as never,
+      ),
+    ).rejects.toThrowError(/redemption .* requires retry/);
+    expect(deps.outbox.enqueue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: 'moysklad.redemption_apply',
+        dedupeKey: `moysklad.redemption:t1:retaildemand:${SALE_UUID}`,
+      }),
+    );
     expect(deps.ledger.accrue).not.toHaveBeenCalled();
   });
 });
