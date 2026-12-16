@@ -95,12 +95,27 @@ try {
   // POST /v1/members удалён (ADR 0019): участники приходят из МойСклад,
   // бота или импорта. Для теста делаем то же, что делает вебхук-интэйк:
   // контрагент в МойСклад через API + участник в Лое с той же связью.
-  const [existing] = await sql`select id from members where tenant_id = ${TENANT} and phone = ${PHONE} limit 1`;
-  if (existing) {
-    await sql`delete from redemption_requests where account_id in (select id from accounts where member_id = ${existing.id})`;
-    await sql`delete from ledger_entries where account_id in (select id from accounts where member_id = ${existing.id})`;
-    await sql`delete from accounts where member_id = ${existing.id}`;
-    await sql`delete from members where id = ${existing.id}`;
+  // Полная зачистка предыдущих попыток: point_lots держат ledger_entries
+  // (RESTRICT), promotion_applications держат member — порядок важен.
+  await sql`delete from point_lots where account_id in (
+    select a.id from accounts a join members m on m.id = a.member_id
+    where m.tenant_id = ${TENANT} and m.phone = ${PHONE})`;
+  await sql`delete from redemption_requests where account_id in (
+    select id from accounts where member_id in (
+      select id from members where tenant_id = ${TENANT} and phone = ${PHONE}))`;
+  await sql`delete from promotion_applications where member_id in (
+    select id from members where tenant_id = ${TENANT} and phone = ${PHONE})`;
+  await sql`delete from ledger_entries where account_id in (
+    select id from accounts where member_id in (
+      select id from members where tenant_id = ${TENANT} and phone = ${PHONE}))`;
+  await sql`delete from accounts where member_id in (
+    select id from members where tenant_id = ${TENANT} and phone = ${PHONE})`;
+  await sql`delete from members where tenant_id = ${TENANT} and phone = ${PHONE}`;
+  await sql`delete from promotions where title like ${"LIVE-VERIFY:%"}`;
+  // Дубли контрагентов в МС от прошлых попыток.
+  for (const filter of ["phone=79000000011", "phone=+79000000011"]) {
+    const found = await ms("GET", `/entity/counterparty?filter=${encodeURIComponent(filter)}&limit=10`).then((r) => r.json.rows ?? []);
+    for (const row of found) await ms("DELETE", `/entity/counterparty/${row.id}`);
   }
   let msCounterpartyId = null;
   const madeCp = await ms("POST", "/entity/counterparty", {
