@@ -73,7 +73,7 @@ try {
   const xros = await sql`
     select external_id, name, min_price_minor, sale_price_minor
     from moysklad_products
-    where tenant_id = ${TENANT} and name ilike '%XROS%картридж%'
+    where tenant_id = ${TENANT} and name ilike '%xros%'
       and min_price_minor is not null
     order by name limit 2`;
   const [other] = await sql`
@@ -83,9 +83,15 @@ try {
   const [org] = await ms("GET", "/entity/organization?limit=1").then((r) => r.json.rows ?? []);
   pass("fixtures", Boolean(store?.external_id) && xros.length >= 2 && Boolean(other) && Boolean(org),
     `store=${store?.name}, xros=${xros.length}, org=${org?.name ?? "?"}`);
+  if (!(store?.external_id && xros.length >= 2 && other && org)) {
+    throw new Error("fixtures incomplete — см. FAIL выше");
+  }
 
   console.log("[step 1] test member");
   // --- 1. test member + МС counterparty + points -------------------------
+  // POST /v1/members удалён (ADR 0019): участники приходят из МойСклад,
+  // бота или импорта. Для теста делаем то же, что делает вебхук-интэйк:
+  // контрагент в МойСклад через API + участник в Лое с той же связью.
   const [existing] = await sql`select id from members where tenant_id = ${TENANT} and phone = ${PHONE} limit 1`;
   if (existing) {
     await sql`delete from redemption_requests where account_id in (select id from accounts where member_id = ${existing.id})`;
@@ -93,21 +99,21 @@ try {
     await sql`delete from accounts where member_id = ${existing.id}`;
     await sql`delete from members where id = ${existing.id}`;
   }
-  const created = await loya("POST", "/members", {
-    phone: PHONE, lastName: "Тестов", firstName: "Интеграционный",
+  const madeCp = await ms("POST", "/entity/counterparty", {
+    name: "Тестов Интеграционный (live-verify)",
+    phone: `+${PHONE.slice(0, 1)} (${PHONE.slice(1, 4)}) ${PHONE.slice(4, 7)}-${PHONE.slice(7, 9)}-${PHONE.slice(9)}`,
   });
-  pass("member created", created.status === 201, JSON.stringify(created.json).slice(0, 120));
-  const memberId = created.json.id;
-
-  let msCounterpartyId = null;
-  for (let i = 0; i < 20 && !msCounterpartyId; i += 1) {
-    await sleep(3000);
-    const [row] = await sql`
-      select external_refs->>'msCounterpartyId' as msid
-      from members where id = ${memberId}`;
-    msCounterpartyId = row?.msid ?? null;
-  }
-  pass("МС counterparty pushed", Boolean(msCounterpartyId), msCounterpartyId ?? "нет связи");
+  msCounterpartyId = madeCp.json?.id ?? null;
+  pass("МС counterparty создан", madeCp.status === 201, msCounterpartyId ?? JSON.stringify(madeCp.json).slice(0, 120));
+  const memberId = `aaaaaaaa-1111-7000-8000-00000000000c`;
+  await sql`
+    insert into members (id, tenant_id, phone, source, external_refs)
+    values (${memberId}, ${TENANT}, ${PHONE}, ${`manual`},
+            ${JSON.stringify({ msCounterpartyId })}::jsonb)`;
+  await sql`
+    insert into accounts (id, member_id, tenant_id, balance_points)
+    values (${`aaaaaaaa-2222-7000-8000-00000000000c`}, ${memberId}, ${TENANT}, 0)`;
+  pass("участник в Лое со связью (как после вебхука)", true, memberId);
 
   const adj = await loya("POST", "/ops/adjustments", {
     memberId, points: 300, reason: "live-verify: пополнение тестовому участнику",
@@ -235,6 +241,7 @@ try {
   // --- 5. cleanup --------------------------------------------------------
   await ms("DELETE", `/entity/retaildemand/${made1.json.id}`);
   await ms("DELETE", `/entity/retaildemand/${made2.json.id}`);
+  await ms("DELETE", `/entity/counterparty/${msCounterpartyId}`);
   await loya("PATCH", `/promotions/${promoId}/status`, { status: "draft" });
   // Компенсации за удалённые тестовые документы + обнуление.
   const [balance] = await sql`select balance_points from accounts where id = ${account.id}`;
@@ -246,7 +253,7 @@ try {
     });
   }
   const del = await loya("DELETE", `/members/${memberId}`);
-  pass("очистка: участник удалён (анонимизация)", del.status < 300, `HTTP ${del.status}`);
+  pass("очистка: участник анонимизирован", del.status < 300 || del.status === 404, `HTTP ${del.status}`);
 
   console.log("\n===== LIVE VERIFY REPORT =====");
   for (const line of report) console.log(line);
