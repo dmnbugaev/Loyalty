@@ -46,8 +46,8 @@ interface PushState {
 
 /** PUTs per scheduled pass during the initial walk (rows are ~150 ms each). */
 const INITIAL_BUDGET_DEFAULT = 2000;
-/** Parallel PUTs — the 429 backoff in the client self-limits overruns. */
-const PUT_CONCURRENCY = 8;
+/** Parallel PUTs — few enough to leave the account budget to the poller. */
+const PUT_CONCURRENCY = 3;
 const DEFAULT_INTERVAL_MS = 5 * 60 * 1000;
 const STATE_KEY_PREFIX = "moysklad_balance_push:";
 
@@ -182,16 +182,17 @@ export class MoyskladBalancePushService implements OnModuleInit, OnModuleDestroy
     if (this.running) return;
     this.running = true;
     try {
-      const report: BalancePushReport = { ranAt: new Date().toISOString(), tenants: [] };
-      const allow = new Set(balancePushTenants());
-      const active = (
-        await this.db
-          .select({ id: tenants.id, slug: tenants.slug })
-          .from(tenants)
-          .where(eq(tenants.status, "active"))
-      ).filter((tenant) => allow.has(tenant.slug));
-      for (const tenant of active) {
-        report.tenants.push(await this.pushTenant(tenant));
+      const slotStart = Date.now();
+      let report = await this.onePass();
+      // Initial fill: chain passes back-to-back (≤ 30 min per slot) — at the
+      // plain 5-min cadence filling a 38k-member base would drag for hours.
+      while (
+        report.tenants.some(
+          (t) => t.mode === "initial" && !t.initialDone && !t.skippedReason,
+        ) &&
+        Date.now() - slotStart < 30 * 60_000
+      ) {
+        report = await this.onePass();
       }
       this.lastReport = report;
       const summary = report.tenants
@@ -205,6 +206,22 @@ export class MoyskladBalancePushService implements OnModuleInit, OnModuleDestroy
     } finally {
       this.running = false;
     }
+  }
+
+  /** One pass over the allowlisted active networks (no chaining). */
+  private async onePass(): Promise<BalancePushReport> {
+    const report: BalancePushReport = { ranAt: new Date().toISOString(), tenants: [] };
+    const allow = new Set(balancePushTenants());
+    const active = (
+      await this.db
+        .select({ id: tenants.id, slug: tenants.slug })
+        .from(tenants)
+        .where(eq(tenants.status, "active"))
+    ).filter((tenant) => allow.has(tenant.slug));
+    for (const tenant of active) {
+      report.tenants.push(await this.pushTenant(tenant));
+    }
+    return report;
   }
 
   /** Runs `fn` over `items` with at most PUT_CONCURRENCY in flight. */
