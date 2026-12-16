@@ -15,8 +15,16 @@ const TZ = 'Europe/Moscow';
 
 describe('parseConditions', () => {
   it('accepts empty conditions', () => {
-    expect(parseConditions(null)).toEqual({ products: null, daysOfWeek: null });
-    expect(parseConditions({})).toEqual({ products: null, daysOfWeek: null });
+    expect(parseConditions(null)).toEqual({
+      products: null,
+      daysOfWeek: null,
+      birthday: false,
+    });
+    expect(parseConditions({})).toEqual({
+      products: null,
+      daysOfWeek: null,
+      birthday: false,
+    });
   });
 
   it('parses product and weekday conditions', () => {
@@ -214,5 +222,60 @@ describe('minQtyTotal condition (суммарно по списку)', () => {
       products: { externalIds: ['xros-mango'], minQtyPerItem: 2 },
     })!;
     expect(productsConditionMet(parsed, items)).toBe(false);
+  });
+});
+
+describe('birthday condition (в день рождения участника)', () => {
+  const at = new Date('2026-12-17T10:00:00Z');
+  const tz = 'Europe/Saratov'; // UTC+3 → локально 17.12 13:00
+
+  it('parses birthday:true and rejects other values', () => {
+    const parsed = parseConditions({ birthday: true });
+    expect(parsed?.birthday).toBe(true);
+    expect(parseConditions({ birthday: false })).toBeNull();
+    expect(parseConditions({ birthday: 'yes' })).toBeNull();
+  });
+
+  it('fires when the birth day+month matches the sale date', () => {
+    const parsed = parseConditions({ birthday: true })!;
+    // 17.12 — тот же день/месяц.
+    expect(
+      matchesReceiptConditions(parsed, {
+        at,
+        timezone: tz,
+        memberBirthDate: '1995-12-17',
+      }),
+    ).toBe(true);
+  });
+
+  it('does not fire on other dates, other years of the same date or unknown birthdays', () => {
+    const parsed = parseConditions({ birthday: true })!;
+    const args = (birth: string | null) => ({
+      at,
+      timezone: tz,
+      memberBirthDate: birth,
+    });
+    expect(matchesReceiptConditions(parsed, args('1995-12-16'))).toBe(false);
+    expect(matchesReceiptConditions(parsed, args('1995-01-17'))).toBe(false);
+    expect(matchesReceiptConditions(parsed, args(null))).toBe(false);
+  });
+
+  it('combines with daysOfWeek (both must hold)', () => {
+    const parsed = parseConditions({ birthday: true, daysOfWeek: [4] })!; // четверг 17.12.2026
+    expect(
+      matchesReceiptConditions(parsed, {
+        at,
+        timezone: tz,
+        memberBirthDate: '1990-12-17',
+      }),
+    ).toBe(true);
+    const mondayOnly = parseConditions({ birthday: true, daysOfWeek: [1] })!;
+    expect(
+      matchesReceiptConditions(mondayOnly, {
+        at,
+        timezone: tz,
+        memberBirthDate: '1990-12-17',
+      }),
+    ).toBe(false);
   });
 });

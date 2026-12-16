@@ -153,6 +153,8 @@ const triggerProducts = ref<{ externalId: string; name: string }[]>([]);
 const triggerQty = ref('2');
 /** How the trigger threshold counts: one SKU alone vs listed SKUs together. */
 const triggerQtyMode = ref<'per_item' | 'total'>('per_item');
+/** Условие «в день рождения участника» (ADR 0026-followup). */
+const triggerBirthday = ref(false);
 const triggerSearch = ref('');
 const targetSearch = ref('');
 const productOptions = ref<CatalogProduct[]>([]);
@@ -314,6 +316,7 @@ function openCreate(): void {
   triggerProducts.value = [];
   triggerQty.value = '2';
   triggerQtyMode.value = 'per_item';
+  triggerBirthday.value = false;
   triggerSearch.value = '';
   targetSearch.value = '';
   productOptions.value = [];
@@ -368,6 +371,7 @@ async function openEdit(promotion: Promotion): Promise<void> {
     daysOfWeek.value = Array.isArray(conditions.daysOfWeek)
       ? (conditions.daysOfWeek as number[])
       : [];
+    triggerBirthday.value = conditions.birthday === true;
     if (
       conditions.products &&
       typeof (conditions.products as Record<string, unknown>).minQtyTotal ===
@@ -536,6 +540,7 @@ function conditionsPayload(): Record<string, unknown> {
   if (daysOfWeek.value.length > 0) {
     conditions.daysOfWeek = [...daysOfWeek.value].sort((a, b) => a - b);
   }
+  if (triggerBirthday.value) conditions.birthday = true;
   if (triggerProducts.value.length > 0) {
     conditions.products = {
       externalIds: triggerProducts.value.map((p) => p.externalId),
@@ -1142,6 +1147,16 @@ const filtered = computed(() =>
               {{ day.label }}
             </label>
           </div>
+        </div>
+        <div class="field">
+          <label class="check">
+            <input type="checkbox" v-model="triggerBirthday" />
+            только в день рождения участника
+          </label>
+          <p class="faint" style="margin-top: -6px; font-size: 11.5px">
+            подходит участникам с известной датой рождения; дата совпадает с
+            днём продажи (без учёта года)
+          </p>
         </div>
         <div class="field">
           <label>Товары-триггеры (пусто — любой чек)</label>

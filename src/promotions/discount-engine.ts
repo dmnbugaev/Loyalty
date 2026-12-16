@@ -24,6 +24,7 @@
 import { and, eq, inArray, isNull, lte, gte, or, sql } from 'drizzle-orm';
 import { type Db } from '../database/database.module.js';
 import {
+  members,
   promotionApplications,
   promotionCombinations,
   promotions,
@@ -430,16 +431,25 @@ export async function selectActiveDiscount(
     rows.push(row);
   }
 
-  // Receipt-level conditions (ADR 0023).
-  const applicableRows = rows.filter((row) => {
-    const conditions = conditionsById.get(row.id)!;
-    return matchesReceiptConditions(conditions, {
-      at,
-      timezone: row.timezone,
-      items: args.items ?? null,
+    // Receipt-level conditions (ADR 0023). Birthday promotions need the
+    // member's birthDate — one select by the PK (ADR 0026-followup).
+    const [memberBirthDate] = args.memberId
+      ? await db
+          .select({ birthDate: members.birthDate })
+          .from(members)
+          .where(eq(members.id, args.memberId))
+          .limit(1)
+      : [];
+    const applicableRows = rows.filter((row) => {
+      const conditions = conditionsById.get(row.id)!;
+      return matchesReceiptConditions(conditions, {
+        at,
+        timezone: row.timezone,
+        items: args.items ?? null,
+        memberBirthDate: memberBirthDate?.birthDate ?? null,
+      });
     });
-  });
-  if (applicableRows.length === 0) return { percent: 0, promotions: [], rejected };
+    if (applicableRows.length === 0) return { percent: 0, promotions: [], rejected };
 
   // Per-member limits (ADR 0023): applications of the same promotion count
   // against the limit inside the window; anonymous receipts cannot be

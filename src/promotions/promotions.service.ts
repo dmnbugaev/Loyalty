@@ -843,11 +843,16 @@ export class PromotionsService implements OnModuleInit {
   private validateConditions(conditions: Record<string, unknown>): void {
     const keys = Object.keys(conditions ?? {});
     for (const key of keys) {
-      if (key !== 'products' && key !== 'daysOfWeek') {
+      if (key !== 'products' && key !== 'daysOfWeek' && key !== 'birthday') {
         throw new BadRequestException(
-          `conditions: неизвестный ключ ${key} (допустимы products, daysOfWeek)`,
+          `conditions: неизвестный ключ ${key} (допустимы products, daysOfWeek, birthday)`,
         );
       }
+    }
+    if (conditions?.birthday !== undefined && conditions.birthday !== true) {
+      throw new BadRequestException(
+        'conditions.birthday должен быть true (условие «в день рождения участника»)',
+      );
     }
     if (conditions?.products !== undefined) {
       const products = conditions.products as Record<string, unknown> | null;

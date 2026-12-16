@@ -2156,12 +2156,21 @@ export class LedgerService {
       rows.push(row);
     }
 
-    // Receipt-level conditions (ADR 0023).
+    // Receipt-level conditions (ADR 0023). Birthday promotions need the
+    // member's birthDate — one select by the PK (ADR 0026-followup).
+    const [memberBirthDate] = args.memberId
+      ? await tx
+          .select({ birthDate: members.birthDate })
+          .from(members)
+          .where(eq(members.id, args.memberId))
+          .limit(1)
+      : [];
     const applicableRows = rows.filter((row) =>
       matchesReceiptConditions(conditionsById.get(row.id)!, {
         at,
         timezone: row.timezone,
         items: args.items ?? null,
+        memberBirthDate: memberBirthDate?.birthDate ?? null,
       }),
     );
     if (applicableRows.length === 0) return [];

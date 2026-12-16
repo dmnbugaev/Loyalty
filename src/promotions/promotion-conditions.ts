@@ -12,6 +12,9 @@
  *               minQtyPerItem — every listed SKU alone must reach the qty;
  *               minQtyTotal  — the listed SKUs together must reach the qty.
  *   daysOfWeek: number[] (ISO 1..7, Monday = 1)
+ *   birthday:   true — the member's birthDate (day+month) must match the
+ *               sale date in the network timezone; members without a known
+ *               birthday never match.
  *
  * Limits JSON shape (stored in promotions.limits):
  *   perMember: { count: int >= 1, period: all_time | per_day | per_week | per_month }
@@ -30,6 +33,7 @@ export interface ParsedConditions {
     minQtyTotal?: number;
   } | null;
   daysOfWeek: Set<number> | null;
+  birthday: boolean;
 }
 
 export const PER_MEMBER_PERIODS = [
@@ -65,13 +69,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 export function parseConditions(raw: unknown): ParsedConditions | null {
   if (raw === null || raw === undefined) {
-    return { products: null, daysOfWeek: null };
+    return { products: null, daysOfWeek: null, birthday: false };
   }
   if (!isRecord(raw)) return null;
   let products: ParsedConditions['products'] = null;
   let daysOfWeek: ParsedConditions['daysOfWeek'] = null;
+  let birthday = false;
   for (const key of Object.keys(raw)) {
-    if (key !== 'products' && key !== 'daysOfWeek') return null;
+    if (key !== 'products' && key !== 'daysOfWeek' && key !== 'birthday')
+      return null;
   }
   if (raw.products !== undefined) {
     if (!isRecord(raw.products)) return null;
@@ -126,7 +132,11 @@ export function parseConditions(raw: unknown): ParsedConditions | null {
     }
     daysOfWeek = new Set(days as number[]);
   }
-  return { products, daysOfWeek };
+  if (raw.birthday !== undefined) {
+    if (raw.birthday !== true) return null;
+    birthday = true;
+  }
+  return { products, daysOfWeek, birthday };
 }
 
 /**
@@ -232,13 +242,42 @@ export function zonedDayOfWeek(at: Date, timeZone: string): number | null {
 
 export function matchesReceiptConditions(
   parsed: ParsedConditions,
-  args: { at: Date; timezone: string; items?: ReceiptItem[] | null },
+  args: {
+    at: Date;
+    timezone: string;
+    items?: ReceiptItem[] | null;
+    memberBirthDate?: string | null;
+  },
 ): boolean {
   if (parsed.daysOfWeek) {
     const weekday = zonedDayOfWeek(args.at, args.timezone);
     if (weekday === null || !parsed.daysOfWeek.has(weekday)) return false;
   }
+  if (
+    parsed.birthday &&
+    !isBirthday(args.memberBirthDate ?? null, args.at, args.timezone)
+  )
+    return false;
   return productsConditionMet(parsed, args.items);
+}
+
+/**
+ * День рождения участника: день и месяц даты рождения (stored as
+ * 'YYYY-MM-DD') совпадают с днём и месяцем продажи в таймзоне сети.
+ * Участники без известной даты рождения не подходят.
+ */
+function isBirthday(
+  memberBirthDate: string | null,
+  at: Date,
+  timezone: string,
+): boolean {
+  // 'YYYY-MM-DD' → месяц и день как строки 'MM' и 'DD'.
+  const birthMonth = memberBirthDate?.slice(5, 7);
+  const birthDay = memberBirthDate?.slice(8, 10);
+  if (!birthMonth || !birthDay) return false;
+  const parts = zonedParts(at, timezone);
+  if (!parts) return false;
+  return parts.month === birthMonth && parts.day === birthDay;
 }
 
 /** Parses promotions.limits.perMember; null = no limit or an invalid shape. */
