@@ -9,6 +9,7 @@ import {
   effectivePriceMinor,
   hasActiveDiscountPromotions,
   positionFixedDiscountMinor,
+  PRICE_TOLERANCE_MINOR,
   selectActiveDiscount,
   targetPositionPriceMinor,
   type DiscountPromotionSelection,
@@ -18,6 +19,16 @@ import {
 import type { ReceiptItem } from '../promotions/promotion-conditions.js';
 
 export const MOYSKLAD_DISCOUNT_APPLY_EVENT = 'moysklad.discount_apply';
+
+/**
+ * Anti-storm guards (ADR 0027): queued MoySklad webhook re-deliveries plus
+ * the poller and the outbox can converge on one document — 2026-12-16 one
+ * receipt produced 263 concurrent apply passes in 16 minutes and exhausted
+ * the shared API budget. Concurrent passes are dropped, and an echo right
+ * after a successful patch (MoySklad fires UPDATE for the document we just
+ * rewrote) is absorbed by the cooldown.
+ */
+const APPLY_COOLDOWN_MS = 15_000;
 
 function uuidFromHref(href: string | undefined): string | null {
   if (!href) return null;
@@ -64,6 +75,10 @@ export class DiscountApplyError extends Error {
 @Injectable()
 export class MoyskladDiscountService {
   private readonly logger = new Logger(MoyskladDiscountService.name);
+  /** Documents with an apply pass currently running (in-process). */
+  private readonly inFlight = new Set<string>();
+  /** Document → when the last apply pass with patches finished. */
+  private readonly lastAppliedAt = new Map<string, number>();
 
   constructor(
     @Inject(DB) private readonly db: Db,
@@ -90,6 +105,33 @@ export class MoyskladDiscountService {
       return empty('discount patch disabled');
     }
 
+    const docKey = `${tenant.id}:${entity}:${docId}`;
+    if (this.inFlight.has(docKey)) {
+      return empty('another apply pass is already running');
+    }
+    const lastApplied = this.lastAppliedAt.get(docKey);
+    if (
+      lastApplied !== undefined &&
+      Date.now() - lastApplied < APPLY_COOLDOWN_MS
+    ) {
+      return empty('discount recently applied (echo absorbed)');
+    }
+    this.inFlight.add(docKey);
+    try {
+      return await this.applyForSaleDocInner(tenant, entity, docId, loyaStoreId, context, empty);
+    } finally {
+      this.inFlight.delete(docKey);
+    }
+  }
+
+  private async applyForSaleDocInner(
+    tenant: { id: string; slug: string },
+    entity: 'demand' | 'retaildemand',
+    docId: string,
+    loyaStoreId: string,
+    context: DiscountApplyContext,
+    empty: (note: string) => DiscountPatchResult,
+  ): Promise<DiscountPatchResult> {
     let discount: DiscountSelection = {
       percent: 0,
       promotions: [],
@@ -190,7 +232,12 @@ export class MoyskladDiscountService {
 
       const fresh =
         changes.length > 0
-          ? await this.moysklad.saleDocumentById(tenant.slug, entity, docId)
+          ? await this.moysklad.saleDocumentById(
+              tenant.slug,
+              entity,
+              docId,
+              'expand=positions',
+            )
           : doc;
       if (!fresh)
         throw new Error('sale document disappeared after discount patch');
@@ -198,6 +245,32 @@ export class MoyskladDiscountService {
       if (!Number.isFinite(updatedSumMinor) || updatedSumMinor <= 0) {
         throw new Error(
           'sale document total is unavailable after discount patch',
+        );
+      }
+
+      // ADR 0027 guard: the MoySklad API once silently dropped position
+      // writes while still answering 200 — verify the patched positions
+      // actually keep the discount instead of looping on retries.
+      const ineffective = this.countIneffectivePatches(fresh, changes);
+      if (ineffective > 0) {
+        await this.audit.recordAsync({
+          actor: { system: true },
+          tenantId: tenant.id,
+          action: 'moysklad.discount_ineffective',
+          entityType: 'moysklad_sale',
+          entityId: docId,
+          eventKey: `moysklad.discount_ineffective:${entity}:${docId}`,
+          details: {
+            entity,
+            documentId: docId,
+            storeId: loyaStoreId,
+            patchedCount: changes.length,
+            ineffective,
+            promotions: discount.promotions.map((promotion) => promotion.id),
+          },
+        });
+        this.logger.warn(
+          `discount ${tenant.slug}: ${ineffective}/${changes.length} positions did not keep the discount percent on ${entity}/${docId}`,
         );
       }
 
@@ -211,7 +284,7 @@ export class MoyskladDiscountService {
         percent: percentTotal,
         note:
           changes.length > 0
-            ? `${percentTotal}%${fixedSummary ? ` + ${fixedSummary}` : ''} on ${changes.length} positions`
+            ? `${percentTotal}%${fixedSummary ? ` + ${fixedSummary}` : ''} on ${changes.length} positions${ineffective > 0 ? `; ${ineffective} not kept by MoySklad` : ''}`
             : 'prices already at or below the promotion target',
         promotions: discount.promotions,
         positions: changes,
@@ -224,6 +297,13 @@ export class MoyskladDiscountService {
         result,
         context,
       );
+      if (changes.length > 0) {
+        if (this.lastAppliedAt.size > 10_000) this.lastAppliedAt.clear();
+        this.lastAppliedAt.set(
+          `${tenant.id}:${entity}:${docId}`,
+          Date.now(),
+        );
+      }
       this.logger.log(
         `discount ${tenant.slug}: ${percentTotal}%${fixedSummary ? `+${fixedSummary}` : ''} confirmed for ${entity}/${docId}; changed=${changes.length}`,
       );
@@ -241,6 +321,29 @@ export class MoyskladDiscountService {
       );
       throw new DiscountApplyError(error, discount.promotions);
     }
+  }
+
+  /** Patched positions whose fresh effective price stayed above the target. */
+  private countIneffectivePatches(
+    fresh: { positions?: { rows?: MsSalePosition[] } | null },
+    changes: DiscountPositionChange[],
+  ): number {
+    const rows = new Map(
+      (fresh.positions?.rows ?? []).map((row) => [row.id, row]),
+    );
+    let ineffective = 0;
+    for (const change of changes) {
+      const row = rows.get(change.positionId);
+      if (!row) continue;
+      const priceMinor = Math.round(Number(row.price ?? 0));
+      const discountRaw = Number(row.discount ?? 0);
+      const effective = effectivePriceMinor(
+        priceMinor,
+        Number.isFinite(discountRaw) ? discountRaw : 0,
+      );
+      if (effective > change.afterMinor + PRICE_TOLERANCE_MINOR) ineffective += 1;
+    }
+    return ineffective;
   }
 
   private async recordSuccess(
