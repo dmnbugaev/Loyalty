@@ -141,7 +141,13 @@ export class MembersService {
         return await this.db.transaction(async (tx) => {
           const { member, account } = await insertMemberTx(
             tx,
-            { ...dto, phone },
+            {
+              phone,
+              lastName: dto.lastName,
+              firstName: dto.firstName,
+              middleName: dto.middleName,
+              birthDate: dto.birthDate,
+            },
             tenantId,
             source,
           );
