@@ -181,8 +181,8 @@ try {
     agent: { meta: { href: `${MS}/entity/counterparty/${msCounterpartyId}`, type: "counterparty", mediaType: "application/json" } },
     store: { meta: { href: `${MS}/entity/store/${store.external_id}`, type: "store", mediaType: "application/json" } },
     positions: [
-      { quantity: 2, price, assortment: { meta: { href: `${MS}/entity/product/${xros[0].external_id}` } } },
-      { quantity: 1, price: otherPrice, assortment: { meta: { href: `${MS}/entity/product/${other.external_id}` } } },
+      { quantity: 2, price, assortment: { meta: { href: `${MS}/entity/product/${xros[0].external_id}`, type: "product", mediaType: "application/json" } } },
+      { quantity: 1, price: otherPrice, assortment: { meta: { href: `${MS}/entity/product/${other.external_id}`, type: "product", mediaType: "application/json" } } },
     ],
   });
   pass("тестовая продажа №1 создана в МС", made1.status === 201, JSON.stringify(made1.json).slice(0, 120));
@@ -233,7 +233,7 @@ try {
     agent: { meta: { href: `${MS}/entity/counterparty/${msCounterpartyId}`, type: "counterparty", mediaType: "application/json" } },
     store: { meta: { href: `${MS}/entity/store/${store.external_id}`, type: "store", mediaType: "application/json" } },
     positions: [
-      { quantity: 1, price, assortment: { meta: { href: `${MS}/entity/product/${xros[0].external_id}` } } },
+      { quantity: 1, price, assortment: { meta: { href: `${MS}/entity/product/${xros[0].external_id}`, type: "product", mediaType: "application/json" } } },
     ],
   });
   pass("тестовая продажа №2 создана в МС", made2.status === 201);
