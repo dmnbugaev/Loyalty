@@ -31,9 +31,6 @@ function fakeSelectDb(results: Row[][]) {
   };
 }
 
-const UUID_RE =
-  /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
-
 describe('allocateRedemptionDiscount', () => {
   const positions: RedeemablePosition[] = [
     { positionId: 'p1', assortmentId: 'a1', currentMinor: 10000, minPriceMinor: 8000 },
@@ -169,7 +166,7 @@ describe('MoyskladRedemptionService.applyForSaleDoc', () => {
     // 150 ₽ = 15000 kopecks; p2 headroom 15000 absorbs everything → only p2
     // is patched, down to its minimum price 5000.
     expect(moysklad.patchSalePosition).toHaveBeenCalledTimes(1);
-    const calls = moysklad.patchSalePosition.mock.calls as Array<
+    const calls = moysklad.patchSalePosition.mock.calls as unknown as Array<
       [string, string, string, string, { discountedPrice: number }]
     >;
     expect(calls[0][3]).toBe('p2');

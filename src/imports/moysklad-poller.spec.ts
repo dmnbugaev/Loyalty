@@ -285,7 +285,13 @@ function webhookDeps(
       })),
     },
     redemption: {
-      applyForSaleDoc: vi.fn(async () => ({
+      applyForSaleDoc: vi.fn(async (): Promise<{
+        redemptionRequestId: string | null;
+        patchedCount: number;
+        discountMinor: number;
+        updatedSumMinor: number | null;
+        note: string;
+      }> => ({
         redemptionRequestId: null,
         patchedCount: 0,
         discountMinor: 0,
