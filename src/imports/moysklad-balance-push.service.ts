@@ -46,8 +46,6 @@ interface PushState {
 
 /** PUTs per scheduled pass during the initial walk (rows are ~150 ms each). */
 const INITIAL_BUDGET_DEFAULT = 2000;
-/** Parallel PUTs — few enough to leave the account budget to the poller. */
-const PUT_CONCURRENCY = 3;
 const DEFAULT_INTERVAL_MS = 5 * 60 * 1000;
 const STATE_KEY_PREFIX = "moysklad_balance_push:";
 
@@ -224,23 +222,21 @@ export class MoyskladBalancePushService implements OnModuleInit, OnModuleDestroy
     return report;
   }
 
-  /** Runs `fn` over `items` with at most PUT_CONCURRENCY in flight. */
+  /**
+   * Sequential PUTs — concurrent fetches to MoySklad hang on this host
+   * (observed 16.12.2026: 3-8 parallel undici requests never resolve while
+   * sequential curl/fetch succeed at ~200-330 ms; the outbox worker and the
+   * poller are sequential for the same reason). Deltas are tens of rows, the
+   * initial fill was done by a one-off curl-based backfill.
+   */
   private async putAll(
     slug: string,
     rows: { msId: string; balance: number }[],
   ): Promise<number> {
     let pushed = 0;
-    for (let i = 0; i < rows.length; i += PUT_CONCURRENCY) {
-      const slice = rows.slice(i, i + PUT_CONCURRENCY);
-      await Promise.all(
-        slice.map((row) =>
-          this.moysklad
-            .updateCounterpartyBalance(slug, row.msId, row.balance)
-            .then(() => {
-              pushed += 1;
-            }),
-        ),
-      );
+    for (const row of rows) {
+      await this.moysklad.updateCounterpartyBalance(slug, row.msId, row.balance);
+      pushed += 1;
     }
     return pushed;
   }
