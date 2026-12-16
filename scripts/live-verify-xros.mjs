@@ -21,6 +21,9 @@ import jwt from "jsonwebtoken";
 const sql = pg(process.env.DATABASE_URL, { max: 1 });
 const API = `http://127.0.0.1:${process.env.PORT ?? 3100}`;
 const MS = "https://api.moysklad.ru/api/remap/1.2";
+// demand (не retaildemand): не требует кассовую смену retailShift, poller и
+// скидки обрабатывают его тем же кодом (syncSaleDoc).
+const MS_ENTITY = "demand";
 const MS_TOKEN = process.env.MOYSKLAD_TOKEN_PROHOOK;
 const TENANT = "01a2274e-3421-79da-9699-bd302499ebcf";
 const PHONE = "79000000011";
@@ -105,7 +108,7 @@ try {
     phone: `+${PHONE.slice(0, 1)} (${PHONE.slice(1, 4)}) ${PHONE.slice(4, 7)}-${PHONE.slice(7, 9)}-${PHONE.slice(9)}`,
   });
   msCounterpartyId = madeCp.json?.id ?? null;
-  pass("МС counterparty создан", madeCp.status === 201, msCounterpartyId ?? JSON.stringify(madeCp.json).slice(0, 120));
+  pass("МС counterparty создан", madeCp.status === 200 || madeCp.status === 201, msCounterpartyId ?? JSON.stringify(madeCp.json).slice(0, 120));
   const memberId = `aaaaaaaa-1111-7000-8000-00000000000c`;
   await sql`
     insert into members (id, tenant_id, phone, source, external_refs)
@@ -153,7 +156,7 @@ try {
   const price = Math.max(...xros.map((r) => r.sale_price_minor ?? 0), ...xros.map((r) => (r.min_price_minor ?? 0) * 3), 20_000);
   const otherPrice = 30_000;
   const sale1 = `aaaaaaaa-1111-7000-8000-000000000001`;
-  const made1 = await ms("POST", "/entity/retaildemand", {
+  const made1 = await ms("POST", `/entity/${MS_ENTITY}`, {
     name: `LIVEVERIFY-${Date.now()}`,
     organization: { meta: { href: `${MS}/entity/organization/${org.id}`, type: "organization", mediaType: "application/json" } },
     agent: { meta: { href: `${MS}/entity/counterparty/${msCounterpartyId}`, type: "counterparty", mediaType: "application/json" } },
@@ -176,7 +179,7 @@ try {
   const polled1 = await drivePoll();
   pass("poller прошёл (продажа №1)", polled1.status === 201);
 
-  const after1 = await ms("GET", `/entity/retaildemand/${made1.json.id}?expand=positions`).then((r) => r.json);
+  const after1 = await ms("GET", `/entity/${MS_ENTITY}/${made1.json.id}?expand=positions`).then((r) => r.json);
   const cartPosition = after1.positions.rows.find((p) => Number(p.quantity) === 2);
   const otherPosition = after1.positions.rows.find((p) => Number(p.quantity) === 1);
   pass("−50% на картриджах (2 шт)", Number(cartPosition?.discount ?? 0) === 50, `discount=${cartPosition?.discount}`);
@@ -186,7 +189,7 @@ try {
   const [accrual1] = await sql`
     select points, amount_minor from ledger_entries
     where account_id = ${account.id} and entry_type = 'accrual'
-      and idempotency_key = ${`moysklad:retaildemand:${made1.json.id}`}`;
+      and idempotency_key = ${`moysklad:${MS_ENTITY}:${made1.json.id}`}`;
   const expectedSum = Math.round(price * 2 * 0.5) + otherPrice;
   pass("начисление по сумме со скидкой", Boolean(accrual1) && accrual1.amount_minor === expectedSum,
     `amount=${accrual1?.amount_minor} / ${expectedSum}, points=${accrual1?.points}`);
@@ -205,7 +208,7 @@ try {
   pass("тестовое списание 100 б. (status=confirmed, OTP-шаг имитирован)", Boolean(redemption?.id));
 
   const sale2 = `aaaaaaaa-1111-7000-8000-000000000002`;
-  const made2 = await ms("POST", "/entity/retaildemand", {
+  const made2 = await ms("POST", `/entity/${MS_ENTITY}`, {
     name: `LIVEVERIFY2-${Date.now()}`,
     organization: { meta: { href: `${MS}/entity/organization/${org.id}`, type: "organization", mediaType: "application/json" } },
     agent: { meta: { href: `${MS}/entity/counterparty/${msCounterpartyId}`, type: "counterparty", mediaType: "application/json" } },
@@ -219,7 +222,7 @@ try {
   const polled2 = await drivePoll();
   pass("poller прошёл (продажа №2)", polled2.status === 201);
 
-  const after2 = await ms("GET", `/entity/retaildemand/${made2.json.id}?expand=positions`).then((r) => r.json);
+  const after2 = await ms("GET", `/entity/${MS_ENTITY}/${made2.json.id}?expand=positions`).then((r) => r.json);
   const patched = after2.positions.rows[0];
   const expectedDiscount = Math.round(
     (Number(patched.price) - (Number(patched.price) - 10_000)) / Number(patched.price) * 100 * 1e6,
@@ -235,13 +238,13 @@ try {
   const [accrual2] = await sql`
     select points, redemption_request_id from ledger_entries
     where account_id = ${account.id} and entry_type = 'accrual'
-      and idempotency_key = ${`moysklad:retaildemand:${made2.json.id}`}`;
+      and idempotency_key = ${`moysklad:${MS_ENTITY}:${made2.json.id}`}`;
   pass("начисление после списания с привязкой", Boolean(accrual2?.redemption_request_id),
     `redemptionRequestId=${accrual2?.redemption_request_id ?? "нет"}`);
 
   // --- 5. cleanup --------------------------------------------------------
-  await ms("DELETE", `/entity/retaildemand/${made1.json.id}`);
-  await ms("DELETE", `/entity/retaildemand/${made2.json.id}`);
+  await ms("DELETE", `/entity/${MS_ENTITY}/${made1.json.id}`);
+  await ms("DELETE", `/entity/${MS_ENTITY}/${made2.json.id}`);
   await ms("DELETE", `/entity/counterparty/${msCounterpartyId}`);
   await loya("PATCH", `/promotions/${promoId}/status`, { status: "draft" });
   // Компенсации за удалённые тестовые документы + обнуление.
