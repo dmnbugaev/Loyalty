@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  discountPercentForTarget,
+  effectivePriceMinor,
   stackDiscountPercent,
   targetPositionPriceMinor,
 } from './discount-engine.js';
@@ -50,6 +52,13 @@ describe('targetPositionPriceMinor', () => {
     expect(targetPositionPriceMinor(100_000, 80_000, null, 10)).toBeNull();
   });
 
+  it('treats a kopeck-level difference as already applied (ADR 0027)', () => {
+    // MoySklad keeps 6 digits of the discount percent; its rounding may sit
+    // a kopeck off our floor math — patching that would loop forever.
+    expect(targetPositionPriceMinor(100_000, 90_001, null, 10)).toBeNull();
+    expect(targetPositionPriceMinor(100_000, 90_002, null, 10)).toBe(90_000);
+  });
+
   it('recomputes when the current price is higher than the target', () => {
     expect(targetPositionPriceMinor(100_000, 100_000, null, 10)).toBe(90_000);
   });
@@ -68,5 +77,48 @@ describe('targetPositionPriceMinor', () => {
   it('skips zero and negative prices', () => {
     expect(targetPositionPriceMinor(0, 0, null, 10)).toBeNull();
     expect(targetPositionPriceMinor(-100, -100, null, 10)).toBeNull();
+  });
+});
+
+describe('effectivePriceMinor', () => {
+  it('applies the discount percent to the base price', () => {
+    expect(effectivePriceMinor(100_000, 10)).toBe(90_000);
+    expect(effectivePriceMinor(35_000, 14.285714)).toBe(30_000);
+    expect(effectivePriceMinor(9_900, 50.505051)).toBe(4_900);
+  });
+
+  it('treats a missing discount as the base price', () => {
+    expect(effectivePriceMinor(35_000, 0)).toBe(35_000);
+  });
+
+  it('clamps absurd percents', () => {
+    expect(effectivePriceMinor(35_000, -5)).toBe(35_000);
+    expect(effectivePriceMinor(35_000, 150)).toBe(0);
+  });
+});
+
+describe('discountPercentForTarget', () => {
+  it('yields a percent that reproduces the target price exactly', () => {
+    expect(discountPercentForTarget(35_000, 30_000)).toBe(14.285714);
+    expect(discountPercentForTarget(9_900, 4_900)).toBe(50.505051);
+  });
+
+  it('combines percent and fixed into one position percent (ADR 0023 + 0027)', () => {
+    // 10% + 50₽ off 350₽ → floor(350₽×0.9) − 50₽ = 265₽.
+    const target = targetPositionPriceMinor(35_000, 35_000, null, 10, 5_000);
+    expect(target).toBe(26_500);
+    expect(effectivePriceMinor(35_000, discountPercentForTarget(35_000, target!)!)).toBe(
+      26_500,
+    );
+  });
+
+  it('caps the target at the base price and at zero', () => {
+    expect(discountPercentForTarget(35_000, 40_000)).toBe(0);
+    expect(discountPercentForTarget(35_000, 0)).toBe(100);
+  });
+
+  it('returns null for a zero/negative base price', () => {
+    expect(discountPercentForTarget(0, 100)).toBeNull();
+    expect(discountPercentForTarget(-5, 100)).toBeNull();
   });
 });

@@ -50,7 +50,10 @@ export interface MsSalePosition {
   price?: number;
   /** Discount percent as MoySklad computed it. */
   discount?: number;
-  /** Unit price after the discount, kopecks. */
+  /**
+   * Unit price after the discount, kopecks. MoySklad returns it in reads but
+   * silently drops it on writes (ADR 0027) — never patch through this field.
+   */
   discountedPrice?: number;
   /** The sold good: product / variant / service / bundle meta. */
   assortment?: { meta?: { href?: string } } | null;
@@ -459,8 +462,11 @@ export class MoySkladClient {
   }
 
   /**
-   * Rewrites one document position (ADR 0016): pass either `discount`
-   * (percent) or `discountedPrice` (kopecks) — MoySklad rejects both at once.
+   * Rewrites one document position (ADR 0016): pass `{discount: percent}`.
+   * The `discountedPrice` (kopecks) alternative documented by ADR 0016 does
+   * NOT work — MoySklad answers 200 and silently drops the value (verified
+   * experimentally 2026-12-16, ADR 0027) — so the discount must always go
+   * through the percent field.
    */
   async patchSalePosition(
     slug: string,

@@ -93,7 +93,7 @@ describe('Promotion receipt conditions and limits (e2e, ADR 0023)', () => {
                       id: string;
                       quantity?: number;
                       price: number;
-                      discountedPrice?: number;
+                      discount?: number;
                     }[];
                   };
                 }
@@ -106,14 +106,16 @@ describe('Promotion receipt conditions and limits (e2e, ADR 0023)', () => {
             if (!row)
               return { ok: false, status: 404, text: async () => 'not found' };
             const body = JSON.parse(init.body ?? '{}') as {
-              discountedPrice?: number;
+              discount?: number;
             };
-            row.discountedPrice = body.discountedPrice;
+            row.discount = body.discount;
             positionPuts.push({ entity, docId, positionId, body });
             doc.sum = doc.positions.rows.reduce(
               (sum, candidate) =>
                 sum +
-                (candidate.discountedPrice ?? candidate.price) *
+                Math.round(
+                  (candidate.price * (100 - (candidate.discount ?? 0))) / 100,
+                ) *
                   (candidate.quantity ?? 1),
               0,
             );
@@ -349,7 +351,8 @@ describe('Promotion receipt conditions and limits (e2e, ADR 0023)', () => {
     expect(positionPuts).toHaveLength(1);
     expect(positionPuts[0]).toMatchObject({
       positionId: 'c0c0c0c0-3333-7000-8000-cccccccccaaa',
-      body: { discountedPrice: 199_000 - 5_000 },
+      // 199 000 → 194 000 expressed as the position discount percent (ADR 0027).
+      body: { discount: 2.512563 },
     });
 
     // 1 + 1 of two different SKUs: no trigger, no discount.

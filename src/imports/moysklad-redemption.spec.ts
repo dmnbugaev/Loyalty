@@ -33,10 +33,10 @@ function fakeSelectDb(results: Row[][]) {
 
 describe('allocateRedemptionDiscount', () => {
   const positions: RedeemablePosition[] = [
-    { positionId: 'p1', assortmentId: 'a1', currentMinor: 10000, minPriceMinor: 8000 },
-    { positionId: 'p2', assortmentId: 'a2', currentMinor: 5000, minPriceMinor: 4000 },
+    { positionId: 'p1', assortmentId: 'a1', priceMinor: 10000, currentMinor: 10000, minPriceMinor: 8000 },
+    { positionId: 'p2', assortmentId: 'a2', priceMinor: 5000, currentMinor: 5000, minPriceMinor: 4000 },
     // no known minimum price — not discountable (ADR 0008)
-    { positionId: 'p3', assortmentId: 'a3', currentMinor: 9000, minPriceMinor: null },
+    { positionId: 'p3', assortmentId: 'a3', priceMinor: 9000, currentMinor: 9000, minPriceMinor: null },
   ];
 
   it('absorbs from the largest headroom first', () => {
@@ -164,13 +164,14 @@ describe('MoyskladRedemptionService.applyForSaleDoc', () => {
 
     expect(result.redemptionRequestId).toBe('r1');
     // 150 ₽ = 15000 kopecks; p2 headroom 15000 absorbs everything → only p2
-    // is patched, down to its minimum price 5000.
+    // is patched, down to its minimum price 5000 (base price 20000 → the
+    // MoySklad discount percent that yields 5000, ADR 0027).
     expect(moysklad.patchSalePosition).toHaveBeenCalledTimes(1);
     const calls = moysklad.patchSalePosition.mock.calls as unknown as Array<
-      [string, string, string, string, { discountedPrice: number }]
+      [string, string, string, string, { discount: number }]
     >;
     expect(calls[0][3]).toBe('p2');
-    expect(calls[0][4].discountedPrice).toBe(5000);
+    expect(calls[0][4].discount).toBe(75);
     expect(audit.recordAsync).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'redemption.discount_applied' }),
     );

@@ -1,5 +1,5 @@
 /**
- * Price-discount promotions (ADR 0016, extended by ADR 0023). While
+ * Price-discount promotions (ADR 0016, extended by ADR 0023, ADR 0027). While
  * accrual_percent promotions change how many points a sale earns, discount
  * promotions change what the customer pays: the MoySklad sale document gets
  * its positions discounted automatically when a member is punched in.
@@ -10,6 +10,12 @@
  *
  * Receipt-level conditions (products/daysOfWeek) and per-member limits gate
  * both kinds. Pure math here; the DB selection lives in selectActiveDiscount.
+ *
+ * Positions are discounted through the MoySklad `discount` percent field
+ * (ADR 0027): the `discountedPrice` field documented by ADR 0016 is silently
+ * dropped by the MoySklad API (PUT answers 200 and the value never persists —
+ * verified experimentally 2026-12-16), so every target price is converted to
+ * the position percent that yields it exactly.
  */
 
 import { and, eq, inArray, isNull, lte, gte, or, sql } from 'drizzle-orm';
@@ -82,6 +88,37 @@ export interface SelectDiscountArgs {
 
 export const DISCOUNT_PERCENT_MAX = 100;
 
+/**
+ * Kopecks a position is allowed to differ from its target without a patch:
+ * MoySklad keeps 6 decimal digits of the discount percent, so its own price
+ * rounding may differ from ours by a kopeck — repatching over that difference
+ * would loop forever.
+ */
+export const PRICE_TOLERANCE_MINOR = 1;
+
+/** Kopecks a position costs after the MoySklad discount percent. */
+export function effectivePriceMinor(
+  priceMinor: number,
+  discountPercent: number,
+): number {
+  const capped = Math.min(Math.max(discountPercent, 0), DISCOUNT_PERCENT_MAX);
+  return Math.round((priceMinor * (100 - capped)) / 100);
+}
+
+/**
+ * The MoySklad position `discount` percent that turns the base price into
+ * the target price, rounded to the 6 decimal digits the API keeps (kopeck-
+ * exact for retail prices). Null for a zero/negative base price.
+ */
+export function discountPercentForTarget(
+  priceMinor: number,
+  targetMinor: number,
+): number | null {
+  if (priceMinor <= 0) return null;
+  const clamped = Math.min(Math.max(targetMinor, 0), priceMinor);
+  return Math.round(((priceMinor - clamped) / priceMinor) * 100 * 1e6) / 1e6;
+}
+
 export function validDiscountPercent(parameters: unknown): number | null {
   const percent = (parameters as DiscountPercentParams | null)?.percent;
   return typeof percent === 'number' &&
@@ -141,8 +178,10 @@ export function stackDiscountPercent(
  *
  * - `priceMinor` is the position's base price (MoySklad keeps it intact when
  *   discounts are expressed through the `discount` field);
- * - `currentMinor` is what the position costs right now (discountedPrice or
- *   price when no discount is set yet);
+ * - `currentMinor` is what the position costs right now — its effective
+ *   price, i.e. the base price after the position's own `discount` percent
+ *   (see effectivePriceMinor; the `discountedPrice` field is silently
+ *   dropped by MoySklad, ADR 0027);
  * - `minPriceMinor` is the MoySklad "минимальная цена" of the product — the
  *   same floor bonus redemptions respect (ADR 0008); unknown = no clamp;
  * - `discountPercent` is the stacked whole-receipt percent;
@@ -152,7 +191,8 @@ export function stackDiscountPercent(
  * Returns null when nothing has to change. Loya discounts but never raises:
  * when the cashier already went deeper than the promotion, the position
  * stays as is — that also keeps repeated webhook/poller passes stable
- * (recompute-and-diff, no patch loops).
+ * (recompute-and-diff, no patch loops). A difference within
+ * PRICE_TOLERANCE_MINOR counts as already applied.
  */
 export function targetPositionPriceMinor(
   priceMinor: number,
@@ -168,8 +208,7 @@ export function targetPositionPriceMinor(
   if (target < 0) target = 0;
   const clamped =
     minPriceMinor !== null ? Math.max(target, minPriceMinor) : target;
-  const final = Math.min(currentMinor, clamped);
-  return final < currentMinor ? final : null;
+  return currentMinor - clamped > PRICE_TOLERANCE_MINOR ? clamped : null;
 }
 
 /**

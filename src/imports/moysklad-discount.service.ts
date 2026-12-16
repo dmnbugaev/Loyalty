@@ -5,6 +5,8 @@ import { DB, type Db } from '../database/database.module.js';
 import { moyskladProducts, promotionApplications } from '../database/schema.js';
 import { MoySkladClient, type MsSalePosition } from './moysklad.client.js';
 import {
+  discountPercentForTarget,
+  effectivePriceMinor,
   hasActiveDiscountPromotions,
   positionFixedDiscountMinor,
   selectActiveDiscount,
@@ -29,6 +31,8 @@ export interface DiscountPositionChange {
   assortmentId: string | null;
   beforeMinor: number;
   afterMinor: number;
+  /** MoySklad position `discount` percent that yields afterMinor (ADR 0027). */
+  discountPercent: number;
   minPriceMinor: number | null;
 }
 
@@ -142,11 +146,13 @@ export class MoyskladDiscountService {
       const minPrices = await this.minPriceMap(tenant.id, positions);
       for (const position of positions) {
         const priceMinor = Math.round(Number(position.price ?? 0));
-        const currentMinor = Math.round(
-          Number(position.discountedPrice ?? position.price ?? 0),
-        );
-        if (!Number.isFinite(priceMinor) || !Number.isFinite(currentMinor))
-          continue;
+        const discountRaw = Number(position.discount ?? 0);
+        const discountPercent = Number.isFinite(discountRaw) ? discountRaw : 0;
+        // Effective price = base price after the position's own discount
+        // percent (the discountedPrice field is silently dropped by the
+        // MoySklad API, ADR 0027).
+        const currentMinor = effectivePriceMinor(priceMinor, discountPercent);
+        if (!Number.isFinite(priceMinor)) continue;
         const assortmentId = uuidFromHref(position.assortment?.meta?.href);
         const minPriceMinor = assortmentId
           ? (minPrices.get(assortmentId) ?? null)
@@ -164,6 +170,7 @@ export class MoyskladDiscountService {
             assortmentId,
             beforeMinor: currentMinor,
             afterMinor: target,
+            discountPercent: discountPercentForTarget(priceMinor, target) ?? 0,
             minPriceMinor,
           });
         }
@@ -176,7 +183,7 @@ export class MoyskladDiscountService {
           docId,
           change.positionId,
           {
-            discountedPrice: change.afterMinor,
+            discount: change.discountPercent,
           },
         );
       }

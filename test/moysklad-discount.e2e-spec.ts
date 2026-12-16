@@ -72,8 +72,8 @@ describe('MoySklad automatic receipt discounts (e2e, ADR 0016)', () => {
           if (init?.headers.Authorization !== 'Bearer ms-token') {
             return { ok: false, status: 401, text: async () => 'unauthorized' };
           }
-          // Position rewrite (ADR 0016): keep price, set discountedPrice,
-          // recompute the document total like MoySklad does.
+          // Position rewrite (ADR 0027): keep price, set the discount
+          // percent, recompute the document total like MoySklad does.
           const position =
             /\/entity\/(retaildemand|demand)\/([0-9a-f-]+)\/positions\/([0-9a-f-]+)\/?$/i.exec(
               url,
@@ -96,7 +96,7 @@ describe('MoySklad automatic receipt discounts (e2e, ADR 0016)', () => {
                       id: string;
                       quantity?: number;
                       price: number;
-                      discountedPrice?: number;
+                      discount?: number;
                     }[];
                   };
                 }
@@ -109,14 +109,16 @@ describe('MoySklad automatic receipt discounts (e2e, ADR 0016)', () => {
             if (!row)
               return { ok: false, status: 404, text: async () => 'not found' };
             const body = JSON.parse(init.body ?? '{}') as {
-              discountedPrice?: number;
+              discount?: number;
             };
-            row.discountedPrice = body.discountedPrice;
+            row.discount = body.discount;
             positionPuts.push({ entity, docId, positionId, body });
             doc.sum = doc.positions.rows.reduce(
               (sum, candidate) =>
                 sum +
-                (candidate.discountedPrice ?? candidate.price) *
+                Math.round(
+                  (candidate.price * (100 - (candidate.discount ?? 0))) / 100,
+                ) *
                   (candidate.quantity ?? 1),
               0,
             );
@@ -246,13 +248,14 @@ describe('MoySklad automatic receipt discounts (e2e, ADR 0016)', () => {
     storeUuid: string,
     positionId: string,
     price: number,
-    discountedPrice?: number,
+    discount?: number,
   ): void {
+    const effective = Math.round((price * (100 - (discount ?? 0))) / 100);
     entityStore.set(`retaildemand/${saleId}`, {
       id: saleId,
       name: '0001',
       moment: '2026-12-04 12:00:00',
-      sum: discountedPrice ?? price,
+      sum: effective,
       agent: { meta: { href: href('counterparty', cpId) } },
       store: { meta: { href: href('store', storeUuid) } },
       positions: {
@@ -261,7 +264,7 @@ describe('MoySklad automatic receipt discounts (e2e, ADR 0016)', () => {
             id: positionId,
             quantity: 1,
             price,
-            ...(discountedPrice !== undefined ? { discountedPrice } : {}),
+            ...(discount !== undefined ? { discount } : {}),
             assortment: {
               meta: {
                 href: href('product', '77777777-7777-7000-8000-777777777777'),
@@ -296,7 +299,7 @@ describe('MoySklad automatic receipt discounts (e2e, ADR 0016)', () => {
       entity: 'retaildemand',
       docId: saleId,
       positionId,
-      body: { discountedPrice: 90_000 },
+      body: { discount: 10 },
     });
 
     const client = postgres(process.env.DATABASE_URL!, { max: 1 });
@@ -357,13 +360,13 @@ describe('MoySklad automatic receipt discounts (e2e, ADR 0016)', () => {
       .expect(200);
     expect(positionPuts).toHaveLength(1);
 
-    // The cashier deepens the discount manually (80 000 < 90 000): Loya
-    // never raises the price — recompute-and-diff keeps it untouched.
+    // The cashier deepens the discount manually (20% → 80 000 < 90 000):
+    // Loya never raises the price — recompute-and-diff keeps it untouched.
     const doc = entityStore.get(`retaildemand/${saleId}`) as {
       sum: number;
-      positions: { rows: { discountedPrice?: number }[] };
+      positions: { rows: { discount?: number }[] };
     };
-    doc.positions.rows[0].discountedPrice = 80_000;
+    doc.positions.rows[0].discount = 20;
     doc.sum = 80_000;
     const updated = await request(app.getHttpServer())
       .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
@@ -428,7 +431,7 @@ describe('MoySklad automatic receipt discounts (e2e, ADR 0016)', () => {
     // Accrual on the floored 950 ₽ at 5% = 47 points.
     expect(sale.body.details[0]).toContain('accrued 47');
     expect(positionPuts).toHaveLength(1);
-    expect(positionPuts[0].body.discountedPrice).toBe(95_000);
+    expect(positionPuts[0].body.discount).toBe(5);
   });
 
   it('a legacy fractional discount is rejected without touching the sale', async () => {
@@ -487,7 +490,7 @@ describe('MoySklad automatic receipt discounts (e2e, ADR 0016)', () => {
       .expect(200);
     expect(sale.body.details[0]).toContain('accrued 45');
     expect(positionPuts).toHaveLength(1);
-    expect(positionPuts[0].body.discountedPrice).toBe(90_000);
+    expect(positionPuts[0].body.discount).toBe(10);
   });
 
   it('retries a failed discount without accruing until the price is corrected', async () => {
@@ -618,11 +621,9 @@ describe('MoySklad automatic receipt discounts (e2e, ADR 0016)', () => {
     expect(entries[0].points).toBe(90);
     expect(positionPuts).toHaveLength(2);
     const finalDoc = entityStore.get(`retaildemand/${saleId}`) as {
-      positions: { rows: { discountedPrice?: number }[] };
+      positions: { rows: { discount?: number }[] };
     };
-    expect(finalDoc.positions.rows.map((row) => row.discountedPrice)).toEqual([
-      90_000, 90_000,
-    ]);
+    expect(finalDoc.positions.rows.map((row) => row.discount)).toEqual([10, 10]);
     await client.end();
   });
 
@@ -680,6 +681,6 @@ describe('MoySklad automatic receipt discounts (e2e, ADR 0016)', () => {
       .expect(200);
     expect(sale.body.details[0]).toContain('accrued 45');
     expect(positionPuts).toHaveLength(1);
-    expect(positionPuts[0].body.discountedPrice).toBe(90_000);
+    expect(positionPuts[0].body.discount).toBe(10);
   });
 });

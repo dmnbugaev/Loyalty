@@ -8,6 +8,10 @@ import {
   redemptionRequests,
 } from '../database/schema.js';
 import { MoySkladClient, type MsSalePosition } from './moysklad.client.js';
+import {
+  discountPercentForTarget,
+  effectivePriceMinor,
+} from '../promotions/discount-engine.js';
 
 export const MOYSKLAD_REDEMPTION_APPLY_EVENT = 'moysklad.redemption_apply';
 
@@ -25,6 +29,8 @@ const REDEMPTION_SALE_WINDOW_MS = 24 * 60 * 60 * 1000;
 export interface RedeemablePosition {
   positionId: string;
   assortmentId: string | null;
+  /** MoySklad base unit price, kopecks (the `discount` percent scales it). */
+  priceMinor: number;
   /** Price the member actually sees now (after promotion patches), kopecks. */
   currentMinor: number;
   /** MoySklad minimum price for the product, kopecks; null = not discountable. */
@@ -176,16 +182,23 @@ export class MoyskladRedemptionService {
       const minPrices = await this.minPriceMap(tenant.id, positions);
       const redeemable: RedeemablePosition[] = positions.flatMap((position) => {
         const assortmentId = this.uuidFromHref(position.assortment?.meta?.href);
-        const currentMinor = Math.round(
-          Number(position.discountedPrice ?? position.price ?? 0),
-        );
-        if (!assortmentId || !Number.isFinite(currentMinor)) return [];
+        const priceMinor = Math.round(Number(position.price ?? 0));
+        const discountRaw = Number(position.discount ?? 0);
+        const discountPercent = Number.isFinite(discountRaw)
+          ? discountRaw
+          : 0;
+        // Effective price = base price after the position's own discount
+        // percent (the discountedPrice field is silently dropped by the
+        // MoySklad API, ADR 0027).
+        const currentMinor = effectivePriceMinor(priceMinor, discountPercent);
+        if (!assortmentId || !Number.isFinite(priceMinor)) return [];
         const minPriceMinor = minPrices.get(assortmentId) ?? null;
         if (minPriceMinor === null) return [];
         return [
           {
             positionId: position.id,
             assortmentId,
+            priceMinor,
             currentMinor,
             minPriceMinor,
           },
@@ -214,13 +227,25 @@ export class MoyskladRedemptionService {
         return skip('discount exceeds the receipt minimum-price headroom');
       }
 
-      for (const [positionId, priceMinor] of allocation) {
+      for (const [positionId, targetMinor] of allocation) {
+        const position = redeemable.find(
+          (row) => row.positionId === positionId,
+        );
+        const percent =
+          position !== undefined
+            ? discountPercentForTarget(position.priceMinor, targetMinor)
+            : null;
+        if (percent === null) {
+          throw new Error(
+            `redemption discount: no discount percent for position ${positionId}`,
+          );
+        }
         await this.moysklad.patchSalePosition(
           tenant.slug,
           entity,
           docId,
           positionId,
-          { discountedPrice: priceMinor },
+          { discount: percent },
         );
       }
 
