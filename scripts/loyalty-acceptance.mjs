@@ -151,7 +151,7 @@ pass("баланс читается (POST /counterparty/detail)", detail.status 
 const orgs = await ms("/entity/organization");
 const demandBody = (name, positions) => JSON.stringify({
   name,
-  organization: { meta: { href: `${MS}/entity/organization/${orgs.json.rows[0].id}`, mediaType: "application/json" } },
+  organization: { meta: { href: `${MS}/entity/organization/${orgs.json.rows[0].id}`, type: "organization", mediaType: "application/json" } },
   agent: { meta: { href: `${MS}/entity/counterparty/${TEST_CP_ID}`, type: "counterparty", mediaType: "application/json" } },
   store: { meta: { href: `${MS}/entity/store/${WAREHOUSE_ID}`, type: "store", mediaType: "application/json" } },
   retailShift: { meta: { href: `${MS}/entity/retailshift/${shift.id}`, type: "retailshift", mediaType: "application/json" } },
@@ -173,7 +173,7 @@ const recalc1 = await loy("/retaildemand/recalc", {
     retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID, type: "retailstore" } },
     agent: { id: memberId },
     positions: [
-      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, idType: "native" } }, quantity: 2, price: 700.0 },
+      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, type: "product", idType: "native" } }, quantity: 2, price: 700.0 },
     ],
   }),
 });
@@ -193,7 +193,7 @@ const finalize1 = await loy("/retaildemand", {
     meta: { href: `${MS}/entity/retaildemand/${sale1Id}`, id: sale1Id },
     agent: { id: memberId },
     positions: [
-      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, idType: "native" } }, quantity: 2, price: 700.0 },
+      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, type: "product", idType: "native" } }, quantity: 2, price: 700.0 },
     ],
     bonusProgram: { bonusValueToSpend: 0, bonusValueToEarn: earn ?? 0 },
     cashSum: 700.0,
@@ -229,7 +229,7 @@ const recalc2 = await loy("/retaildemand/recalc", {
     retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID, type: "retailstore" } },
     agent: { id: memberId },
     positions: [
-      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, idType: "native" } }, quantity: 1, price: 350.0 },
+      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, type: "product", idType: "native" } }, quantity: 1, price: 350.0 },
     ],
     bonusProgram: { transactionType: "SPENDING", preferredBonusToSpend: bal1 },
   }),
@@ -251,7 +251,7 @@ const finalize2 = await loy("/retaildemand", {
     meta: { href: `${MS}/entity/retaildemand/${sale2Id}`, id: sale2Id },
     agent: { id: memberId },
     positions: [
-      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, idType: "native" } }, quantity: 1, price: 350.0 },
+      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, type: "product", idType: "native" } }, quantity: 1, price: 350.0 },
     ],
     bonusProgram: { bonusValueToSpend: spend ?? 0, bonusValueToEarn: recalc2.json?.bonusProgram?.bonusValueToEarn ?? 0 },
     cashSum: 350.0 - (spend ?? 0),
@@ -276,7 +276,7 @@ const ret = await ms("/entity/retailsalesreturn", {
   method: "POST",
   body: JSON.stringify({
     name: "ПА-ВОЗВРАТ",
-    organization: { meta: { href: `${MS}/entity/organization/${orgs.json.rows[0].id}`, mediaType: "application/json" } },
+    organization: { meta: { href: `${MS}/entity/organization/${orgs.json.rows[0].id}`, type: "organization", mediaType: "application/json" } },
     agent: { meta: { href: `${MS}/entity/counterparty/${TEST_CP_ID}`, type: "counterparty", mediaType: "application/json" } },
     store: { meta: { href: `${MS}/entity/store/${WAREHOUSE_ID}`, type: "store", mediaType: "application/json" } },
     retailShift: { meta: { href: `${MS}/entity/retailshift/${shift.id}`, type: "retailshift", mediaType: "application/json" } },
@@ -301,7 +301,7 @@ const retCall = await loy("/retailsalesreturn", {
     demand: { meta: { href: `${MS}/entity/retaildemand/${sale2Id}`, id: sale2Id } },
     agent: { id: memberId },
     positions: [
-      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, idType: "native" } }, quantity: 1, price: 350.0 },
+      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, type: "product", idType: "native" } }, quantity: 1, price: 350.0 },
     ],
     cashSum: 350.0 - (spend ?? 0),
     noCashSum: 0,
