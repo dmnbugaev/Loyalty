@@ -171,7 +171,7 @@ const recalc1 = await loy("/retaildemand/recalc", {
   method: "POST",
   body: JSON.stringify({
     retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID, type: "retailstore" } },
-    agent: { id: memberId },
+    agent: { meta: { id: memberId, type: "counterparty" }, id: memberId },
     positions: [
       { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, type: "product", idType: "native" } }, quantity: 2, price: 700.0 },
     ],
@@ -191,7 +191,7 @@ const finalize1 = await loy("/retaildemand", {
     name: "ПА-1",
     moment: new Date().toISOString(),
     meta: { href: `${MS}/entity/retaildemand/${sale1Id}`, id: sale1Id },
-    agent: { id: memberId },
+    agent: { meta: { id: memberId, type: "counterparty" }, id: memberId },
     positions: [
       { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, type: "product", idType: "native" } }, quantity: 2, price: 700.0 },
     ],
@@ -227,7 +227,7 @@ const recalc2 = await loy("/retaildemand/recalc", {
   method: "POST",
   body: JSON.stringify({
     retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID, type: "retailstore" } },
-    agent: { id: memberId },
+    agent: { meta: { id: memberId, type: "counterparty" }, id: memberId },
     positions: [
       { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, type: "product", idType: "native" } }, quantity: 1, price: 350.0 },
     ],
@@ -249,7 +249,7 @@ const finalize2 = await loy("/retaildemand", {
     name: "ПА-2",
     moment: new Date().toISOString(),
     meta: { href: `${MS}/entity/retaildemand/${sale2Id}`, id: sale2Id },
-    agent: { id: memberId },
+    agent: { meta: { id: memberId, type: "counterparty" }, id: memberId },
     positions: [
       { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, type: "product", idType: "native" } }, quantity: 1, price: 350.0 },
     ],
@@ -299,7 +299,7 @@ const retCall = await loy("/retailsalesreturn", {
     moment: new Date().toISOString(),
     meta: { href: `${MS}/entity/retailsalesreturn/${ret.json?.id ?? ""}`, id: ret.json?.id ?? "" },
     demand: { meta: { href: `${MS}/entity/retaildemand/${sale2Id}`, id: sale2Id } },
-    agent: { id: memberId },
+    agent: { meta: { id: memberId, type: "counterparty" }, id: memberId },
     positions: [
       { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, type: "product", idType: "native" } }, quantity: 1, price: 350.0 },
     ],
