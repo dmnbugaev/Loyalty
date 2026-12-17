@@ -173,7 +173,9 @@ for (const doc of docs.values()) {
       if (APPLY) {
         await sleep(MS_DELAY_MS);
         await msFetch(doc.slug, `/${doc.entity}/${doc.docId}/positions/${positionId}`, {
-          method: 'PATCH',
+          // MoySklad positions accept PUT only (PATCH answers HTTP 405) —
+          // same as patchSalePosition in moysklad.client.ts.
+          method: 'PUT',
           body: JSON.stringify({ discount: restorePercent }),
         });
         docChanged = true;
