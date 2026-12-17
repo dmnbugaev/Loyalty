@@ -159,4 +159,56 @@ describe('Slot limit concurrency (BE-13) (e2e)', () => {
       .expect(201);
     return created.body.id as string;
   }
+
+  it('activation fills startsAt only when absent; explicit values survive', async () => {
+    // Без даты старта: активация ставит «сейчас» — акция не действует
+    // задним числом на проведённые ранее чеки.
+    const noStart = await createPromotion('Без даты старта');
+    const before = new Date(Date.now() - 5000);
+    const activated = await activate(noStart);
+    expect(activated.status).toBe(200);
+    const afterNoStart = await request(app.getHttpServer())
+      .get(`/v1/promotions/${noStart}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(afterNoStart.body.startsAt).toBeTruthy();
+    expect(new Date(afterNoStart.body.startsAt).getTime()).toBeGreaterThan(
+      before.getTime(),
+    );
+
+    // Явная дата в прошлом сохраняется при активации и реактивации.
+    // Слот maxActive=1 в этой спеке: сначала освобождаем.
+    await request(app.getHttpServer())
+      .patch(`/v1/promotions/${noStart}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'suspended' })
+      .expect(200);
+    const past = '2026-12-01T00:00:00Z';
+    const explicit = await createPromotion('Явная дата', past);
+    const activatedExplicit = await activate(explicit);
+    expect(activatedExplicit.status).toBe(200);
+    const afterExplicit = await request(app.getHttpServer())
+      .get(`/v1/promotions/${explicit}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(new Date(afterExplicit.body.startsAt).toISOString()).toBe(
+      '2026-12-01T00:00:00.000Z',
+    );
+
+    // Будущая запланированная дата сохраняется.
+    await request(app.getHttpServer())
+      .patch(`/v1/promotions/${explicit}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'suspended' })
+      .expect(200);
+    const future = new Date(Date.now() + 60_000).toISOString();
+    const scheduled = await createPromotion('Запланированная', future);
+    const activatedFuture = await activate(scheduled);
+    expect(activatedFuture.status).toBe(200);
+    const afterScheduled = await request(app.getHttpServer())
+      .get(`/v1/promotions/${scheduled}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(afterScheduled.body.startsAt).toBe(future);
+  });
 });

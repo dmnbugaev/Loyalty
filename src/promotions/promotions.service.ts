@@ -103,9 +103,18 @@ export class PromotionsService implements OnModuleInit {
       .from(promotions)
       .where(eq(promotions.status, 'active'));
     if ((row?.count ?? 0) >= max) return false;
+    // «Акция действует с момента активации» (17.12 приёмка, решение
+    // пользователя): активация заполняет startsAt = сейчас, только если даты
+    // старта нет вовсе — явно заданную (в том числе в прошлом, для окон и
+    // фикстур) не трогаем. Иначе движок отбирал акцию и на проведённые
+    // ранее чеки (окно poller'а) — скидка ложилась задним числом.
     await tx
       .update(promotions)
-      .set({ status: 'active', updatedAt })
+      .set({
+        status: 'active',
+        updatedAt,
+        startsAt: sql`coalesce(${promotions.startsAt}, ${updatedAt.toISOString()}::timestamptz)`,
+      })
       .where(eq(promotions.id, promotionId));
     return true;
   }

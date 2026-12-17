@@ -257,7 +257,9 @@ describe('Promotion receipt conditions and limits (e2e, ADR 0023)', () => {
     const created = await request(app.getHttpServer())
       .post('/v1/promotions')
       .set('Authorization', `Bearer ${adminToken}`)
-      .send(payload)
+      // Чеки фикстур датированы прошлыми датами — стартуем явно раньше,
+      // чтобы проверять условия акции, а не правило «с момента активации».
+      .send({ startsAt: '2026-12-01T00:00:00Z', ...payload })
       .expect(201);
     await request(app.getHttpServer())
       .patch(`/v1/promotions/${created.body.id}/status`)

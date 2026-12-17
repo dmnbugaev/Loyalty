@@ -231,6 +231,9 @@ describe('MoySklad automatic receipt discounts (e2e, ADR 0016)', () => {
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
         title,
+        // Фикстуры чеков датированы прошлыми датами — явно стартуем раньше,
+        // чтобы проверять механику скидки, а не правило «с момента активации».
+        startsAt: '2026-12-01T00:00:00Z',
         rules: [{ ruleType: 'discount_percent', parameters: { percent } }],
       })
       .expect(201);
@@ -352,6 +355,7 @@ describe('MoySklad automatic receipt discounts (e2e, ADR 0016)', () => {
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
         title: 'XROS картриджи от 2 шт — −50%',
+        startsAt: '2026-12-01T00:00:00Z',
         rules: [
           {
             ruleType: 'discount_percent',
