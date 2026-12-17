@@ -31,6 +31,7 @@ import {
   targetPositionPriceMinor,
 } from "../promotions/discount-engine.js";
 import { loyaltyApiError, missingParameter } from "./loyalty-api.errors.js";
+import { MS_FETCH, type MsFetchLike } from "./loyalty-api.fetch.js";
 import {
   asRecord,
   asString,
@@ -82,6 +83,9 @@ export interface CounterpartyCreated {
 export class LoyaltyApiService {
   private readonly logger = new Logger(LoyaltyApiService.name);
 
+  /** retailstore uuid (POS) → our store; per-process, keyed by tenant+id. */
+  private readonly retailStoreCache = new Map<string, StoreRow>();
+
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly members: MembersService,
@@ -89,6 +93,7 @@ export class LoyaltyApiService {
     private readonly ledger: LedgerService,
     private readonly verification: VerificationService,
     private readonly config: ConfigService,
+    @Inject(MS_FETCH) private readonly msFetch: MsFetchLike,
   ) {}
 
   async resolveTenant(slug: string): Promise<TenantRef> {
@@ -108,19 +113,51 @@ export class LoyaltyApiService {
     return tenant;
   }
 
-  /** POS retailStore id (MoySklad store uuid) → our store, tenant-scoped. */
-  private async resolveStore(tenantId: string, retailStoreId: string | undefined): Promise<StoreRow> {
+  /**
+   * POS retailStore id → our store, tenant-scoped. The POS sends the
+   * retailstore uuid; stores.external_id holds the MoySklad WAREHOUSE uuid
+   * (used by the webhook/poller intake), so an unknown id is resolved
+   * through MoySklad: retailstore.store → warehouse → our row. Resolved
+   * pairs are cached per process.
+   */
+  private async resolveStore(tenant: TenantRef, retailStoreId: string | undefined): Promise<StoreRow> {
     if (!retailStoreId) {
       throw missingParameter("retailStoreId", "Требуется указать точку продаж");
     }
-    const [store] = await this.db
-      .select({ id: stores.id, name: stores.name, status: stores.status })
-      .from(stores)
-      .where(and(eq(stores.tenantId, tenantId), eq(stores.externalId, retailStoreId)))
-      .limit(1);
+    const cacheKey = `${tenant.id}:${retailStoreId}`;
+    const cached = this.retailStoreCache.get(cacheKey);
+    if (cached) return cached;
+    const lookup = async (externalId: string) =>
+      (
+        await this.db
+          .select({ id: stores.id, name: stores.name, status: stores.status })
+          .from(stores)
+          .where(and(eq(stores.tenantId, tenant.id), eq(stores.externalId, externalId)))
+          .limit(1)
+      )[0];
+    let store = await lookup(retailStoreId);
+    if (!store) {
+      const token = process.env[`MOYSKLAD_TOKEN_${tenant.slug.toUpperCase().replace(/-/g, "_")}`];
+      if (token) {
+        const response = await this.msFetch(
+          `https://api.moysklad.ru/api/remap/1.2/entity/retailstore/${retailStoreId}`,
+          { method: "GET", headers: { Authorization: `Bearer ${token}` } },
+        );
+        if (response.ok) {
+          const body = (JSON.parse(await response.text()) as {
+            store?: { meta?: { href?: string } };
+          }).store?.meta?.href;
+          const warehouseId = body?.match(
+            /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i,
+          )?.[0];
+          if (warehouseId) store = await lookup(warehouseId);
+        }
+      }
+    }
     if (!store || store.status !== "active") {
       throw missingParameter("retailStoreId", "Точка продаж не найдена в программе лояльности");
     }
+    this.retailStoreCache.set(cacheKey, store);
     return store;
   }
 
@@ -137,7 +174,7 @@ export class LoyaltyApiService {
     const msId = payload.meta?.id;
     if (!msId) throw missingParameter("meta", "Требуется идентификатор покупателя МойСклад");
     const retailStoreId = metaIdOf(payload, "retailStore");
-    await this.resolveStore(tenant.id, retailStoreId);
+    await this.resolveStore(tenant, retailStoreId);
     if (!payload.phone) {
       throw missingParameter("phone", "Требуется указать номер телефона");
     }
@@ -254,7 +291,7 @@ export class LoyaltyApiService {
     search: string,
     retailStoreId: string | undefined,
   ): Promise<{ rows: CounterpartyRow[] }> {
-    await this.resolveStore(tenant.id, retailStoreId);
+    await this.resolveStore(tenant, retailStoreId);
     const query = (search ?? "").trim();
     if (query === "") return { rows: [] };
 
@@ -292,7 +329,7 @@ export class LoyaltyApiService {
     const payload = this.parseCounterpartyPayload(body);
     const metaId = payload.meta?.id;
     if (!metaId) throw missingParameter("meta", "Требуется идентификатор покупателя");
-    await this.resolveStore(tenant.id, metaIdOf(payload, "retailStore"));
+    await this.resolveStore(tenant, metaIdOf(payload, "retailStore"));
 
     const member = await this.resolveMember(tenant.id, metaId, payload.phone);
     if (!member) {
@@ -490,7 +527,7 @@ export class LoyaltyApiService {
   async recalcRetailDemand(tenant: TenantRef, body: unknown) {
     const record = asRecord(body);
     if (!record) throw missingParameter("body", "Требуется JSON-тело запроса");
-    const store = await this.resolveStore(tenant.id, metaIdOf(record, "retailStore"));
+    const store = await this.resolveStore(tenant, metaIdOf(record, "retailStore"));
     const positions = this.parsePositions(record);
 
     const agentId = metaIdOf(record, "agent");
@@ -705,7 +742,7 @@ export class LoyaltyApiService {
   async verifyRetailDemand(tenant: TenantRef, body: unknown) {
     const record = asRecord(body);
     if (!record) throw missingParameter("body", "Требуется JSON-тело запроса");
-    await this.resolveStore(tenant.id, metaIdOf(record, "retailStore"));
+    await this.resolveStore(tenant, metaIdOf(record, "retailStore"));
     const counterpartyId = asString(record.counterpartyId);
     if (!counterpartyId) throw missingParameter("counterpartyId", "Требуется идентификатор покупателя");
     const member = await this.resolveMemberFull(tenant.id, counterpartyId, asString(record.phone));
@@ -749,7 +786,7 @@ export class LoyaltyApiService {
   async createRetailDemand(tenant: TenantRef, body: unknown): Promise<void> {
     const record = asRecord(body);
     if (!record) throw missingParameter("body", "Требуется JSON-тело запроса");
-    const store = await this.resolveStore(tenant.id, metaIdOf(record, "retailStore"));
+    const store = await this.resolveStore(tenant, metaIdOf(record, "retailStore"));
     const receiptId = asString(asRecord(record.meta)?.id);
     if (!receiptId) throw missingParameter("meta", "Требуется идентификатор продажи");
 

@@ -6,6 +6,7 @@ import { VerificationModule } from "../verification/verification.module.js";
 import { LoyaltyApiController } from "./loyalty-api.controller.js";
 import { LoyaltyApiGuard } from "./loyalty-api.guard.js";
 import { LoyaltyApiService } from "./loyalty-api.service.js";
+import { MS_FETCH } from "./loyalty-api.fetch.js";
 
 /**
  * Loyalty API 1.0 — the endpoints the MoySklad POS calls (balance, buyer
@@ -15,6 +16,10 @@ import { LoyaltyApiService } from "./loyalty-api.service.js";
 @Module({
   imports: [AuthModule, MembersModule, LedgerModule, VerificationModule],
   controllers: [LoyaltyApiController],
-  providers: [LoyaltyApiGuard, LoyaltyApiService],
+  providers: [
+    LoyaltyApiGuard,
+    LoyaltyApiService,
+    { provide: MS_FETCH, useValue: fetch },
+  ],
 })
 export class LoyaltyApiModule {}

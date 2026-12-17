@@ -11,6 +11,7 @@ import { MembersService } from "../src/members/members.service.js";
 import { StoresService } from "../src/stores/stores.service.js";
 import { TenantsService } from "../src/tenants/tenants.service.js";
 import { MOYSKLAD_FETCH } from "../src/imports/moysklad.client.js";
+import { MS_FETCH } from "../src/loyalty-api/loyalty-api.fetch.js";
 import { bootApp, truncateAll } from "./helpers.js";
 
 const PASSWORD = "SuperSecret1!";
@@ -49,6 +50,19 @@ describe("Loyalty API 1.0 receipt money (e2e)", () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(MOYSKLAD_FETCH)
       .useValue(async () => ({ ok: false, status: 404, text: async () => "blocked" }))
+      .overrideProvider(MS_FETCH)
+      .useValue(async (url: string) => {
+        // The retailstore lookup maps the POS point to its warehouse row.
+        if (/\/entity\/retailstore\//.test(url)) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({ store: { meta: { href: `https://api.moysklad.ru/api/remap/1.2/entity/store/${STORE_MS_ID}` } } }),
+          };
+        }
+        return { ok: false, status: 404, text: async () => "blocked" };
+      })
       .compile();
     app = await bootApp(moduleRef);
     tenants = app.get(TenantsService);
@@ -60,6 +74,7 @@ describe("Loyalty API 1.0 receipt money (e2e)", () => {
   afterAll(async () => {
     await app.close();
     delete process.env.LOYALTY_API_KEY_PROHOOK;
+    delete process.env.MOYSKLAD_TOKEN_PROHOOK;
     delete process.env.OTP_CONFIRMATION_DISABLED;
   });
 
@@ -67,6 +82,7 @@ describe("Loyalty API 1.0 receipt money (e2e)", () => {
     await truncateAll();
     app.get(RateLimitService).reset();
     process.env.LOYALTY_API_KEY_PROHOOK = API_KEY;
+    process.env.MOYSKLAD_TOKEN_PROHOOK = "ms-token";
 
     const tenant = await tenants.create({ slug: "prohook", name: "ПроХук" });
     tenantId = tenant.id;
@@ -325,6 +341,31 @@ describe("Loyalty API 1.0 receipt money (e2e)", () => {
       .expect(201);
     // Redemption returned, accrual reversed — the member is whole again.
     expect(await balance()).toBe(1000);
+  });
+
+  it("POS retailstore uuid resolves to the warehouse store", async () => {
+    const POS_RETAILSTORE = "99999999-9999-7000-8000-999999999999";
+    const response = await withToken(
+      request(app.getHttpServer()).post("/v1/ms-loyalty/prohook/retaildemand/recalc"),
+    )
+      .send({
+        retailStore: { meta: { href: "x", id: POS_RETAILSTORE, type: "retailstore" } },
+        agent: {
+          meta: { href: "x", id: CP_ID, type: "counterparty" },
+          phone: "+7 927 100-20-30",
+        },
+        positions: [
+          {
+            assortment: { meta: { href: "x", id: PRODUCT_MS_ID, idType: "native", type: "product" } },
+            quantity: 1,
+            price: 1000.0,
+          },
+        ],
+        bonusProgram: { transactionType: "SPENDING", preferredBonusToSpend: 0 },
+      });
+    expect(response.status).toBe(200);
+    // Same SKU → same promo math as the warehouse-id calls.
+    expect(response.body.positions[0].discountedPrice).toBe(700.0);
   });
 
   it("giftcard search is a spec-shaped 404", async () => {
