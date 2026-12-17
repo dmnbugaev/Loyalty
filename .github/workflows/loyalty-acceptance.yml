@@ -15,6 +15,10 @@ jobs:
           printf '%s\n' "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > "$HOME/.ssh/known_hosts"
           printf '%s\n' "${{ secrets.DEPLOY_KEY }}" > "$HOME/.ssh/deploy_key"
           chmod 600 "$HOME/.ssh/deploy_key"
+      - name: Copy the fresh acceptance script to the server
+        run: |
+          scp -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes -P 22222 \
+            scripts/loyalty-acceptance.mjs admin@5.63.158.22:/var/www/Loyalty/scripts/loyalty-acceptance.mjs
       - name: Run live LoyaltyAPI acceptance on the server
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
