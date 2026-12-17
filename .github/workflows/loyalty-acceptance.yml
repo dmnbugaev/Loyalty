@@ -23,3 +23,8 @@ jobs:
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
             "cd /var/www/Loyalty && bash -lc 'which node; node --version; node scripts/loyalty-acceptance.mjs' 2>&1"
+      - name: Server-side diagnostics
+        if: always()
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "journalctl -u loyalty --since '10 minutes ago' --no-pager | grep -iE 'earn preview|preview unavailable|recalc' | tail -5; exit 0"
