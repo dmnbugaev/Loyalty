@@ -254,7 +254,7 @@ const finalize2 = await loy("/retaildemand", {
       { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, type: "product", idType: "native" } }, quantity: 1, price: 350.0 },
     ],
     bonusProgram: { bonusValueToSpend: spend ?? 0, bonusValueToEarn: recalc2.json?.bonusProgram?.bonusValueToEarn ?? 0 },
-    cashSum: 350.0 - (spend ?? 0),
+    cashSum: 35000 - Math.round((spend ?? 0) * 100),
     noCashSum: 0,
   }),
 });
@@ -282,7 +282,7 @@ const ret = await ms("/entity/retailsalesreturn", {
     retailShift: { meta: { href: `${MS}/entity/retailshift/${shift.id}`, type: "retailshift", mediaType: "application/json" } },
     retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, type: "retailstore", mediaType: "application/json" } },
     demand: { meta: { href: `${MS}/entity/retaildemand/${sale2Id}`, type: "retaildemand", mediaType: "application/json" } },
-    cashSum: 350.0 - (spend ?? 0),
+    cashSum: 35000 - Math.round((spend ?? 0) * 100),
     noCashSum: 0,
     positions: [
       { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, type: "product", mediaType: "application/json" } }, quantity: 1, price: 35000 },
@@ -303,7 +303,7 @@ const retCall = await loy("/retailsalesreturn", {
     positions: [
       { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, type: "product", idType: "native" } }, quantity: 1, price: 350.0 },
     ],
-    cashSum: 350.0 - (spend ?? 0),
+    cashSum: 35000 - Math.round((spend ?? 0) * 100),
     noCashSum: 0,
   }),
 });
