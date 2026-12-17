@@ -266,7 +266,9 @@ try {
   await ms("DELETE", `/entity/${MS_ENTITY}/${made1.json.id}`);
   await ms("DELETE", `/entity/${MS_ENTITY}/${made2.json.id}`);
   await ms("DELETE", `/entity/counterparty/${msCounterpartyId}`);
-  await loya("PATCH", `/promotions/${promoId}/status`, { status: "draft" });
+  // active → draft запрещён (ADR 0023); suspend надёжнее: прогон 16.12
+  // оставил акцию ACTIVE и −50% жили на проде до ручного отключения.
+  await loya("PATCH", `/promotions/${promoId}/status`, { status: "suspended" });
   // Компенсации за удалённые тестовые документы + обнуление.
   const [balance] = await sql`select balance_points from accounts where id = ${account.id}`;
   if (balance.balance_points !== 0) {
