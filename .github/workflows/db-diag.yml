@@ -14,4 +14,6 @@ jobs:
       - name: Check accrual rules and promotions
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "journalctl -u loyalty --since '40 minutes ago' --no-pager | grep -i 'preview unavailable' | tail -5; exit 0"
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
             "cd /var/www/Loyalty && node --input-type=module -e \"import postgres from 'postgres'; import { readFileSync } from 'fs'; const url = readFileSync('.env','utf8').match(/^DATABASE_URL=(.*)\$/m)[1].trim(); const sql = postgres(url, {max:1}); const rules = await sql\\\`select id, name, status, parameters, updated_at from loyalty_rules where rule_type='tiered_cashback' order by updated_at desc\\\`; console.log('RULES:', JSON.stringify(rules)); const promos = await sql\\\`select title, status from promotions where status='active' and tenant_id=(select id from tenants where slug='prohook')\\\`; console.log('PROMOS:', JSON.stringify(promos)); await sql.end();\"" 2>&1 | head -10
