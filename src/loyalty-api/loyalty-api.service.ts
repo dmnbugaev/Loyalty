@@ -23,6 +23,13 @@ import {
 import { minPriceCapPoints, type BasketLine, type RedemptionCapParams } from "../ledger/rules-engine.js";
 import { LedgerService } from "../ledger/ledger.service.js";
 import { VerificationService } from "../verification/verification.service.js";
+import {
+  discountPercentForTarget,
+  positionFixedDiscountMinor,
+  positionPercentDiscount,
+  selectActiveDiscount,
+  targetPositionPriceMinor,
+} from "../promotions/discount-engine.js";
 import { loyaltyApiError, missingParameter } from "./loyalty-api.errors.js";
 import {
   asRecord,
@@ -467,19 +474,24 @@ export class LoyaltyApiService {
 
   /**
    * POST /retaildemand/recalc — the POS asks for the discount/redemption of
-   * the draft receipt and the earn preview. Never fails the sale: an
-   * unresolvable member or a missing accrual rule yields a valid zero
-   * response, so the cashier can always complete the checkout.
+   * the draft receipt. Layers, in order:
+   *   1. promotion price discounts (discount_percent/fixed — «Товар недели»,
+   *      «Уценка», «LostMary 1990 ₽»…) — the same engine the receipt-patch
+   *      path used (ADR 0016/0023/0028), computed BEFORE the receipt exists
+   *      so the cashier sees the promo price in the POS;
+   *   2. SPENDING — points allocated over the promo prices down to the
+   *      MoySklad minimum price, with per-unit row splits;
+   *   3. EARNING — the exact accrual preview (rules + accrual promotions)
+   *      on the money part (post-discount, earnWhileRedeeming=false).
+   * Never fails the sale: an unresolvable member or a missing accrual rule
+   * yields a valid zero response, so the cashier can always complete the
+   * checkout.
    */
   async recalcRetailDemand(tenant: TenantRef, body: unknown) {
     const record = asRecord(body);
     if (!record) throw missingParameter("body", "Требуется JSON-тело запроса");
     const store = await this.resolveStore(tenant.id, metaIdOf(record, "retailStore"));
     const positions = this.parsePositions(record);
-    const grossMinor = positions.reduce(
-      (sum, position) => sum + position.priceMinor * position.quantity,
-      0,
-    );
 
     const agentId = metaIdOf(record, "agent");
     const agentPayload = this.parseCounterpartyPayload(asRecord(record.agent) ?? {});
@@ -488,6 +500,53 @@ export class LoyaltyApiService {
       : null;
     const balance = member?.account.balancePoints ?? 0;
 
+    const catalog = await this.catalogFor(tenant.id, positions.map((p) => p.assortmentId));
+    const items = positions
+      .filter((p) => p.assortmentId !== null)
+      .map((p) => ({ externalId: p.assortmentId!, quantity: p.quantity }));
+
+    // ── Layer 1: promotion price discounts.
+    let discountSelection: Awaited<ReturnType<typeof selectActiveDiscount>> = {
+      percent: 0,
+      promotions: [],
+      rejected: [],
+    };
+    try {
+      discountSelection = await selectActiveDiscount(
+        this.db,
+        tenant.id,
+        store.id,
+        new Date(),
+        { memberId: member?.member.id ?? null, items },
+      );
+    } catch (error) {
+      this.logger.warn(
+        `recalc discount selection failed for ${tenant.slug}: ${
+          error instanceof Error ? error.message : "unknown"
+        }`,
+      );
+    }
+    /** Position price after promotion discounts, kopecks (base when n/a). */
+    const promoPriceMinor = (position: PosPosition): number => {
+      const row = position.assortmentId ? catalog.get(position.assortmentId) : undefined;
+      const minPrice =
+        row && row.minPriceMinor !== null && row.minPriceMinor !== undefined
+          ? row.minPriceMinor
+          : null;
+      const target = targetPositionPriceMinor(
+        position.priceMinor,
+        position.priceMinor,
+        minPrice,
+        discountSelection.percent,
+        positionFixedDiscountMinor(discountSelection.promotions, position.assortmentId),
+        positionPercentDiscount(discountSelection.promotions, position.assortmentId),
+      );
+      return target ?? position.priceMinor;
+    };
+    const promoMinorByIndex = new Map<number, number>(
+      positions.map((p) => [p.index, promoPriceMinor(p)]),
+    );
+
     const bonusProgram = asRecord(record.bonusProgram) ?? {};
     const spending = asString(bonusProgram.transactionType) === "SPENDING";
     const preferredRaw = bonusProgram.preferredBonusToSpend;
@@ -495,11 +554,13 @@ export class LoyaltyApiService {
       preferredRaw === undefined || preferredRaw === null
         ? null
         : Math.max(0, Math.floor(Number(preferredRaw) || 0));
+    const promoGrossMinor = positions.reduce(
+      (sum, position) => sum + promoMinorByIndex.get(position.index)! * position.quantity,
+      0,
+    );
 
-    // ── SPENDING: the maximum the basket may absorb without any unit
-    // dropping below the MoySklad minimum price, then the request.
+    // ── Layer 2: SPENDING against the promo prices.
     let spendPoints = 0;
-    const catalog = await this.catalogFor(tenant.id, positions.map((p) => p.assortmentId));
     const basketLines: BasketLine[] = [];
     const minPrices = new Map<string, number | null>();
     for (const position of positions) {
@@ -508,7 +569,7 @@ export class LoyaltyApiService {
         basketLines.push({
           productId: row.id,
           qty: position.quantity,
-          unitPriceMinor: position.priceMinor,
+          unitPriceMinor: promoMinorByIndex.get(position.index)!,
         });
         minPrices.set(row.id, row.minPriceMinor);
       }
@@ -520,7 +581,7 @@ export class LoyaltyApiService {
       if (params?.maxPercentOfPurchase !== undefined) {
         candidate = Math.min(
           candidate,
-          Math.floor((grossMinor * params.maxPercentOfPurchase) / 100 / 100),
+          Math.floor((promoGrossMinor * params.maxPercentOfPurchase) / 100 / 100),
         );
       }
       if (params?.maxPointsPerPurchase !== undefined) {
@@ -530,7 +591,8 @@ export class LoyaltyApiService {
     }
 
     // ── Per-unit allocation with row splits (the spec allows splitting a
-    // position so serial numbers keep matching the quantity).
+    // position so serial numbers keep matching the quantity). Units run
+    // from the promo price down to the MoySklad minimum price.
     const spendMinor = spendPoints * 100;
     const emitted: EmittedPosition[] = [];
     let remaining = spendMinor;
@@ -538,7 +600,7 @@ export class LoyaltyApiService {
       const headroomOf = (position: PosPosition) => {
         const row = position.assortmentId ? catalog.get(position.assortmentId) : undefined;
         if (!row || row.minPriceMinor === null || row.minPriceMinor === undefined) return 0;
-        return position.priceMinor - row.minPriceMinor;
+        return promoMinorByIndex.get(position.index)! - row.minPriceMinor;
       };
       return headroomOf(b) - headroomOf(a);
     });
@@ -548,34 +610,37 @@ export class LoyaltyApiService {
         row && row.minPriceMinor !== null && row.minPriceMinor !== undefined
           ? row.minPriceMinor
           : null;
-      const headroom = minPrice !== null ? position.priceMinor - minPrice : 0;
+      const promoMinorAt = promoMinorByIndex.get(position.index)!;
+      // minPrice is non-null exactly when headroom > 0.
+      const floorMinor = minPrice ?? promoMinorAt;
+      const headroom = promoMinorAt - floorMinor;
       if (remaining <= 0 || headroom <= 0) {
-        emitted.push({ position, quantity: position.quantity, discountedMinor: null });
+        emitted.push({ position, quantity: position.quantity, discountedMinor: promoMinorAt });
         continue;
       }
       const absorbMax = headroom * position.quantity;
       if (remaining >= absorbMax) {
-        emitted.push({ position, quantity: position.quantity, discountedMinor: minPrice });
+        emitted.push({ position, quantity: position.quantity, discountedMinor: floorMinor });
         remaining -= absorbMax;
         continue;
       }
       const fullUnits = Math.floor(remaining / headroom);
       const rest = remaining - fullUnits * headroom;
       if (fullUnits > 0) {
-        emitted.push({ position, quantity: fullUnits, discountedMinor: minPrice });
+        emitted.push({ position, quantity: fullUnits, discountedMinor: floorMinor });
       }
       if (rest > 0) {
-        emitted.push({ position, quantity: 1, discountedMinor: position.priceMinor - rest });
+        emitted.push({ position, quantity: 1, discountedMinor: promoMinorAt - rest });
       }
       const plainUnits = position.quantity - fullUnits - (rest > 0 ? 1 : 0);
       if (plainUnits > 0) {
-        emitted.push({ position, quantity: plainUnits, discountedMinor: null });
+        emitted.push({ position, quantity: plainUnits, discountedMinor: promoMinorAt });
       }
       remaining = 0;
     }
 
-    // ── EARNING preview on the money part (earnWhileRedeeming=false):
-    // exactly the math accrue() will run for this receipt.
+    // ── Layer 3: EARNING preview on the money part (earnWhileRedeeming=
+    // false): exactly the math accrue() will run for this receipt.
     let earnPoints = 0;
     if (member) {
       try {
@@ -583,10 +648,8 @@ export class LoyaltyApiService {
           tenantId: tenant.id,
           memberId: member.member.id,
           storeId: store.id,
-          amountMinor: Math.max(0, Math.round(grossMinor - spendMinor)),
-          items: positions
-            .filter((p) => p.assortmentId !== null)
-            .map((p) => ({ externalId: p.assortmentId!, quantity: p.quantity })),
+          amountMinor: Math.max(0, Math.round(promoGrossMinor - spendMinor)),
+          items,
         });
         earnPoints = preview.points;
       } catch (error) {
@@ -608,20 +671,17 @@ export class LoyaltyApiService {
     return {
       agent: asRecord(record.agent) ?? {},
       positions: emitted.map((row) => {
-        const discounted = row.discountedMinor ?? row.position.priceMinor;
+        // The MoySklad position discount percent scales the receipt BASE
+        // price, so it must express promo + redemption combined.
+        const base = row.position.priceMinor;
         const percent =
-          row.discountedMinor === null
-            ? 0
-            : Math.round(
-                (((row.position.priceMinor - row.discountedMinor) / row.position.priceMinor) *
-                  100 || 0) * 100,
-              ) / 100;
+          base > 0 ? (discountPercentForTarget(base, row.discountedMinor) ?? 0) : 0;
         return {
           ...row.position.raw,
           quantity: row.quantity,
-          price: LoyaltyApiService.toRub(row.position.priceMinor),
-          discountPercent: percent,
-          discountedPrice: LoyaltyApiService.toRub(discounted),
+          price: LoyaltyApiService.toRub(base),
+          discountPercent: Math.round(percent * 100) / 100,
+          discountedPrice: LoyaltyApiService.toRub(row.discountedMinor),
         };
       }),
       bonusProgram: {
@@ -636,7 +696,6 @@ export class LoyaltyApiService {
       needVerification: spendPoints > 0 && this.otpEnabled,
     };
   }
-
   /**
    * POST /retaildemand/verify — sends the confirmation code to the buyer
    * (messenger, else a voice call) and returns it to the POS, as the spec
@@ -901,6 +960,6 @@ interface PosPosition {
 interface EmittedPosition {
   position: PosPosition;
   quantity: number;
-  /** Kopecks per unit after the discount; null = unchanged. */
-  discountedMinor: number | null;
+  /** Kopecks per unit the buyer finally pays (promo ± redemption applied). */
+  discountedMinor: number;
 }

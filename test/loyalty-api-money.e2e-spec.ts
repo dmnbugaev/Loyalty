@@ -105,6 +105,26 @@ describe("Loyalty API 1.0 receipt money (e2e)", () => {
     } finally {
       await client.end();
     }
+    // A store-scoped 30% promotion on the aromatizer SKU — the recalc layer
+    // must fold it into the POS positions (ADR 0016 semantics, POS-era).
+    const client2 = postgres(process.env.DATABASE_URL!, { max: 1 });
+    try {
+      const [promo] = await client2`
+        insert into promotions (tenant_id, title, status, combination_mode)
+        values (${tenantId}, 'Тест уценки ароматизаторов −30%', 'active', 'all') returning id`;
+      await client2`
+        insert into promotion_rules (promotion_id, rule_type, parameters)
+        values (${promo.id}, 'discount_percent', ${JSON.stringify({
+          percent: 30,
+          targetExternalIds: [PRODUCT_MS_ID],
+        })}::jsonb)`;
+      const [store] = await client2`
+        select id from stores where tenant_id = ${tenantId} and external_id = ${STORE_MS_ID}`;
+      await client2`
+        insert into promotion_stores (promotion_id, store_id) values (${promo.id}, ${store.id})`;
+    } finally {
+      await client2.end();
+    }
 
     const created = await withToken(
       request(app.getHttpServer()).post("/v1/ms-loyalty/prohook/counterparty"),
@@ -154,15 +174,16 @@ describe("Loyalty API 1.0 receipt money (e2e)", () => {
       bonusProgram: { transactionType: "SPENDING" },
     });
 
-    // 2 × 1000 ₽, min price 500 ₽ → the basket absorbs at most 2 × 500 ₽ =
-    // 1000 points; the balance (1000) and the min-price cap coincide.
+    // 2 × 1000 ₽ with the −30% promo → 700 ₽ promo price, min price 500 ₽:
+    // the basket absorbs 2 × 200 ₽ = 400 points (headroom is measured from
+    // the PROMO price now). Balance 1000 is not the limiting side.
     expect(response.body.bonusProgram.transactionType).toBe("SPENDING");
     expect(response.body.bonusProgram.agentBonusBalance).toBe(1000);
-    expect(response.body.bonusProgram.bonusValueToSpend).toBe(1000);
-    // Money part 1000 ₽ at the base 5% → 50 points.
+    expect(response.body.bonusProgram.bonusValueToSpend).toBe(400);
+    // Money part 2000 − 600 (promo) − 400 (points) = 1000 ₽ at 5% → 50 points.
     expect(response.body.bonusProgram.bonusValueToEarn).toBe(50);
-    expect(response.body.bonusProgram.agentBonusBalanceAfter).toBe(50);
-    expect(response.body.bonusProgram.paidByBonusPoints).toBe(1000.0);
+    expect(response.body.bonusProgram.agentBonusBalanceAfter).toBe(650);
+    expect(response.body.bonusProgram.paidByBonusPoints).toBe(400.0);
     // OTP kill switch is on in this spec.
     expect(response.body.needVerification).toBe(false);
 
@@ -182,24 +203,41 @@ describe("Loyalty API 1.0 receipt money (e2e)", () => {
       bonusProgram: { transactionType: "SPENDING", preferredBonusToSpend: 300 },
     });
     expect(partial.body.bonusProgram.bonusValueToSpend).toBe(300);
-    // Money part 1700 ₽ at 5% → 85 points.
-    expect(partial.body.bonusProgram.agentBonusBalanceAfter).toBe(1000 - 300 + 85);
-    // One unit carries the whole 300 ₽ (700 ₽ price), one stays untouched —
-    // a per-unit split, kopeck-exact.
+    // Promo money part 1400 − 300 = 1100 ₽ at 5% → 55 points.
+    expect(partial.body.bonusProgram.agentBonusBalanceAfter).toBe(755);
+    // Per-unit split from the 700 ₽ promo price: 300 ₽ of points → one unit
+    // at the 500 ₽ minimum, one at 700 − 100 = 600 ₽.
     expect(partial.body.positions).toHaveLength(2);
     expect(partial.body.positions[0]).toMatchObject({
       quantity: 1,
-      discountPercent: 30,
-      discountedPrice: 700.0,
+      discountPercent: 50,
+      discountedPrice: 500.0,
     });
-    expect(partial.body.positions[1]).toMatchObject({ quantity: 1, discountPercent: 0, discountedPrice: 1000.0 });
+    expect(partial.body.positions[1]).toMatchObject({ quantity: 1, discountPercent: 40, discountedPrice: 600.0 });
 
     const earning = await recalc();
     expect(earning.body.bonusProgram.transactionType).toBe("EARNING");
     expect(earning.body.bonusProgram.bonusValueToSpend).toBe(0);
-    // 2000 ₽ at 5% → 100 points, balance untouched.
-    expect(earning.body.bonusProgram.bonusValueToEarn).toBe(100);
-    expect(earning.body.bonusProgram.agentBonusBalanceAfter).toBe(1100);
+    // Promo money part 1400 ₽ at 5% → 70 points, balance untouched.
+    expect(earning.body.bonusProgram.bonusValueToEarn).toBe(70);
+    expect(earning.body.bonusProgram.agentBonusBalanceAfter).toBe(1070);
+  });
+
+  it("recalc folds promotion price discounts into positions and the earn base", async () => {
+    const response = await recalc({
+      bonusProgram: { transactionType: "SPENDING", preferredBonusToSpend: 0 },
+    });
+    // 2 × 1000 ₽ with −30% on the SKU → 2 × 700 ₽ = 1400 ₽ money part at 5%.
+    expect(response.body.bonusProgram.bonusValueToSpend).toBe(0);
+    expect(response.body.bonusProgram.bonusValueToEarn).toBe(70);
+    expect(response.body.positions).toEqual([
+      expect.objectContaining({
+        quantity: 2,
+        price: 1000.0,
+        discountPercent: 30,
+        discountedPrice: 700.0,
+      }),
+    ]);
   });
 
   it("verify with the OTP kill switch returns a placeholder code", async () => {
