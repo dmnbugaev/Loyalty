@@ -18,6 +18,7 @@ import {
   jwtConfig,
   otpConfig,
   serviceTokensConfig,
+  msVendorAppConfig,
 } from './config/configuration.js';
 import { validateEnv } from './config/env.validation.js';
 import { DatabaseModule } from './database/database.module.js';
@@ -27,6 +28,7 @@ import { IntegrationsModule } from './integrations/integrations.module.js';
 import { ImportsModule } from './imports/imports.module.js';
 import { MoyskladWebhookModule } from './imports/moysklad-webhook.module.js';
 import { LoyaltyApiModule } from './loyalty-api/loyalty-api.module.js';
+import { MsVendorAppModule } from './ms-vendor-app/ms-vendor-app.module.js';
 import { HealthModule } from './health/health.module.js';
 import { TeycaModule } from './integrations/teyca/teyca.module.js';
 import { LedgerModule } from './ledger/ledger.module.js';
@@ -63,6 +65,7 @@ const maybeServeAdmin = existsSync(join(adminDist, 'index.html'))
         devVerificationConfig,
         exolveConfig,
         serviceTokensConfig,
+        msVendorAppConfig,
       ],
       validate: validateEnv,
     }),
@@ -85,6 +88,7 @@ const maybeServeAdmin = existsSync(join(adminDist, 'index.html'))
     ImportsModule,
     MoyskladWebhookModule,
     LoyaltyApiModule,
+    MsVendorAppModule,
     TeycaModule,
     CutoverModule,
     HealthModule,

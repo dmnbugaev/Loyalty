@@ -72,3 +72,16 @@ export const serviceTokensConfig = registerAs("serviceTokens", () => {
   }
   return { tokens };
 });
+
+/**
+ * MoySklad Vendor API (private loyalty solution, <loyaltyApi/>): the app
+ * draft in the developer cabinet issues appId/appUid/secretKey; the base
+ * is our public HTTPS host the loyalty settings and the descriptor point to.
+ */
+export const msVendorAppConfig = registerAs("msVendorApp", () => ({
+  appId: process.env.MS_VENDOR_APP_ID?.trim() ?? "",
+  appUid: process.env.MS_VENDOR_APP_UID?.trim() ?? "",
+  secret: process.env.MS_VENDOR_APP_SECRET?.trim() ?? "",
+  /** Unicode or punycode host, e.g. https://loyalty.прохук.рф */
+  publicBase: process.env.MS_VENDOR_APP_PUBLIC_BASE?.trim() ?? "",
+}));

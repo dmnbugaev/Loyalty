@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Дескриптор приватного решения «Лоя» для МойСклад (формат XSD v2).
+  Загружается в кабинете вендора (https://apps.moysklad.ru/cabinet) при
+  создании черновика серверного решения. endpointBase — наш публичный
+  HTTPS-хост вместе с префиксом API (/v1): МойСклад строит свои вызовы как
+  {endpointBase}/api/moysklad/vendor/1.0/... (активация и т.д.), т.е.
+  фактические пути на нашем сервере — /v1/api/moysklad/vendor/1.0/...
+  Подробности и шаги — docs/operations/LOYALTYAPI-INTEGRATION.md.
+-->
+<ServerApplication xmlns="https://apps-api.moysklad.ru/xml/ns/appstore/app/v2"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="https://apps-api.moysklad.ru/xml/ns/appstore/app/v2 https://apps-api.moysklad.ru/xml/ns/appstore/app/v2/application-v2.xsd">
+  <vendorApi>
+    <endpointBase>https://loyalty.xn--j1ahceql.xn--p1ai/v1</endpointBase>
+  </vendorApi>
+  <access>
+    <resource>https://api.moysklad.ru/api/remap/1.2</resource>
+    <scope>admin</scope>
+  </access>
+  <loyaltyApi/>
+  <iframes>
+    <iframe type="main" sourceUrl="https://loyalty.xn--j1ahceql.xn--p1ai/v1/ms-app/settings"/>
+  </iframes>
+</ServerApplication>
