@@ -18,4 +18,4 @@ jobs:
       - name: Run live LoyaltyAPI acceptance on the server
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
-            "cd /var/www/Loyalty && node scripts/loyalty-acceptance.mjs"
+            "cd /var/www/Loyalty && bash -lc 'which node; node --version; node scripts/loyalty-acceptance.mjs' 2>&1"
