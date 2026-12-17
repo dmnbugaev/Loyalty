@@ -20,6 +20,7 @@ import {
 } from 'drizzle-orm';
 import { DB, type Db } from '../database/database.module.js';
 import { uniqueViolationConstraint } from '../common/pg-errors.js';
+import { Logger } from '@nestjs/common';
 import {
   accounts,
   auditLogs,
@@ -251,6 +252,8 @@ const POSITIVE_LOT_ENTRY_TYPES = new Set([
 
 @Injectable()
 export class LedgerService {
+  private readonly logger = new Logger(LedgerService.name);
+
   constructor(@Inject(DB) private readonly db: Db) {}
 
   /* ---------------------------------------------------------------- */
@@ -894,7 +897,7 @@ export class LedgerService {
   async cancelRedemption(
     requestId: string,
     reason: string | null,
-    actor: { employeeId: string; source: 'cashier_panel' | 'admin_panel' },
+    actor: { employeeId: string | null; source: 'cashier_panel' | 'admin_panel' },
   ): Promise<RedemptionRequestRow> {
     return this.db.transaction(async (tx) => {
       const request = await this.lockRequest(tx, requestId);
@@ -1008,6 +1011,45 @@ export class LedgerService {
       )
       .returning({ id: redemptionRequests.id });
     return rows.length;
+  }
+
+  /**
+   * Auto-cancel confirmed redemptions whose receipt never came: points are
+   * burned at confirm, and a confirmed request with no purchaseId after the
+   * 24 h binding window would otherwise keep them burned forever. Uses the
+   * same compensating-cancel path as the cashier panel (idempotent — the
+   * status transition serializes against a late receipt binding).
+   */
+  async cancelStaleConfirmedRedemptions(): Promise<number> {
+    const stale = await this.db
+      .select({ id: redemptionRequests.id })
+      .from(redemptionRequests)
+      .where(
+        and(
+          eq(redemptionRequests.status, 'confirmed'),
+          isNull(redemptionRequests.purchaseId),
+          sql`${redemptionRequests.updatedAt} < now() - make_interval(hours => 24)`,
+        ),
+      )
+      .limit(100);
+    let cancelled = 0;
+    for (const row of stale) {
+      try {
+        await this.cancelRedemption(
+          row.id,
+          'Автоотмена: чек не пробит в течение 24 часов, баллы возвращены',
+          { employeeId: null, source: 'admin_panel' },
+        );
+        cancelled += 1;
+      } catch (error) {
+        // A receipt bound between the select and the cancel — the request
+        // is legitimately sold; skip and move on.
+        this.logger.warn(
+          `stale redemption ${row.id} skipped: ${error instanceof Error ? error.message : 'unknown'}`,
+        );
+      }
+    }
+    return cancelled;
   }
 
   /**

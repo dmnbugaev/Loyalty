@@ -26,6 +26,22 @@ export class SweeperService {
         `redemption sweeper failed: ${error instanceof Error ? error.message : "unknown"}`,
       );
     }
+    // Confirmed-but-unbound redemptions have already burned their points:
+    // when no MoySklad receipt binds within the 24 h window (17.12 приёмка,
+    // ручной процесс кассира), refund them — otherwise the spent points
+    // hang on the request forever until someone cancels it by hand.
+    try {
+      const refunded = await this.ledger.cancelStaleConfirmedRedemptions();
+      if (refunded > 0) {
+        this.logger.log(
+          `auto-cancelled ${refunded} confirmed redemption(s) without a receipt after 24 h — points returned`,
+        );
+      }
+    } catch (error) {
+      this.logger.error(
+        `stale redemption sweeper failed: ${error instanceof Error ? error.message : "unknown"}`,
+      );
+    }
   }
 
   /** Pending cashier registrations die quietly when their TTL passes. */
