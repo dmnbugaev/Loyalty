@@ -26,6 +26,15 @@ const KOPECKS_PER_POINT = 100;
 const REDEMPTION_SALE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /**
+ * Receipts older than this are never patched (2026-12-17 incident): the
+ * MoySklad webhook/poller delivers documents with a lag, and a patch that
+ * lands after the cashier has already charged the full amount silently
+ * understates the MoySklad revenue. Fresh receipts only — anything older
+ * must be handled through the register or a manual correction.
+ */
+const RETRO_WINDOW_MS = 30 * 60 * 1000;
+
+/**
  * Same anti-storm guards as the promotion-discount service (ADR 0027):
  * webhook re-deliveries, the poller and outbox retries can converge on one
  * document; concurrent passes are dropped and an echo right after a
@@ -120,7 +129,11 @@ export class MoyskladRedemptionService {
     entity: 'demand' | 'retaildemand',
     docId: string,
     loyaStoreId: string,
-    context: { accountId: string; memberId: string } = { accountId: '', memberId: '' },
+    context: {
+      accountId: string;
+      memberId: string;
+      saleAt?: Date;
+    } = { accountId: '', memberId: '' },
   ): Promise<RedemptionPatchResult> {
     const docKey = `${tenant.id}:${entity}:${docId}`;
     if (this.inFlight.has(docKey)) {
@@ -165,7 +178,7 @@ export class MoyskladRedemptionService {
     entity: 'demand' | 'retaildemand',
     docId: string,
     loyaStoreId: string,
-    context: { accountId: string; memberId: string },
+    context: { accountId: string; memberId: string; saleAt?: Date },
     docKey: string,
   ): Promise<RedemptionPatchResult> {
     const skip = (note: string): RedemptionPatchResult => ({
@@ -177,6 +190,30 @@ export class MoyskladRedemptionService {
     });
     if (process.env.MOYSKLAD_REDEMPTION_ENABLED === 'false') {
       return skip('redemption patch disabled');
+    }
+    if (
+      context.saleAt !== undefined &&
+      Date.now() - context.saleAt.getTime() > RETRO_WINDOW_MS
+    ) {
+      // 2026-12-17 incident: retroactive patches understate the MoySklad
+      // revenue — the cashier has already charged the full amount.
+      await this.audit.recordAsync({
+        actor: { system: true },
+        tenantId: tenant.id,
+        action: 'redemption.discount_skipped',
+        entityType: 'redemption_request',
+        entityId: docId,
+        eventKey: `redemption.discount_skipped:${entity}:${docId}:retro`,
+        details: {
+          reason: 'retroactive_window',
+          entity,
+          documentId: docId,
+          storeId: loyaStoreId,
+          memberId: context.memberId,
+          saleAt: context.saleAt.toISOString(),
+        },
+      });
+      return skip('receipt too old for retroactive patch');
     }
 
     const candidates = await this.db

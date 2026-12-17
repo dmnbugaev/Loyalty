@@ -705,7 +705,7 @@ export class MoyskladWebhookService implements OnModuleInit {
         entity,
         id,
         store.id,
-        { accountId: account.id, memberId: member.id },
+        { accountId: account.id, memberId: member.id, saleAt },
       );
       if (redemptionPatch.updatedSumMinor && redemptionPatch.updatedSumMinor > 0) {
         effectiveSum = redemptionPatch.updatedSumMinor;

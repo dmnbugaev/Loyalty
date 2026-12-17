@@ -177,6 +177,72 @@ describe('MoyskladRedemptionService.applyForSaleDoc', () => {
     );
   });
 
+  it('does not patch a receipt older than the retroactive window', async () => {
+    // 2026-12-17 incident: the webhook/poller delivers documents with a lag;
+    // patching an already-charged receipt understates the MoySklad revenue.
+    const db = fakeSelectDb([[candidate('r1')]]);
+    const moysklad = {
+      saleDocumentById: vi.fn(async () => saleDoc()),
+      patchSalePosition: vi.fn(async () => undefined),
+    };
+    const audit = { recordAsync: vi.fn(async () => undefined) };
+    const service = makeService(db, moysklad, audit);
+
+    const result = await service.applyForSaleDoc(
+      tenant,
+      'retaildemand',
+      'doc-1',
+      'store-1',
+      {
+        accountId: 'acc-1',
+        memberId: 'm1',
+        saleAt: new Date(Date.now() - 31 * 60 * 1000),
+      },
+    );
+
+    expect(result.redemptionRequestId).toBeNull();
+    expect(result.note).toContain('too old');
+    expect(moysklad.patchSalePosition).not.toHaveBeenCalled();
+    expect(audit.recordAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'redemption.discount_skipped',
+        details: expect.objectContaining({ reason: 'retroactive_window' }),
+      }),
+    );
+  });
+
+  it('still patches a receipt delivered within the retroactive window', async () => {
+    const db = fakeSelectDb([
+      [candidate('r1')],
+      [],
+      [
+        { externalId: '11111111-1111-1111-1111-111111111111', minPriceMinor: '8500' },
+        { externalId: '22222222-2222-2222-2222-222222222222', minPriceMinor: '5000' },
+      ],
+    ]);
+    const moysklad = {
+      saleDocumentById: vi.fn(async () => saleDoc()),
+      patchSalePosition: vi.fn(async () => undefined),
+    };
+    const audit = { recordAsync: vi.fn(async () => undefined) };
+    const service = makeService(db, moysklad, audit);
+
+    const result = await service.applyForSaleDoc(
+      tenant,
+      'retaildemand',
+      'doc-1',
+      'store-1',
+      {
+        accountId: 'acc-1',
+        memberId: 'm1',
+        saleAt: new Date(Date.now() - 60 * 1000),
+      },
+    );
+
+    expect(result.redemptionRequestId).toBe('r1');
+    expect(moysklad.patchSalePosition).toHaveBeenCalledTimes(1);
+  });
+
   it('skips below_min_price without patching and records an audit event', async () => {
     const db = fakeSelectDb([
       [candidate('r1')],

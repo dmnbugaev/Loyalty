@@ -31,6 +31,15 @@ export const MOYSKLAD_DISCOUNT_APPLY_EVENT = 'moysklad.discount_apply';
  */
 const APPLY_COOLDOWN_MS = 15_000;
 
+/**
+ * Receipts older than this are never patched (2026-12-17 incident): the
+ * MoySklad webhook/poller delivers documents with a lag, and a patch that
+ * lands after the cashier has already charged the full amount silently
+ * understates the MoySklad revenue. Fresh receipts only — anything older
+ * must be handled through the register or a manual correction.
+ */
+const RETRO_WINDOW_MS = 30 * 60 * 1000;
+
 function uuidFromHref(href: string | undefined): string | null {
   if (!href) return null;
   const match =
@@ -104,6 +113,14 @@ export class MoyskladDiscountService {
     });
     if (process.env.MOYSKLAD_DISCOUNT_ENABLED === 'false') {
       return empty('discount patch disabled');
+    }
+    if (
+      context.saleAt !== undefined &&
+      Date.now() - context.saleAt.getTime() > RETRO_WINDOW_MS
+    ) {
+      // 2026-12-17 incident: retroactive patches understate the MoySklad
+      // revenue — the cashier has already charged the full amount.
+      return empty('receipt too old for retroactive patch');
     }
 
     const docKey = `${tenant.id}:${entity}:${docId}`;
