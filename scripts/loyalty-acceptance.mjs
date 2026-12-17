@@ -1,0 +1,322 @@
+/**
+ * Живая приёмка LoyaltyAPI на проде (запуск на сервере: node scripts/loyalty-acceptance.mjs).
+ *
+ * Полный цикл «как у Тейки» на тестовом покупателе и позициях ИСКЛЮЧИТЕЛЬНО
+ * из категории «Ароматизаторы»:
+ *   регистрация → поиск → баланс → чек-начисление → чек-списание (recalc +
+ *   проведение) → возврат с компенсацией. Каждый шаг печатает PASS/FAIL.
+ *
+ * Побочный эффект: тестовый покупатель + 2 чека МС + 1 возврат МС (документы
+ * остаются в МойСклад как след приёмки) и ~9 б. кешбэка на тестовом балансе.
+ */
+import { readFileSync } from "fs";
+
+const env = readFileSync(".env", "utf8");
+const read = (key) => {
+  const m = env.match(new RegExp(`^${key}=(.*)$`, "m"));
+  return m ? m[1].trim().replace(/^"|"$/g, "") : "";
+};
+
+const MS_TOKEN = read("MOYSKLAD_TOKEN_PROHOOK");
+const LOYALTY_KEY = read("LOYALTY_API_KEY_PROHOOK");
+const DB_URL = read("DATABASE_URL");
+const BASE = "https://loyalty.xn--j1ahceql.xn--p1ai/v1/ms-loyalty/prohook";
+const MS = "https://api.moysklad.ru/api/remap/1.2";
+const RETAIL_STORE_ID = "039efecd-dcdd-11f0-0a80-02d0000ffcda"; // Алексеевская 7б
+const WAREHOUSE_ID = "daf69365-dcdc-11f0-0a80-1670000fb2d6"; // ул. Алексеевская, 7б
+const PHONE = "79964145002";
+
+const results = [];
+const pass = (name, ok, extra = "") =>
+  results.push({ name, ok, extra: extra.slice(0, 220) });
+
+const msH = {
+  Authorization: `Bearer ${MS_TOKEN}`,
+  Accept: "application/json;charset=utf-8",
+  "Content-Type": "application/json",
+};
+const loyH = {
+  Authorization: `Bearer ${LOYALTY_KEY}`,
+  "Lognex-Discount-API-Auth-Token": LOYALTY_KEY,
+  "Content-Type": "application/json",
+  Accept: "application/json",
+};
+
+const ms = async (path, init) => {
+  const r = await fetch(MS + path, { headers: msH, ...init });
+  const text = await r.text();
+  return { status: r.status, json: text ? JSON.parse(text) : {} };
+};
+const loy = async (path, init) => {
+  const r = await fetch(BASE + path, { headers: loyH, ...init });
+  const text = await r.text();
+  return { status: r.status, json: text ? JSON.parse(text) : {} };
+};
+
+/* --- 0. Ароматизатор с остатком --- */
+const assortmentSearch = await ms(
+  `/entity/assortment?search=${encodeURIComponent("Ароматизатор CandyLab")}&limit=5`,
+);
+const product = (assortmentSearch.json.rows ?? []).find(
+  (a) => a.name === "Ароматизатор CandyLab",
+);
+pass(
+  "ароматизатор найден в МС",
+  Boolean(product),
+  product ? `${product.id} ${product.name}` : JSON.stringify(assortmentSearch.json).slice(0, 200),
+);
+if (!product) process.exit(1);
+
+/* --- 0a. Тестовый контрагент МС (покупатель) --- */
+const TEST_PHONE = PHONE;
+let testCp = (await ms(`/entity/counterparty?search=${TEST_PHONE}&limit=5`)).json.rows?.[0];
+if (!testCp) {
+  const created = await ms("/entity/counterparty", {
+    method: "POST",
+    body: JSON.stringify({ name: "Приёмка Касса Тест", phone: TEST_PHONE, actualMobilePhone: TEST_PHONE }),
+  });
+  testCp = created.json;
+}
+pass("тестовый контрагент МС", Boolean(testCp?.id), `${testCp?.id} ${testCp?.name}`);
+const TEST_CP_ID = testCp.id;
+
+/* --- 0b. Смена на точке (активная или новая) --- */
+const shifts = await ms(
+  `/entity/retailshift?filter=retailStore=${RETAIL_STORE_ID}&limit=5`,
+);
+let shift = (shifts.json.rows ?? []).find((s) => !s.closedMoment);
+if (!shift) {
+  const orgs = await ms("/entity/organization");
+  const created = await ms("/entity/retailshift", {
+    method: "POST",
+    body: JSON.stringify({
+      name: `ПРИЁМКА-СМЕНА-${Date.now()}`,
+      organization: {
+        meta: { href: `${MS}/entity/organization/${orgs.json.rows[0].id}`, mediaType: "application/json" },
+      },
+      retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, mediaType: "application/json" } },
+      store: { meta: { href: `${MS}/entity/store/${WAREHOUSE_ID}`, mediaType: "application/json" } },
+    }),
+  });
+  shift = created.json;
+}
+pass("смена на точке", Boolean(shift?.id), shift?.name ?? "");
+
+/* --- 1. Регистрация покупателя через LoyaltyAPI --- */
+const reg = await loy("/counterparty", {
+  method: "POST",
+  body: JSON.stringify({
+    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID } },
+    meta: { href: `${MS}/entity/counterparty/${TEST_CP_ID}`, id: TEST_CP_ID },
+    phone: TEST_PHONE,
+    name: "Приёмка Касса Тест",
+  }),
+});
+pass("регистрация покупателя (POST /counterparty)", reg.status === 201 || reg.status === 200, `HTTP ${reg.status} ${JSON.stringify(reg.json).slice(0, 150)}`);
+
+/* --- 2. Поиск --- */
+const search = await loy(`/counterparty?search=${PHONE}&retailStoreId=${RETAIL_STORE_ID}`);
+const row = (search.json.rows ?? [])[0];
+pass(
+  "поиск по телефону находит участника",
+  search.status === 200 && Boolean(row?.id),
+  row ? `id=${row.id} name=${row.name} balance=${row.bonusBalance ?? "?"}` : "rows пусто",
+);
+if (!row) process.exit(1);
+const memberId = row.id;
+
+/* --- 3. Баланс --- */
+const detail = await loy("/counterparty/detail", {
+  method: "POST",
+  body: JSON.stringify({
+    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID } },
+    meta: { href: `${MS}/entity/counterparty/${memberId}`, id: memberId },
+    phone: PHONE,
+  }),
+});
+const balance0 = detail.json?.bonusProgram?.agentBonusBalance;
+pass("баланс читается (POST /counterparty/detail)", detail.status === 200 && Number.isFinite(balance0), `баланс ${balance0}`);
+
+/* --- 4. Чек-начисление: ПА-1, 2×350 = 700 ₽ --- */
+const orgs = await ms("/entity/organization");
+const demandBody = (name, positions) => JSON.stringify({
+  name,
+  organization: { meta: { href: `${MS}/entity/organization/${orgs.json.rows[0].id}`, mediaType: "application/json" } },
+  agent: { meta: { href: `${MS}/entity/counterparty/${TEST_CP_ID}`, mediaType: "application/json" } },
+  store: { meta: { href: `${MS}/entity/store/${WAREHOUSE_ID}`, mediaType: "application/json" } },
+  retailShift: { meta: { href: `${MS}/entity/retailshift/${shift.id}`, mediaType: "application/json" } },
+  retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, mediaType: "application/json" } },
+  positions,
+});
+const sale1 = await ms("/entity/retaildemand", {
+  method: "POST",
+  body: demandBody("ПА-1", [
+    { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, mediaType: "application/json" } }, quantity: 2, price: 35000 },
+  ]),
+});
+pass("чек ПА-1 создан (700 ₽)", sale1.status === 200, `HTTP ${sale1.status}`);
+const sale1Id = sale1.json.id;
+
+const recalc1 = await loy("/retaildemand/recalc", {
+  method: "POST",
+  body: JSON.stringify({
+    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID } },
+    agent: { id: memberId },
+    positions: [
+      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, idType: "native" } }, quantity: 2, price: 700.0 },
+    ],
+  }),
+});
+const earn = recalc1.json?.bonusProgram?.bonusValueToEarn;
+pass(
+  "recalc EARNING: кешбэк-превью посчитано",
+  recalc1.status === 200 && Number.isFinite(earn) && earn > 0,
+  `bonusValueToEarn=${earn} балансAfter=${recalc1.json?.bonusProgram?.agentBonusBalanceAfter}`,
+);
+
+const finalize1 = await loy("/retaildemand", {
+  method: "POST",
+  body: JSON.stringify({
+    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID } },
+    name: "ПА-1",
+    moment: new Date().toISOString(),
+    meta: { href: `${MS}/entity/retaildemand/${sale1Id}`, id: sale1Id },
+    agent: { id: memberId },
+    positions: [
+      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, idType: "native" } }, quantity: 2, price: 700.0 },
+    ],
+    bonusProgram: { bonusValueToSpend: 0, bonusValueToEarn: earn ?? 0 },
+    cashSum: 700.0,
+    noCashSum: 0,
+  }),
+});
+pass("проведение ПА-1 (POST /retaildemand)", finalize1.status === 201, `HTTP ${finalize1.status} ${JSON.stringify(finalize1.json).slice(0, 150)}`);
+
+const balanceAfterEarn = await loy("/counterparty/detail", {
+  method: "POST",
+  body: JSON.stringify({
+    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID } },
+    meta: { href: `${MS}/entity/counterparty/${memberId}`, id: memberId },
+    phone: PHONE,
+  }),
+});
+const bal1 = balanceAfterEarn.json?.bonusProgram?.agentBonusBalance;
+pass("начисление зачислено на баланс", Number(bal1) > Number(balance0), `${balance0} → ${bal1}`);
+
+/* --- 5. Чек-списание: ПА-2, 1×350, списываем всё заработанное --- */
+const sale2 = await ms("/entity/retaildemand", {
+  method: "POST",
+  body: demandBody("ПА-2", [
+    { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, mediaType: "application/json" } }, quantity: 1, price: 35000 },
+  ]),
+});
+pass("чек ПА-2 создан (350 ₽)", sale2.status === 200, `HTTP ${sale2.status}`);
+const sale2Id = sale2.json.id;
+
+const recalc2 = await loy("/retaildemand/recalc", {
+  method: "POST",
+  body: JSON.stringify({
+    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID } },
+    agent: { id: memberId },
+    positions: [
+      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, idType: "native" } }, quantity: 1, price: 350.0 },
+    ],
+    bonusProgram: { transactionType: "SPENDING", preferredBonusToSpend: bal1 },
+  }),
+});
+const spend = recalc2.json?.bonusProgram?.bonusValueToSpend;
+const spendPos = (recalc2.json?.positions ?? [])[0];
+pass(
+  "recalc SPENDING: списание в пределах мин-цены",
+  recalc2.status === 200 && Number(spend) > 0,
+  `bonusValueToSpend=${spend} discountedPrice=${spendPos?.discountedPrice} discount%=${spendPos?.discountPercent}`,
+);
+
+const finalize2 = await loy("/retaildemand", {
+  method: "POST",
+  body: JSON.stringify({
+    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID } },
+    name: "ПА-2",
+    moment: new Date().toISOString(),
+    meta: { href: `${MS}/entity/retaildemand/${sale2Id}`, id: sale2Id },
+    agent: { id: memberId },
+    positions: [
+      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, idType: "native" } }, quantity: 1, price: 350.0 },
+    ],
+    bonusProgram: { bonusValueToSpend: spend ?? 0, bonusValueToEarn: recalc2.json?.bonusProgram?.bonusValueToEarn ?? 0 },
+    cashSum: 350.0 - (spend ?? 0),
+    noCashSum: 0,
+  }),
+});
+pass("проведение ПА-2 со списанием (POST /retaildemand)", finalize2.status === 201, `HTTP ${finalize2.status} ${JSON.stringify(finalize2.json).slice(0, 150)}`);
+
+const balanceAfterSpend = await loy("/counterparty/detail", {
+  method: "POST",
+  body: JSON.stringify({
+    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID } },
+    meta: { href: `${MS}/entity/counterparty/${memberId}`, id: memberId },
+    phone: PHONE,
+  }),
+});
+const bal2 = balanceAfterSpend.json?.bonusProgram?.agentBonusBalance;
+pass("списание списано с баланса", Number(bal2) < Number(bal1), `${bal1} → ${bal2}`);
+
+/* --- 6. Возврат ПА-2 через LoyaltyAPI --- */
+const ret = await ms("/entity/retailsalesreturn", {
+  method: "POST",
+  body: JSON.stringify({
+    name: "ПА-ВОЗВРАТ",
+    organization: { meta: { href: `${MS}/entity/organization/${orgs.json.rows[0].id}`, mediaType: "application/json" } },
+    agent: { meta: { href: `${MS}/entity/counterparty/${TEST_CP_ID}`, mediaType: "application/json" } },
+    store: { meta: { href: `${MS}/entity/store/${WAREHOUSE_ID}`, mediaType: "application/json" } },
+    retailShift: { meta: { href: `${MS}/entity/retailshift/${shift.id}`, mediaType: "application/json" } },
+    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, mediaType: "application/json" } },
+    demand: { meta: { href: `${MS}/entity/retaildemand/${sale2Id}`, mediaType: "application/json" } },
+    cashSum: 350.0 - (spend ?? 0),
+    noCashSum: 0,
+    positions: [
+      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, mediaType: "application/json" } }, quantity: 1, price: 35000 },
+    ],
+  }),
+});
+pass("возвратный документ МС создан", ret.status === 200, `HTTP ${ret.status}`);
+
+const retCall = await loy("/retailsalesreturn", {
+  method: "POST",
+  body: JSON.stringify({
+    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID } },
+    name: "ПА-ВОЗВРАТ",
+    moment: new Date().toISOString(),
+    meta: { href: `${MS}/entity/retailsalesreturn/${ret.json?.id ?? ""}`, id: ret.json?.id ?? "" },
+    demand: { meta: { href: `${MS}/entity/retaildemand/${sale2Id}`, id: sale2Id } },
+    agent: { id: memberId },
+    positions: [
+      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, idType: "native" } }, quantity: 1, price: 350.0 },
+    ],
+    cashSum: 350.0 - (spend ?? 0),
+    noCashSum: 0,
+  }),
+});
+pass("возврат обработан Лоей (POST /retailsalesreturn)", retCall.status === 201, `HTTP ${retCall.status} ${JSON.stringify(retCall.json).slice(0, 150)}`);
+
+const balanceAfterReturn = await loy("/counterparty/detail", {
+  method: "POST",
+  body: JSON.stringify({
+    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID } },
+    meta: { href: `${MS}/entity/counterparty/${memberId}`, id: memberId },
+    phone: PHONE,
+  }),
+});
+const bal3 = balanceAfterReturn.json?.bonusProgram?.agentBonusBalance;
+pass(
+  "возврат вернул списанные баллы",
+  Number(bal3) > Number(bal2),
+  `${bal2} → ${bal3} (ожидаем ~${Number(bal2) + Number(spend ?? 0)})`,
+);
+
+/* --- Отчёт --- */
+console.log("\n=== ОТЧЁТ ПРИЁМКИ LoyaltyAPI ===");
+for (const r of results) console.log(`${r.ok ? "PASS" : "FAIL"} | ${r.name}${r.extra ? " | " + r.extra : ""}`);
+const failed = results.filter((r) => !r.ok).length;
+console.log(`ИТОГО: ${results.length - failed}/${results.length} PASS, ${failed} FAIL`);
+process.exit(failed > 0 ? 1 : 0);

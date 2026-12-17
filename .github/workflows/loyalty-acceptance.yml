@@ -1,0 +1,23 @@
+name: LoyaltyAPI acceptance (live)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  acceptance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Set up SSH
+        run: |
+          mkdir -p "$HOME/.ssh"
+          printf '%s\n' "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > "$HOME/.ssh/known_hosts"
+          printf '%s\n' "${{ secrets.DEPLOY_KEY }}" > "$HOME/.ssh/deploy_key"
+          chmod 600 "$HOME/.ssh/deploy_key"
+      - name: Run live LoyaltyAPI acceptance on the server
+        env:
+          GIT_SSH_COMMAND: ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes
+        run: |
+          ssh admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node scripts/loyalty-acceptance.mjs"
