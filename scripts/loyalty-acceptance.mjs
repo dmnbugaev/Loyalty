@@ -60,7 +60,7 @@ const loy = async (path, init) => {
 
 /* --- 0. Ароматизатор с остатком --- */
 const assortmentSearch = await ms(
-  `/entity/assortment?search=${encodeURIComponent("Ароматизатор CandyLab")}&limit=5`,
+  `/entity/product?filter=name=${encodeURIComponent("Ароматизатор CandyLab")}&limit=5`,
 );
 const product = (assortmentSearch.json.rows ?? []).find(
   (a) => a.name === "Ароматизатор CandyLab",
@@ -72,6 +72,7 @@ pass(
 );
 if (!product) {
   console.log("СТОП: без ароматизатора приёмка невозможна");
+  await new Promise((resolve) => setTimeout(resolve, 300));
   process.exitCode = 1;
   process.exit(1);
 }
