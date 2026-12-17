@@ -104,8 +104,8 @@ if (!shift) {
       organization: {
         meta: { href: `${MS}/entity/organization/${orgs.json.rows[0].id}`, mediaType: "application/json" },
       },
-      retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, mediaType: "application/json" } },
-      store: { meta: { href: `${MS}/entity/store/${WAREHOUSE_ID}`, mediaType: "application/json" } },
+      retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, type: "retailstore", mediaType: "application/json" } },
+      store: { meta: { href: `${MS}/entity/store/${WAREHOUSE_ID}`, type: "store", mediaType: "application/json" } },
     }),
   });
   shift = created.json;
@@ -116,7 +116,7 @@ pass("смена на точке", Boolean(shift?.id), shift?.name ?? "");
 const reg = await loy("/counterparty", {
   method: "POST",
   body: JSON.stringify({
-    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID } },
+    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID, type: "retailstore" } },
     meta: { href: `${MS}/entity/counterparty/${TEST_CP_ID}`, id: TEST_CP_ID },
     phone: TEST_PHONE,
     name: "Приёмка Касса Тест",
@@ -139,7 +139,7 @@ const memberId = row.id;
 const detail = await loy("/counterparty/detail", {
   method: "POST",
   body: JSON.stringify({
-    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID } },
+    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID, type: "retailstore" } },
     meta: { href: `${MS}/entity/counterparty/${memberId}`, id: memberId },
     phone: PHONE,
   }),
@@ -152,16 +152,16 @@ const orgs = await ms("/entity/organization");
 const demandBody = (name, positions) => JSON.stringify({
   name,
   organization: { meta: { href: `${MS}/entity/organization/${orgs.json.rows[0].id}`, mediaType: "application/json" } },
-  agent: { meta: { href: `${MS}/entity/counterparty/${TEST_CP_ID}`, mediaType: "application/json" } },
-  store: { meta: { href: `${MS}/entity/store/${WAREHOUSE_ID}`, mediaType: "application/json" } },
-  retailShift: { meta: { href: `${MS}/entity/retailshift/${shift.id}`, mediaType: "application/json" } },
-  retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, mediaType: "application/json" } },
+  agent: { meta: { href: `${MS}/entity/counterparty/${TEST_CP_ID}`, type: "counterparty", mediaType: "application/json" } },
+  store: { meta: { href: `${MS}/entity/store/${WAREHOUSE_ID}`, type: "store", mediaType: "application/json" } },
+  retailShift: { meta: { href: `${MS}/entity/retailshift/${shift.id}`, type: "retailshift", mediaType: "application/json" } },
+  retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, type: "retailstore", mediaType: "application/json" } },
   positions,
 });
 const sale1 = await ms("/entity/retaildemand", {
   method: "POST",
   body: demandBody("ПА-1", [
-    { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, mediaType: "application/json" } }, quantity: 2, price: 35000 },
+    { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, type: "product", mediaType: "application/json" } }, quantity: 2, price: 35000 },
   ]),
 });
 pass("чек ПА-1 создан (700 ₽)", sale1.status === 200, `HTTP ${sale1.status} ${JSON.stringify(sale1.json).slice(0, 200)}`);
@@ -170,7 +170,7 @@ const sale1Id = sale1.json.id;
 const recalc1 = await loy("/retaildemand/recalc", {
   method: "POST",
   body: JSON.stringify({
-    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID } },
+    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID, type: "retailstore" } },
     agent: { id: memberId },
     positions: [
       { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, idType: "native" } }, quantity: 2, price: 700.0 },
@@ -187,7 +187,7 @@ pass(
 const finalize1 = await loy("/retaildemand", {
   method: "POST",
   body: JSON.stringify({
-    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID } },
+    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID, type: "retailstore" } },
     name: "ПА-1",
     moment: new Date().toISOString(),
     meta: { href: `${MS}/entity/retaildemand/${sale1Id}`, id: sale1Id },
@@ -205,7 +205,7 @@ pass("проведение ПА-1 (POST /retaildemand)", finalize1.status === 20
 const balanceAfterEarn = await loy("/counterparty/detail", {
   method: "POST",
   body: JSON.stringify({
-    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID } },
+    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID, type: "retailstore" } },
     meta: { href: `${MS}/entity/counterparty/${memberId}`, id: memberId },
     phone: PHONE,
   }),
@@ -217,7 +217,7 @@ pass("начисление зачислено на баланс", Number(bal1) >
 const sale2 = await ms("/entity/retaildemand", {
   method: "POST",
   body: demandBody("ПА-2", [
-    { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, mediaType: "application/json" } }, quantity: 1, price: 35000 },
+    { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, type: "product", mediaType: "application/json" } }, quantity: 1, price: 35000 },
   ]),
 });
 pass("чек ПА-2 создан (350 ₽)", sale2.status === 200, `HTTP ${sale2.status} ${JSON.stringify(sale2.json).slice(0, 200)}`);
@@ -226,7 +226,7 @@ const sale2Id = sale2.json.id;
 const recalc2 = await loy("/retaildemand/recalc", {
   method: "POST",
   body: JSON.stringify({
-    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID } },
+    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID, type: "retailstore" } },
     agent: { id: memberId },
     positions: [
       { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, idType: "native" } }, quantity: 1, price: 350.0 },
@@ -245,7 +245,7 @@ pass(
 const finalize2 = await loy("/retaildemand", {
   method: "POST",
   body: JSON.stringify({
-    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID } },
+    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID, type: "retailstore" } },
     name: "ПА-2",
     moment: new Date().toISOString(),
     meta: { href: `${MS}/entity/retaildemand/${sale2Id}`, id: sale2Id },
@@ -263,7 +263,7 @@ pass("проведение ПА-2 со списанием (POST /retaildemand)",
 const balanceAfterSpend = await loy("/counterparty/detail", {
   method: "POST",
   body: JSON.stringify({
-    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID } },
+    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID, type: "retailstore" } },
     meta: { href: `${MS}/entity/counterparty/${memberId}`, id: memberId },
     phone: PHONE,
   }),
@@ -277,15 +277,15 @@ const ret = await ms("/entity/retailsalesreturn", {
   body: JSON.stringify({
     name: "ПА-ВОЗВРАТ",
     organization: { meta: { href: `${MS}/entity/organization/${orgs.json.rows[0].id}`, mediaType: "application/json" } },
-    agent: { meta: { href: `${MS}/entity/counterparty/${TEST_CP_ID}`, mediaType: "application/json" } },
-    store: { meta: { href: `${MS}/entity/store/${WAREHOUSE_ID}`, mediaType: "application/json" } },
-    retailShift: { meta: { href: `${MS}/entity/retailshift/${shift.id}`, mediaType: "application/json" } },
-    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, mediaType: "application/json" } },
-    demand: { meta: { href: `${MS}/entity/retaildemand/${sale2Id}`, mediaType: "application/json" } },
+    agent: { meta: { href: `${MS}/entity/counterparty/${TEST_CP_ID}`, type: "counterparty", mediaType: "application/json" } },
+    store: { meta: { href: `${MS}/entity/store/${WAREHOUSE_ID}`, type: "store", mediaType: "application/json" } },
+    retailShift: { meta: { href: `${MS}/entity/retailshift/${shift.id}`, type: "retailshift", mediaType: "application/json" } },
+    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, type: "retailstore", mediaType: "application/json" } },
+    demand: { meta: { href: `${MS}/entity/retaildemand/${sale2Id}`, type: "retaildemand", mediaType: "application/json" } },
     cashSum: 350.0 - (spend ?? 0),
     noCashSum: 0,
     positions: [
-      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, mediaType: "application/json" } }, quantity: 1, price: 35000 },
+      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, type: "product", mediaType: "application/json" } }, quantity: 1, price: 35000 },
     ],
   }),
 });
@@ -294,7 +294,7 @@ pass("возвратный документ МС создан", ret.status === 2
 const retCall = await loy("/retailsalesreturn", {
   method: "POST",
   body: JSON.stringify({
-    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID } },
+    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID, type: "retailstore" } },
     name: "ПА-ВОЗВРАТ",
     moment: new Date().toISOString(),
     meta: { href: `${MS}/entity/retailsalesreturn/${ret.json?.id ?? ""}`, id: ret.json?.id ?? "" },
@@ -312,7 +312,7 @@ pass("возврат обработан Лоей (POST /retailsalesreturn)", ret
 const balanceAfterReturn = await loy("/counterparty/detail", {
   method: "POST",
   body: JSON.stringify({
-    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID } },
+    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID, type: "retailstore" } },
     meta: { href: `${MS}/entity/counterparty/${memberId}`, id: memberId },
     phone: PHONE,
   }),
