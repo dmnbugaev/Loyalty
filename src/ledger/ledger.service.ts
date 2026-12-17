@@ -196,7 +196,8 @@ export interface PurchaseDto {
 }
 
 export interface RefundPurchaseInput {
-  employeeId: string;
+  /** Null for the system-driven flows (MoySklad return webhook). */
+  employeeId: string | null;
   /** Money to return, kopecks; mutually exclusive with lines. */
   amountMinor?: number;
   lines?: { productId: string; qty: number }[];

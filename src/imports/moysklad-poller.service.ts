@@ -199,6 +199,22 @@ export class MoyskladPollerService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
+    // 2б. Возвраты: проведённый retailsalesreturn по начисленному чеку
+    // реверсирует его эффект в леджере (полные возвраты; частичные — аудит).
+    for await (const doc of this.moysklad.updatedSince<MsSaleDocument>(tenant.slug, "retailsalesreturn", since)) {
+      touch(doc.updated);
+      try {
+        const outcome = await this.webhook.onSalesReturn(tenant, doc.id, doc);
+        if (outcome.startsWith("skipped")) salesStats.skipped += 1;
+        else salesStats.processed += 1;
+      } catch (error) {
+        salesStats.errors += 1;
+        this.logger.warn(
+          `poll ${tenant.slug} retailsalesreturn ${doc.id}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+
     // Курсор двигаем и сохраняем только после чистого прохода: любая упавшая
     // строка держит окно, и следующий тик повторяет его целиком — якоря
     // идемпотентности (moysklad:<entity>:<id>) поглощают повторы успешных строк.

@@ -102,6 +102,7 @@ function webhookStub() {
   return {
     syncCounterpartyRow: vi.fn(async () => 'member m1 registered'),
     syncSaleDoc: vi.fn(async () => 'accrued 100'),
+    onSalesReturn: vi.fn(async () => 'skipped (return already compensated)'),
   };
 }
 
@@ -159,6 +160,7 @@ describe('MoyskladPollerService persisted cursors', () => {
     await poller.pollOnce();
 
     expect(moysklad.calls.map((call) => call.since)).toEqual([
+      '2026-12-10 12:00:00',
       '2026-12-10 12:00:00',
       '2026-12-10 12:00:00',
       '2026-12-10 12:00:00',
@@ -332,6 +334,7 @@ function makeWebhookService(db: unknown, deps: ReturnType<typeof webhookDeps>) {
     deps.discount as never,
     deps.redemption as never,
     deps.outbox as never,
+    {} as never,
   );
 }
 

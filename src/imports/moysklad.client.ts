@@ -68,8 +68,12 @@ export interface MsSaleDocument {
   moment?: string;
   /** Document total in kopecks. */
   sum?: number;
+  /** false on an un-applied (отменённый) document. */
+  applicable?: boolean;
   agent?: { meta?: { href?: string } } | null;
   store?: { meta?: { href?: string } } | null;
+  /** The base sale of a return document (retailsalesreturn). */
+  retailDemand?: { meta?: { href?: string } } | null;
   /** Present when fetched with expand=positions. */
   positions?: { rows?: MsSalePosition[] } | null;
 }
@@ -201,6 +205,10 @@ export const WEBHOOK_TARGETS: { entityType: string; action: string }[] = [
   // keeps repeated UPDATE events loop-free).
   { entityType: 'demand', action: 'UPDATE' },
   { entityType: 'retaildemand', action: 'UPDATE' },
+  // Returns (17.12 приёмка): a conducted retailsalesreturn reverses the
+  // receipt's accrual and returns the spent points (full returns only;
+  // partial returns surface in the audit for the manual ops refund flow).
+  { entityType: 'retailsalesreturn', action: 'CREATE' },
 ];
 
 /**
@@ -412,7 +420,13 @@ export class MoySkladClient {
    */
   async *updatedSince<T extends { id: string; updated?: string }>(
     slug: string,
-    entity: 'counterparty' | 'demand' | 'retaildemand' | 'product' | 'variant',
+    entity:
+      | 'counterparty'
+      | 'demand'
+      | 'retaildemand'
+      | 'retailsalesreturn'
+      | 'product'
+      | 'variant',
     sinceMs: string,
   ): AsyncGenerator<T> {
     const token = moyskladToken(slug);
@@ -459,6 +473,15 @@ export class MoySkladClient {
     query?: string,
   ): Promise<MsSaleDocument | null> {
     return this.getById<MsSaleDocument>(slug, entity, id, query);
+  }
+
+  /** Reads one retail return by id (webhook follow-up pull). */
+  async salesReturnById(
+    slug: string,
+    id: string,
+    query?: string,
+  ): Promise<MsSaleDocument | null> {
+    return this.getById<MsSaleDocument>(slug, 'retailsalesreturn', id, query);
   }
 
   /**

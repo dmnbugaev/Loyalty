@@ -567,8 +567,8 @@ describe("MoySklad webhooks (e2e)", () => {
       .set("Authorization", `Bearer ${adminToken}`)
       .send({ tenantId: bunkerId, baseUrl: "https://loyalty.test/" })
       .expect(201);
-    expect(register.body).toMatchObject({ registered: 8, skipped: 0 });
-    expect(register.body.webhooks).toHaveLength(8);
+    expect(register.body).toMatchObject({ registered: 9, skipped: 0 });
+    expect(register.body.webhooks).toHaveLength(9);
     for (const webhook of register.body.webhooks) {
       // The URL carries the network secret and no trailing-slash duplication.
       expect(webhook.url).toBe(`https://loyalty.test/v1/webhooks/moysklad/${WEBHOOK_SECRET}`);
@@ -580,13 +580,13 @@ describe("MoySklad webhooks (e2e)", () => {
       .set("Authorization", `Bearer ${adminToken}`)
       .send({ tenantId: bunkerId, baseUrl: "https://loyalty.test" })
       .expect(201);
-    expect(rerun.body).toMatchObject({ registered: 0, skipped: 8 });
+    expect(rerun.body).toMatchObject({ registered: 0, skipped: 9 });
 
     const list = await request(app.getHttpServer())
       .get("/v1/moysklad/webhooks")
       .set("Authorization", `Bearer ${adminToken}`)
       .expect(200);
-    expect(list.body.items).toHaveLength(8);
+    expect(list.body.items).toHaveLength(9);
 
     const target = list.body.items[0].id as string;
     await request(app.getHttpServer())
@@ -598,7 +598,7 @@ describe("MoySklad webhooks (e2e)", () => {
       .get("/v1/moysklad/webhooks")
       .set("Authorization", `Bearer ${adminToken}`)
       .expect(200);
-    expect(afterDelete.body.items).toHaveLength(7);
+    expect(afterDelete.body.items).toHaveLength(8);
   });
 
   it("Cyrillic domain is registered as punycode", async () => {
@@ -607,7 +607,7 @@ describe("MoySklad webhooks (e2e)", () => {
       .set("Authorization", `Bearer ${adminToken}`)
       .send({ tenantId: bunkerId, baseUrl: "https://loyal.бункер-табак.рф" })
       .expect(201);
-    expect(register.body.registered).toBe(8);
+    expect(register.body.registered).toBe(9);
     for (const webhook of register.body.webhooks) {
       expect(webhook.url).toMatch(/^https:\/\/loyal\.xn----8sbabcv8afu6axg\.xn--p1ai\/v1\/webhooks\/moysklad\//);
     }

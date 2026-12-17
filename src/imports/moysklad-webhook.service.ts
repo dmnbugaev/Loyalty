@@ -8,8 +8,15 @@ import {
 import { timingSafeEqual } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { DB, type Db } from '../database/database.module.js';
-import { accounts, members, stores, tenants } from '../database/schema.js';
+import {
+  accounts,
+  members,
+  purchases,
+  stores,
+  tenants,
+} from '../database/schema.js';
 import { LedgerService } from '../ledger/ledger.service.js';
+import { AuditService } from '../audit/audit.service.js';
 import { ImportService } from './import.service.js';
 import { MoyskladCatalogService } from './moysklad-catalog.service.js';
 import {
@@ -97,6 +104,7 @@ export class MoyskladWebhookService implements OnModuleInit {
     private readonly discount: MoyskladDiscountService,
     private readonly redemption: MoyskladRedemptionService,
     private readonly outbox: OutboxService,
+    private readonly audit: AuditService,
   ) {}
 
   onModuleInit(): void {
@@ -250,6 +258,9 @@ export class MoyskladWebhookService implements OnModuleInit {
     if (event.entity === 'demand' || event.entity === 'retaildemand') {
       return this.onSale(tenant, event.entity, event.id);
     }
+    if (event.entity === 'retailsalesreturn') {
+      return this.onSalesReturn(tenant, event.id);
+    }
     return `skipped (unsupported entity ${event.entity})`;
   }
 
@@ -325,6 +336,200 @@ export class MoyskladWebhookService implements OnModuleInit {
     const doc = await this.moysklad.saleDocumentById(tenant.slug, entity, id);
     if (!doc) return 'skipped (document disappeared)';
     return this.syncSaleDoc(tenant, entity, doc);
+  }
+
+  /**
+   * Retail return (17.12 приёмка): a conducted retailsalesreturn bound to a
+   * receipt that Loya accrued reverses that receipt's ledger effect — the
+   * cashback and the returned-to-balance points of the bound redemption —
+   * via the same refundPurchase machinery the ops refund flow uses (full
+   * returns only; partial returns land in the audit for the manual flow).
+   * The return document id anchors idempotency: replayed notifications skip.
+   */
+  async onSalesReturn(
+    tenant: { id: string; slug: string },
+    id: string,
+    doc?: MsSaleDocument,
+  ): Promise<string> {
+    const row =
+      doc ??
+      (await this.moysklad.salesReturnById(tenant.slug, id));
+    const returnId = row?.id || uuidFromHref(row?.meta?.href) || id;
+    if (!row) return 'skipped (return document disappeared)';
+    if (row.applicable === false)
+      return 'skipped (return is not applied)';
+    const sum = Math.round(Number(row.sum ?? 0));
+    if (sum <= 0) return 'skipped (return has zero sum)';
+
+    const baseUuid = uuidFromHref(row.retailDemand?.meta?.href);
+    if (!baseUuid) {
+      await this.audit.recordAsync({
+        actor: { system: true },
+        tenantId: tenant.id,
+        action: 'return.unhandled',
+        entityType: 'retailsalesreturn',
+        entityId: returnId,
+        eventKey: `return.unhandled:${returnId}`,
+        details: { reason: 'no base demand link', sum },
+      });
+      return 'skipped (return without a base demand link)';
+    }
+
+    const storeUuid = uuidFromHref(row.store?.meta?.href);
+    if (storeUuid) {
+      const [store] = await this.db
+        .select({ id: stores.id, status: stores.status })
+        .from(stores)
+        .where(
+          and(eq(stores.tenantId, tenant.id), eq(stores.externalId, storeUuid)),
+        )
+        .limit(1);
+      if (!store || store.status !== 'active')
+        return 'skipped (return of a receipt on an unmapped or closed store)';
+    }
+
+    // Member context for the audit trail; without it the money movement is
+    // still safe (purchase-scoped), so resolution failure stays terminal-skip.
+    let memberContext: { memberId: string; accountId: string } | null = null;
+    const agentUuid = uuidFromHref(row.agent?.meta?.href);
+    if (agentUuid) {
+      let member = await this.resolveMemberForSale(tenant.id, agentUuid, '');
+      if (!member) {
+        const cp = await this.moysklad.counterpartyById(tenant.slug, agentUuid);
+        const digits = cp ? counterpartyPhoneDigits(cp) : '';
+        if (cp && digits) {
+          member = await this.resolveMemberForSale(tenant.id, agentUuid, digits);
+          if (member?.needsLink) {
+            const candidate = member;
+            await this.db.transaction((tx) =>
+              linkMsCounterpartyAutoTx(tx, tenant.id, candidate.id, agentUuid),
+            );
+          }
+        }
+      }
+      if (member) {
+        const [account] = await this.db
+          .select({ id: accounts.id })
+          .from(accounts)
+          .where(eq(accounts.memberId, member.id))
+          .limit(1);
+        if (account)
+          memberContext = { memberId: member.id, accountId: account.id };
+      }
+    }
+
+    // The receipt Loya accrued for the base demand.
+    const [purchase] = await this.db
+      .select()
+      .from(purchases)
+      .where(
+        and(
+          eq(purchases.tenantId, tenant.id),
+          eq(purchases.externalRef, `ms:retaildemand:${baseUuid}`),
+        ),
+      )
+      .limit(1);
+    if (!purchase) {
+      await this.audit.recordAsync({
+        actor: { system: true },
+        tenantId: tenant.id,
+        action: 'return.unhandled',
+        entityType: 'retailsalesreturn',
+        entityId: returnId,
+        eventKey: `return.unhandled:${returnId}`,
+        details: {
+          reason: 'base demand was never accrued in Loya',
+          baseDemandId: baseUuid,
+          sum,
+          memberId: memberContext?.memberId ?? null,
+        },
+      });
+      return 'skipped (base demand was never accrued)';
+    }
+
+    const purchaseAmount = Number(purchase.amountMinor);
+    if (sum < purchaseAmount) {
+      // Partial return: the ops refund flow stays the source of truth for
+      // money movement — surfaces in the audit instead of a silent guess.
+      await this.audit.recordAsync({
+        actor: { system: true },
+        tenantId: tenant.id,
+        action: 'return.partial_unhandled',
+        entityType: 'retailsalesreturn',
+        entityId: returnId,
+        eventKey: `return.partial_unhandled:${returnId}`,
+        details: {
+          reason: 'partial return needs the manual ops refund flow',
+          baseDemandId: baseUuid,
+          purchaseId: purchase.id,
+          returnSumMinor: sum,
+          purchaseAmountMinor: purchaseAmount,
+          memberId: memberContext?.memberId ?? null,
+        },
+      });
+      return 'skipped (partial return — manual refund flow applies)';
+    }
+
+    const eventKey = `return.compensated:${returnId}`;
+    const [already] = await this.db
+      .select({ id: purchases.id })
+      .from(purchases)
+      .where(sql`exists (select 1 from purchase_refunds pr where pr.purchase_id = ${purchase.id} and pr.amount_minor >= ${purchaseAmount})`)
+      .limit(1);
+    if (already) return 'skipped (return already compensated — replay)';
+
+    try {
+      const refund = await this.ledger.refundPurchase(purchase.id, {
+        employeeId: null,
+        amountMinor: purchaseAmount,
+        reason: `Возврат чека МойСклад ${row.name ?? returnId}`,
+        source: 'admin_panel',
+      });
+      await this.audit.recordAsync({
+        actor: { system: true },
+        tenantId: tenant.id,
+        action: 'return.compensated',
+        entityType: 'retailsalesreturn',
+        entityId: returnId,
+        eventKey,
+        details: {
+          baseDemandId: baseUuid,
+          purchaseId: purchase.id,
+          returnSumMinor: sum,
+          purchaseAmountMinor: purchaseAmount,
+          pointsReturned: refund.refund.pointsReturned,
+          pointsReversed: refund.refund.pointsReversed,
+          memberId: memberContext?.memberId ?? purchase.memberId,
+        },
+      });
+      this.logger.log(
+        `return ${tenant.slug}: ${returnId} compensated ${refund.refund.pointsReturned} pts returned, ${refund.refund.pointsReversed} pts reversed`,
+      );
+      return `return compensated (${refund.refund.pointsReturned} returned, ${refund.refund.pointsReversed} reversed)`;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'unknown';
+      // An over-refund conflict on a replayed return is the same terminal
+      // state as the replay guard — never wedge the poller cursor on it.
+      if (/уже полностью возвращён|можно вернуть ещё/i.test(message)) {
+        return 'skipped (return already compensated)';
+      }
+      await this.audit.recordAsync({
+        actor: { system: true },
+        tenantId: tenant.id,
+        action: 'return.failed',
+        entityType: 'retailsalesreturn',
+        entityId: returnId,
+        details: {
+          baseDemandId: baseUuid,
+          purchaseId: purchase.id,
+          error: message.slice(0, 500),
+          retryScheduled: true,
+        },
+      });
+      throw new RetryableSyncError(
+        `return ${tenant.slug} ${returnId} requires retry: ${message}`,
+      );
+    }
   }
 
   /**
