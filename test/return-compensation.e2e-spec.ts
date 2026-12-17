@@ -195,7 +195,7 @@ describe("Retail return compensation (e2e)", () => {
     await db.end();
   });
 
-  it("a partial return is audited, not compensated", async () => {
+  it("a partial return compensates proportionally when the receipt is unambiguous", async () => {
     entityStore.set(`retaildemand/${SALE_ID}`, saleDoc(SALE_ID, 100_000));
     entityStore.set(
       `retailsalesreturn/${RETURN_PARTIAL}`,
@@ -211,20 +211,22 @@ describe("Retail return compensation (e2e)", () => {
       .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
       .send(webhookEvent("retailsalesreturn", RETURN_PARTIAL))
       .expect(200);
-    expect(result.body.details[0]).toContain("skipped");
+    expect(result.body.details[0]).toContain("return compensated");
 
     const db = postgres(process.env.DATABASE_URL!, { max: 1 });
     const after = await db`
       select balance_points from accounts a join members m on m.id = a.member_id
       where m.phone = ${"79000000031"}`;
-    expect(Number(after[0].balance_points)).toBe(100);
+    // 50% of the receipt returned → half the cashback (50 pts) reversed.
+    expect(Number(after[0].balance_points)).toBe(50);
     const audits = await db`
-      select count(*)::int as n from audit_logs where action = ${"return.partial_unhandled"}`;
-    expect(Number(audits[0].n)).toBe(1);
+      select details from audit_logs where action = ${"return.compensated"}`;
+    expect(JSON.stringify(audits[0].details)).toContain('"pointsReversed":50');
     await db.end();
   });
 
-  it("a return of a never-accrued receipt is audited and skipped", async () => {
+  it("a return with no matching receipt is audited and skipped", async () => {
+    // The member exists, but no MoySklad receipt was ever accrued for them.
     entityStore.set(
       `retailsalesreturn/${RETURN_FULL}`,
       returnDoc(RETURN_FULL, "dddddddd-0000-7000-8000-000000000099", 100_000),

@@ -342,8 +342,14 @@ export class MoyskladWebhookService implements OnModuleInit {
    * Retail return (17.12 приёмка): a conducted retailsalesreturn bound to a
    * receipt that Loya accrued reverses that receipt's ledger effect — the
    * cashback and the returned-to-balance points of the bound redemption —
-   * via the same refundPurchase machinery the ops refund flow uses (full
-   * returns only; partial returns land in the audit for the manual flow).
+   * via the same refundPurchase machinery the ops refund flow uses, and
+   * even partial return sums are compensated proportionally when the base
+   * receipt is unambiguous. MoySklad's retailsalesreturn carries NO base
+   * demand link in the API (verified 17.12: the field is silently dropped
+   * on create and absent from reads), so the receipt is resolved through
+   * the member: purchases accrued from MoySklad receipts within the last
+   * 30 days with enough un-refunded headroom; zero or several candidates —
+   * audited for the manual ops refund flow, never a guess.
    * The return document id anchors idempotency: replayed notifications skip.
    */
   async onSalesReturn(
@@ -361,20 +367,6 @@ export class MoyskladWebhookService implements OnModuleInit {
     const sum = Math.round(Number(row.sum ?? 0));
     if (sum <= 0) return 'skipped (return has zero sum)';
 
-    const baseUuid = uuidFromHref(row.retailDemand?.meta?.href);
-    if (!baseUuid) {
-      await this.audit.recordAsync({
-        actor: { system: true },
-        tenantId: tenant.id,
-        action: 'return.unhandled',
-        entityType: 'retailsalesreturn',
-        entityId: returnId,
-        eventKey: `return.unhandled:${returnId}`,
-        details: { reason: 'no base demand link', sum },
-      });
-      return 'skipped (return without a base demand link)';
-    }
-
     const storeUuid = uuidFromHref(row.store?.meta?.href);
     if (storeUuid) {
       const [store] = await this.db
@@ -388,48 +380,26 @@ export class MoyskladWebhookService implements OnModuleInit {
         return 'skipped (return of a receipt on an unmapped or closed store)';
     }
 
-    // Member context for the audit trail; without it the money movement is
-    // still safe (purchase-scoped), so resolution failure stays terminal-skip.
-    let memberContext: { memberId: string; accountId: string } | null = null;
+    // The member scopes the receipt search — without it the return cannot
+    // be bound safely and lands in the audit for the manual flow.
     const agentUuid = uuidFromHref(row.agent?.meta?.href);
-    if (agentUuid) {
-      let member = await this.resolveMemberForSale(tenant.id, agentUuid, '');
-      if (!member) {
-        const cp = await this.moysklad.counterpartyById(tenant.slug, agentUuid);
-        const digits = cp ? counterpartyPhoneDigits(cp) : '';
-        if (cp && digits) {
-          member = await this.resolveMemberForSale(tenant.id, agentUuid, digits);
-          if (member?.needsLink) {
-            const candidate = member;
-            await this.db.transaction((tx) =>
-              linkMsCounterpartyAutoTx(tx, tenant.id, candidate.id, agentUuid),
-            );
-          }
+    let member = agentUuid
+      ? await this.resolveMemberForSale(tenant.id, agentUuid, '')
+      : undefined;
+    if (!member && agentUuid) {
+      const cp = await this.moysklad.counterpartyById(tenant.slug, agentUuid);
+      const digits = cp ? counterpartyPhoneDigits(cp) : '';
+      if (cp && digits) {
+        member = await this.resolveMemberForSale(tenant.id, agentUuid, digits);
+        if (member?.needsLink) {
+          const candidate = member;
+          await this.db.transaction((tx) =>
+            linkMsCounterpartyAutoTx(tx, tenant.id, candidate.id, agentUuid),
+          );
         }
       }
-      if (member) {
-        const [account] = await this.db
-          .select({ id: accounts.id })
-          .from(accounts)
-          .where(eq(accounts.memberId, member.id))
-          .limit(1);
-        if (account)
-          memberContext = { memberId: member.id, accountId: account.id };
-      }
     }
-
-    // The receipt Loya accrued for the base demand.
-    const [purchase] = await this.db
-      .select()
-      .from(purchases)
-      .where(
-        and(
-          eq(purchases.tenantId, tenant.id),
-          eq(purchases.externalRef, `ms:retaildemand:${baseUuid}`),
-        ),
-      )
-      .limit(1);
-    if (!purchase) {
+    if (!member) {
       await this.audit.recordAsync({
         actor: { system: true },
         tenantId: tenant.id,
@@ -438,50 +408,77 @@ export class MoyskladWebhookService implements OnModuleInit {
         entityId: returnId,
         eventKey: `return.unhandled:${returnId}`,
         details: {
-          reason: 'base demand was never accrued in Loya',
-          baseDemandId: baseUuid,
+          reason: 'return agent resolves to no Loya member',
+          agentId: agentUuid,
           sum,
-          memberId: memberContext?.memberId ?? null,
         },
       });
-      return 'skipped (base demand was never accrued)';
+      return 'skipped (return agent is not a Loya member)';
     }
+    const [account] = await this.db
+      .select({ id: accounts.id })
+      .from(accounts)
+      .where(eq(accounts.memberId, member.id))
+      .limit(1);
+    if (!account) return 'skipped (member has no account)';
+    const memberId = member.id;
 
-    const purchaseAmount = Number(purchase.amountMinor);
-    if (sum < purchaseAmount) {
-      // Partial return: the ops refund flow stays the source of truth for
-      // money movement — surfaces in the audit instead of a silent guess.
+    // Candidate receipts: MoySklad-accrued purchases of this member within
+    // the return window with enough un-refunded headroom for the sum.
+    const candidates = await this.db
+      .select({
+        id: purchases.id,
+        amountMinor: purchases.amountMinor,
+        externalRef: purchases.externalRef,
+        purchasedAt: purchases.purchasedAt,
+        refunded: sql<number>`coalesce((
+          select sum(pr.amount_minor) from purchase_refunds pr
+          where pr.purchase_id = ${purchases.id}
+        ), 0)::bigint`,
+      })
+      .from(purchases)
+      .where(
+        and(
+          eq(purchases.tenantId, tenant.id),
+          eq(purchases.memberId, memberId),
+          sql`${purchases.externalRef} like ${"ms:retaildemand:%"} or ${purchases.externalRef} like ${"ms:demand:%"}`,
+          sql`${purchases.purchasedAt} > now() - make_interval(days => 30)`,
+        ),
+      )
+      .orderBy(sql`${purchases.purchasedAt} desc`);
+    const applicable = candidates.filter(
+      (row) => Number(row.amountMinor) - Number(row.refunded) >= sum,
+    );
+    if (applicable.length !== 1) {
       await this.audit.recordAsync({
         actor: { system: true },
         tenantId: tenant.id,
-        action: 'return.partial_unhandled',
+        action: 'return.unhandled',
         entityType: 'retailsalesreturn',
         entityId: returnId,
-        eventKey: `return.partial_unhandled:${returnId}`,
+        eventKey: `return.unhandled:${returnId}`,
         details: {
-          reason: 'partial return needs the manual ops refund flow',
-          baseDemandId: baseUuid,
-          purchaseId: purchase.id,
-          returnSumMinor: sum,
-          purchaseAmountMinor: purchaseAmount,
-          memberId: memberContext?.memberId ?? null,
+          reason: `expected exactly one matching receipt, found ${applicable.length}`,
+          memberId,
+          sum,
+          candidates: candidates.slice(0, 10).map((row) => ({
+            purchaseId: row.id,
+            externalRef: row.externalRef,
+            amountMinor: Number(row.amountMinor),
+            refundedMinor: Number(row.refunded),
+            purchasedAt: row.purchasedAt,
+          })),
         },
       });
-      return 'skipped (partial return — manual refund flow applies)';
+      return `skipped (${applicable.length} matching receipts — manual refund flow applies)`;
     }
-
-    const eventKey = `return.compensated:${returnId}`;
-    const [already] = await this.db
-      .select({ id: purchases.id })
-      .from(purchases)
-      .where(sql`exists (select 1 from purchase_refunds pr where pr.purchase_id = ${purchase.id} and pr.amount_minor >= ${purchaseAmount})`)
-      .limit(1);
-    if (already) return 'skipped (return already compensated — replay)';
+    const purchase = applicable[0]!;
+    const refundAmount = Math.min(sum, Number(purchase.amountMinor));
 
     try {
       const refund = await this.ledger.refundPurchase(purchase.id, {
         employeeId: null,
-        amountMinor: purchaseAmount,
+        amountMinor: refundAmount,
         reason: `Возврат чека МойСклад ${row.name ?? returnId}`,
         source: 'admin_panel',
       });
@@ -491,15 +488,14 @@ export class MoyskladWebhookService implements OnModuleInit {
         action: 'return.compensated',
         entityType: 'retailsalesreturn',
         entityId: returnId,
-        eventKey,
         details: {
-          baseDemandId: baseUuid,
           purchaseId: purchase.id,
+          purchaseExternalRef: purchase.externalRef,
           returnSumMinor: sum,
-          purchaseAmountMinor: purchaseAmount,
+          refundedMinor: refund.refund.amountMinor,
           pointsReturned: refund.refund.pointsReturned,
           pointsReversed: refund.refund.pointsReversed,
-          memberId: memberContext?.memberId ?? purchase.memberId,
+          memberId,
         },
       });
       this.logger.log(
@@ -520,7 +516,6 @@ export class MoyskladWebhookService implements OnModuleInit {
         entityType: 'retailsalesreturn',
         entityId: returnId,
         details: {
-          baseDemandId: baseUuid,
           purchaseId: purchase.id,
           error: message.slice(0, 500),
           retryScheduled: true,
