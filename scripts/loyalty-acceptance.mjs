@@ -91,10 +91,10 @@ pass("тестовый контрагент МС", Boolean(testCp?.id), `${testC
 const TEST_CP_ID = testCp.id;
 
 /* --- 0b. Смена на точке (активная или новая) --- */
-const shifts = await ms(
-  `/entity/retailshift?filter=retailStore=${RETAIL_STORE_ID}&limit=5`,
+const shifts = await ms(`/entity/retailshift?limit=25&sort=moment%20desc`);
+let shift = (shifts.json.rows ?? []).find(
+  (s) => !s.closedMoment && String(s.retailStore?.meta?.href ?? "").includes(RETAIL_STORE_ID),
 );
-let shift = (shifts.json.rows ?? []).find((s) => !s.closedMoment);
 if (!shift) {
   const orgs = await ms("/entity/organization");
   const created = await ms("/entity/retailshift", {
