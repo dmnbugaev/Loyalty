@@ -173,7 +173,7 @@ const recalc1 = await loy("/retaildemand/recalc", {
     retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID, type: "retailstore" } },
     agent: { meta: { id: memberId, type: "counterparty" }, id: memberId },
     positions: [
-      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, type: "product", idType: "native" } }, quantity: 2, price: 700.0 },
+      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, type: "product", idType: "native" } }, quantity: 2, price: 350.0 },
     ],
   }),
 });
@@ -193,7 +193,7 @@ const finalize1 = await loy("/retaildemand", {
     meta: { href: `${MS}/entity/retaildemand/${sale1Id}`, id: sale1Id },
     agent: { meta: { id: memberId, type: "counterparty" }, id: memberId },
     positions: [
-      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, type: "product", idType: "native" } }, quantity: 2, price: 700.0 },
+      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, type: "product", idType: "native" } }, quantity: 2, price: 350.0 },
     ],
     bonusProgram: { bonusValueToSpend: 0, bonusValueToEarn: earn ?? 0 },
     cashSum: 700.0,
