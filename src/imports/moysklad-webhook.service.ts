@@ -339,17 +339,16 @@ export class MoyskladWebhookService implements OnModuleInit {
   }
 
   /**
-   * Retail return (17.12 приёмка): a conducted retailsalesreturn bound to a
-   * receipt that Loya accrued reverses that receipt's ledger effect — the
-   * cashback and the returned-to-balance points of the bound redemption —
-   * via the same refundPurchase machinery the ops refund flow uses, and
-   * even partial return sums are compensated proportionally when the base
-   * receipt is unambiguous. MoySklad's retailsalesreturn carries NO base
+   * Retail return (17.12 приёмка): a conducted retailsalesreturn whose sum
+   * matches exactly one MoySklad-accrued receipt of the member reverses
+   * that receipt's ledger effect — the cashback and the returned-to-balance
+   * points of the bound redemption — via the same refundPurchase machinery
+   * the ops refund flow uses. MoySklad's retailsalesreturn carries NO base
    * demand link in the API (verified 17.12: the field is silently dropped
    * on create and absent from reads), so the receipt is resolved through
-   * the member: purchases accrued from MoySklad receipts within the last
-   * 30 days with enough un-refunded headroom; zero or several candidates —
-   * audited for the manual ops refund flow, never a guess.
+   * the member by exact sum within 30 days; zero or several candidates and
+   * partial sums land in the audit (return.unhandled) for the manual ops
+   * refund flow — never a guess.
    * The return document id anchors idempotency: replayed notifications skip.
    */
   async onSalesReturn(
@@ -423,8 +422,12 @@ export class MoyskladWebhookService implements OnModuleInit {
     if (!account) return 'skipped (member has no account)';
     const memberId = member.id;
 
-    // Candidate receipts: MoySklad-accrued purchases of this member within
-    // the return window with enough un-refunded headroom for the sum.
+    // Candidate receipts: full-return binding requires the return sum to
+    // match exactly one MoySklad-accrued receipt of this member within the
+    // last 30 days that still has its full un-refunded headroom. Partial
+    // return sums never match exactly — they land in the audit for the
+    // manual ops refund flow (MoySklad return documents carry no base-sale
+    // reference, so guessing a partial match would be unsafe).
     const candidates = await this.db
       .select({
         id: purchases.id,
@@ -441,13 +444,14 @@ export class MoyskladWebhookService implements OnModuleInit {
         and(
           eq(purchases.tenantId, tenant.id),
           eq(purchases.memberId, memberId),
-          sql`${purchases.externalRef} like ${"ms:retaildemand:%"} or ${purchases.externalRef} like ${"ms:demand:%"}`,
+          sql`(${purchases.externalRef} like ${"ms:retaildemand:%"} or ${purchases.externalRef} like ${"ms:demand:%"})`,
           sql`${purchases.purchasedAt} > now() - make_interval(days => 30)`,
         ),
       )
       .orderBy(sql`${purchases.purchasedAt} desc`);
     const applicable = candidates.filter(
-      (row) => Number(row.amountMinor) - Number(row.refunded) >= sum,
+      (row) =>
+        Number(row.amountMinor) === sum && Number(row.refunded) === 0,
     );
     if (applicable.length !== 1) {
       await this.audit.recordAsync({
@@ -458,7 +462,7 @@ export class MoyskladWebhookService implements OnModuleInit {
         entityId: returnId,
         eventKey: `return.unhandled:${returnId}`,
         details: {
-          reason: `expected exactly one matching receipt, found ${applicable.length}`,
+          reason: `expected exactly one receipt with the exact return sum, found ${applicable.length}`,
           memberId,
           sum,
           candidates: candidates.slice(0, 10).map((row) => ({
@@ -470,10 +474,10 @@ export class MoyskladWebhookService implements OnModuleInit {
           })),
         },
       });
-      return `skipped (${applicable.length} matching receipts — manual refund flow applies)`;
+      return `skipped (${applicable.length} receipts match the return sum — manual refund flow applies)`;
     }
     const purchase = applicable[0]!;
-    const refundAmount = Math.min(sum, Number(purchase.amountMinor));
+    const refundAmount = sum;
 
     try {
       const refund = await this.ledger.refundPurchase(purchase.id, {

@@ -195,7 +195,7 @@ describe("Retail return compensation (e2e)", () => {
     await db.end();
   });
 
-  it("a partial return compensates proportionally when the receipt is unambiguous", async () => {
+  it("a partial return sum matches no receipt exactly and stays manual", async () => {
     entityStore.set(`retaildemand/${SALE_ID}`, saleDoc(SALE_ID, 100_000));
     entityStore.set(
       `retailsalesreturn/${RETURN_PARTIAL}`,
@@ -211,17 +211,16 @@ describe("Retail return compensation (e2e)", () => {
       .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
       .send(webhookEvent("retailsalesreturn", RETURN_PARTIAL))
       .expect(200);
-    expect(result.body.details[0]).toContain("return compensated");
+    expect(result.body.details[0]).toContain("skipped");
 
     const db = postgres(process.env.DATABASE_URL!, { max: 1 });
     const after = await db`
       select balance_points from accounts a join members m on m.id = a.member_id
       where m.phone = ${"79000000031"}`;
-    // 50% of the receipt returned → half the cashback (50 pts) reversed.
-    expect(Number(after[0].balance_points)).toBe(50);
+    expect(Number(after[0].balance_points)).toBe(100);
     const audits = await db`
-      select details from audit_logs where action = ${"return.compensated"}`;
-    expect(JSON.stringify(audits[0].details)).toContain('"pointsReversed":50');
+      select count(*)::int as n from audit_logs where action = ${"return.unhandled"}`;
+    expect(Number(audits[0].n)).toBe(1);
     await db.end();
   });
 
