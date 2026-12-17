@@ -59,7 +59,8 @@ export interface OtpTarget {
 
 export interface RedemptionStartResult {
   request: RedemptionRequestRow;
-  channel: Channel;
+  /** "none" when the temporary OTP bypass confirmed the request at creation. */
+  channel: Channel | "none";
 }
 
 @Injectable()
@@ -81,6 +82,17 @@ export class VerificationService implements OnModuleInit {
     );
   }
 
+  /**
+   * Temporary OTP kill switch (docs/operations/OTP-CONFIRMATION-BYPASS.md):
+   * when OTP_CONFIRMATION_DISABLED=true, redemptions confirm at creation —
+   * the request is created and completed (points burned) in one transaction,
+   * no challenge and no delivery. The min-price and redemption-cap guards in
+   * createRedemptionTx still apply.
+   */
+  private get bypassOtp(): boolean {
+    return this.config.get<boolean>("otp.confirmationDisabled") === true;
+  }
+
   /* ---------------------------------------------------------------- */
   /* Start / resend                                                    */
   /* ---------------------------------------------------------------- */
@@ -90,13 +102,22 @@ export class VerificationService implements OnModuleInit {
     input: RedemptionInput,
   ): Promise<RedemptionStartResult> {
     const result = await this.db.transaction(async (tx) => {
+      const request = await this.ledger.createRedemptionTx(tx, input);
+      if (this.bypassOtp) {
+        // Re-read: completeRedemptionTx returns the confirmed row — the
+        // controller and the UI must see status "confirmed" immediately.
+        const confirmed = await this.ledger.completeRedemptionTx(tx, request.id);
+        this.logger.warn(
+          `OTP bypass: redemption ${request.id} auto-confirmed (${input.pointsRequested} pts)`,
+        );
+        return { request: confirmed, channel: "none" as const };
+      }
       const target = await this.resolveOtpTarget(tx, input.accountId);
       if (target.channel === "voice" && !target.phone) {
         throw new UnprocessableEntityException(
           "У участника нет ни привязанного мессенджера, ни телефона для звонка",
         );
       }
-      const request = await this.ledger.createRedemptionTx(tx, input);
       const challenge = await this.createChallengeTx(tx, request.id, "redemption", target);
       await tx.insert(outboxEvents).values({
         eventType: "otp.send",
@@ -254,13 +275,15 @@ export class VerificationService implements OnModuleInit {
 
   /**
    * First voice code for a cashier registration, created inside the
-   * caller's registration transaction.
+   * caller's registration transaction. No-op under the OTP bypass: the
+   * confirm step then accepts any code without a challenge.
    */
   async createRegistrationChallengeTx(
     tx: Db,
     registrationId: string,
     phone: string,
   ) {
+    if (this.bypassOtp) return null;
     const challenge = await this.createChallengeTx(tx, registrationId, "registration", {
       channel: "voice",
       identityId: null,
@@ -321,6 +344,7 @@ export class VerificationService implements OnModuleInit {
     code: string,
     meta: { ip?: string },
   ): Promise<{ ok: true } | { ok: false; message: string }> {
+    if (this.bypassOtp) return { ok: true };
     const [challenge] = await tx
       .select()
       .from(verificationChallenges)

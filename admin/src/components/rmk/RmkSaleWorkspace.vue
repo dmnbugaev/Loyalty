@@ -811,6 +811,22 @@ async function closeRedeem(): Promise<void> {
   void focusSaleAction();
 }
 
+/** Shared tail of a confirmed redemption: hand it to the sale panel (ADR 0027). */
+function adoptConfirmed(requestId: string, points: number): void {
+  confirmedRequest.value = {
+    id: requestId,
+    pointsRequested: points,
+    storeId: props.storeId,
+  };
+  otpRequestId.value = '';
+  redeemOpen.value = false;
+  writeDraft({ requestStatus: 'confirmed' });
+  // ADR 0027: the receipt is rung up in MoySklad — wait for the webhook
+  // binding instead of committing a panel accrual (double-accrual risk).
+  startReceiptWatch();
+  void focusSaleAction();
+}
+
 async function sendCode(): Promise<void> {
   redeemError.value = '';
   if (saleActionBlocked()) return;
@@ -824,6 +840,8 @@ async function sendCode(): Promise<void> {
     const request = await api.post<{
       id: string;
       pointsRequested: number;
+      status: string;
+      channel: string;
       expiresAt: string;
     }>('/v1/ops/redemptions', {
       memberId: props.client.member.id,
@@ -832,6 +850,13 @@ async function sendCode(): Promise<void> {
       pointsRequested: points,
       basket: basketPayload(),
     });
+    // Temporary OTP bypass: the request is already confirmed at creation —
+    // no code stage, the sale panel starts watching for the receipt now.
+    if (request.status === 'confirmed' || request.channel === 'none') {
+      writeDraft({ requestId: request.id, requestStatus: 'confirmed' });
+      adoptConfirmed(request.id, points);
+      return;
+    }
     otpRequestId.value = request.id;
     otpStage.value = 'code';
     // Persist the pending request immediately: from here on the request id
@@ -867,18 +892,7 @@ async function confirmCode(): Promise<void> {
     });
     // Confirmed now: the sale panel owns the request until the sale commits
     // or the redemption is cancelled with a points refund.
-    confirmedRequest.value = {
-      id: otpRequestId.value,
-      pointsRequested: Number(redeemPoints.value),
-      storeId: props.storeId,
-    };
-    otpRequestId.value = '';
-    redeemOpen.value = false;
-    writeDraft({ requestStatus: 'confirmed' });
-    // ADR 0027: the receipt is rung up in MoySklad — wait for the webhook
-    // binding instead of committing a panel accrual (double-accrual risk).
-    startReceiptWatch();
-    void focusSaleAction();
+    adoptConfirmed(otpRequestId.value, Number(redeemPoints.value));
   } catch (e) {
     redeemError.value = e instanceof Error ? e.message : 'Неверный код';
   } finally {

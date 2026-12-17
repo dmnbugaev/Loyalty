@@ -46,6 +46,11 @@ class Env {
   @IsString()
   OTP_HMAC_SECRET!: string;
 
+  /** Temporary OTP kill switch, see docs/operations/OTP-CONFIRMATION-BYPASS.md. */
+  @IsOptional()
+  @IsIn(["true", "false", ""])
+  OTP_CONFIRMATION_DISABLED?: string;
+
   @IsOptional()
   @IsIn(["true", "false", ""])
   DEV_VERIFICATION_CONSOLE?: string;

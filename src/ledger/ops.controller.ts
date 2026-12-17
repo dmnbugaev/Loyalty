@@ -286,8 +286,10 @@ export class OpsController {
         storeId: dto.storeId,
         minPriceCapPoints,
         channel,
+        otpBypass: channel === 'none',
       },
     });
+    const bypassed = channel === 'none';
     return {
       id: request.id,
       status: request.status,
@@ -295,7 +297,9 @@ export class OpsController {
       minPriceCapPoints: request.minPriceCapPoints,
       expiresAt: request.expiresAt,
       channel,
-      message: 'Код подтверждения отправлен покупателю',
+      message: bypassed
+        ? 'Списание подтверждено без кода (OTP временно отключён)'
+        : 'Код подтверждения отправлен покупателю',
     };
   }
 

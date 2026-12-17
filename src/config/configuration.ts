@@ -25,6 +25,12 @@ export const authRateLimitConfig = registerAs("authRateLimit", () => ({
 export const otpConfig = registerAs("otp", () => ({
   encryptionKey: process.env.OTP_ENCRYPTION_KEY ?? "",
   hmacSecret: process.env.OTP_HMAC_SECRET ?? "",
+  /**
+   * Temporary kill switch (docs/operations/OTP-CONFIRMATION-BYPASS.md):
+   * "true" confirms redemptions without a code at creation and lets
+   * registration confirms accept any code. Default "false" — codes on.
+   */
+  confirmationDisabled: process.env.OTP_CONFIRMATION_DISABLED === "true",
 }));
 
 export const devVerificationConfig = registerAs("devVerification", () => ({
