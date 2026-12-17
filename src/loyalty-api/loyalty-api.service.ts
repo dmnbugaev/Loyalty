@@ -689,6 +689,11 @@ export class LoyaltyApiService {
           items,
         });
         earnPoints = preview.points;
+        this.logger.warn(
+          `ACC-DIAG recalc: member=${member.member.id} store=${store.id} amountMinor=${Math.round(
+            promoGrossMinor - spendMinor,
+          )} previewSource=${preview.source} previewPoints=${preview.points}`,
+        );
       } catch (error) {
         this.logger.warn(
           `recalc earn preview unavailable for ${tenant.slug}: ${
@@ -696,6 +701,10 @@ export class LoyaltyApiService {
           }`,
         );
       }
+    } else {
+      this.logger.warn(
+        `ACC-DIAG recalc: member did not resolve (agentId=${metaIdOf(record, "agent") ?? "нет"})`,
+      );
     }
 
     const receiptExtra = [
