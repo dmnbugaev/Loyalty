@@ -1,0 +1,17 @@
+name: DB diagnostics
+on:
+  workflow_dispatch:
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up SSH
+        run: |
+          mkdir -p "$HOME/.ssh"
+          printf '%s\n' "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > "$HOME/.ssh/known_hosts"
+          printf '%s\n' "${{ secrets.DEPLOY_KEY }}" > "$HOME/.ssh/deploy_key"
+          chmod 600 "$HOME/.ssh/deploy_key"
+      - name: Check accrual rules and promotions
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --input-type=module -e \"import postgres from 'postgres'; import { readFileSync } from 'fs'; const url = readFileSync('.env','utf8').match(/^DATABASE_URL=(.*)\$/m)[1].trim(); const sql = postgres(url, {max:1}); const rules = await sql\\\`select name, status, rule_type from loyalty_rules\\\`; console.log('RULES:', JSON.stringify(rules)); const promos = await sql\\\`select title, status from promotions where status='active' and tenant_id=(select id from tenants where slug='prohook')\\\`; console.log('PROMOS:', JSON.stringify(promos)); await sql.end();\"" 2>&1 | head -10
