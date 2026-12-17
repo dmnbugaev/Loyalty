@@ -26,6 +26,11 @@ const RETAIL_STORE_ID = "039efecd-dcdd-11f0-0a80-02d0000ffcda"; // Алексе�
 const WAREHOUSE_ID = "daf69365-dcdc-11f0-0a80-1670000fb2d6"; // ул. Алексеевская, 7б
 const PHONE = "79964145002";
 
+process.on("unhandledRejection", (e) => {
+  console.error("UNHANDLED:", e && e.stack ? e.stack : e);
+  process.exitCode = 1;
+});
+
 const results = [];
 const pass = (name, ok, extra = "") =>
   results.push({ name, ok, extra: extra.slice(0, 220) });
@@ -65,7 +70,11 @@ pass(
   Boolean(product),
   product ? `${product.id} ${product.name}` : JSON.stringify(assortmentSearch.json).slice(0, 200),
 );
-if (!product) process.exit(1);
+if (!product) {
+  console.log("СТОП: без ароматизатора приёмка невозможна");
+  process.exitCode = 1;
+  process.exit(1);
+}
 
 /* --- 0a. Тестовый контрагент МС (покупатель) --- */
 const TEST_PHONE = PHONE;
@@ -319,4 +328,6 @@ console.log("\n=== ОТЧЁТ ПРИЁМКИ LoyaltyAPI ===");
 for (const r of results) console.log(`${r.ok ? "PASS" : "FAIL"} | ${r.name}${r.extra ? " | " + r.extra : ""}`);
 const failed = results.filter((r) => !r.ok).length;
 console.log(`ИТОГО: ${results.length - failed}/${results.length} PASS, ${failed} FAIL`);
-process.exit(failed > 0 ? 1 : 0);
+// Дать stdout (pipe SSH) успеть вытекнуть до выхода — иначе вывод обрезается.
+await new Promise((resolve) => setTimeout(resolve, 300));
+process.exitCode = failed > 0 ? 1 : 0;
