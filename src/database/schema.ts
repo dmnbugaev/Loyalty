@@ -367,9 +367,11 @@ export const redemptionRequests = pgTable(
     storeId: uuid()
       .notNull()
       .references(() => stores.id, { onDelete: 'restrict' }),
-    employeeId: uuid()
-      .notNull()
-      .references(() => employees.id, { onDelete: 'restrict' }),
+    /**
+     * Null for system/POS redemptions (MoySklad Loyalty API): no Loya
+     * employee stands behind the till.
+     */
+    employeeId: uuid().references(() => employees.id, { onDelete: 'restrict' }),
     /** Purchase amount in kopecks (what the redemption is applied to). */
     purchaseAmountMinor: bigint({ mode: 'number' }).notNull(),
     pointsRequested: integer().notNull(),
@@ -520,7 +522,7 @@ export const verificationChallenges = pgTable(
     ),
     check(
       'verification_challenges_purpose',
-      sql`${t.purpose} in ('redemption', 'registration')`,
+      sql`${t.purpose} in ('redemption', 'registration', 'pos')`,
     ),
     check(
       'verification_challenges_attempts',
@@ -529,7 +531,8 @@ export const verificationChallenges = pgTable(
     check(
       'verification_challenges_scope',
       sql`(${t.purpose} = 'redemption' and ${t.redemptionRequestId} is not null and ${t.registrationRequestId} is null)
-        or (${t.purpose} = 'registration' and ${t.registrationRequestId} is not null and ${t.redemptionRequestId} is null)`,
+        or (${t.purpose} = 'registration' and ${t.registrationRequestId} is not null and ${t.redemptionRequestId} is null)
+        or (${t.purpose} = 'pos' and ${t.redemptionRequestId} is null and ${t.registrationRequestId} is null)`,
     ),
     check(
       'verification_challenges_target',

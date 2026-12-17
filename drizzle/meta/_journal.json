@@ -134,6 +134,13 @@
       "when": 1797415585958,
       "tag": "0018_fresh_falcon",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797521072484,
+      "tag": "0019_lucky_leopardon",
+      "breakpoints": true
     }
   ]
 }

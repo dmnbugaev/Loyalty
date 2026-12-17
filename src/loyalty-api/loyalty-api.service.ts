@@ -1,8 +1,13 @@
 import { HttpStatus, Inject, Injectable, Logger } from "@nestjs/common";
-import { and, eq, sql } from "drizzle-orm";
+import { ConfigService } from "@nestjs/config";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { DB, type Db } from "../database/database.module.js";
 import {
+  loyaltyRules,
   members,
+  moyskladProducts,
+  purchases,
+  redemptionRequests,
   stores,
   tenants,
 } from "../database/schema.js";
@@ -15,6 +20,9 @@ import {
   lockMsCounterpartyTx,
   linkMsCounterpartyAutoTx,
 } from "../imports/ms-counterparty-link.js";
+import { minPriceCapPoints, type BasketLine, type RedemptionCapParams } from "../ledger/rules-engine.js";
+import { LedgerService } from "../ledger/ledger.service.js";
+import { VerificationService } from "../verification/verification.service.js";
 import { loyaltyApiError, missingParameter } from "./loyalty-api.errors.js";
 import {
   asRecord,
@@ -30,6 +38,7 @@ import {
 interface TenantRef {
   id: string;
   slug: string;
+  name: string;
 }
 
 interface StoreRow {
@@ -70,11 +79,14 @@ export class LoyaltyApiService {
     @Inject(DB) private readonly db: Db,
     private readonly members: MembersService,
     private readonly audit: AuditService,
+    private readonly ledger: LedgerService,
+    private readonly verification: VerificationService,
+    private readonly config: ConfigService,
   ) {}
 
   async resolveTenant(slug: string): Promise<TenantRef> {
     const [tenant] = await this.db
-      .select({ id: tenants.id, slug: tenants.slug })
+      .select({ id: tenants.id, slug: tenants.slug, name: tenants.name })
       .from(tenants)
       .where(and(eq(tenants.slug, slug), eq(tenants.status, "active")))
       .limit(1);
@@ -379,4 +391,516 @@ export class LoyaltyApiService {
       statusCheck: asString(record.statusCheck),
     };
   }
+
+  /* ----------------------------------------------------------------- */
+  /* Receipt money: recalc / verify / sale / return (Loyalty API 1.0)   */
+  /* ----------------------------------------------------------------- */
+
+  /** Rubles (2 decimals, spec) → kopecks; garbage counts as zero. */
+  private static toMinor(rub: unknown): number {
+    const value = Number(rub);
+    return Number.isFinite(value) && value > 0 ? Math.round(value * 100) : 0;
+  }
+
+  /** Kopecks → rubles with the two decimals the spec promises. */
+  private static toRub(minor: number): number {
+    return Math.round(minor) / 100;
+  }
+
+  private get otpEnabled(): boolean {
+    return this.config.get<boolean>("otp.confirmationDisabled") !== true;
+  }
+
+  private parsePositions(body: Record<string, unknown>): PosPosition[] {
+    const raw = Array.isArray(body.positions) ? body.positions : [];
+    return raw.flatMap((item, index) => {
+      const record = asRecord(item);
+      if (!record) return [];
+      const assortmentMeta = asRecord(asRecord(record.assortment)?.meta) ?? {};
+      const assortmentId = asString(assortmentMeta.id) ?? null;
+      const quantity = Number(record.quantity ?? 0);
+      const priceMinor = LoyaltyApiService.toMinor(record.price);
+      if (!Number.isFinite(quantity) || quantity <= 0) return [];
+      return [
+        {
+          index,
+          assortmentId,
+          quantity: Math.round(quantity * 1000) / 1000,
+          priceMinor,
+          raw: record,
+        },
+      ];
+    });
+  }
+
+  /** moysklad_products rows for the receipt positions, by MoySklad uuid. */
+  private async catalogFor(tenantId: string, assortmentIds: (string | null)[]) {
+    const ids = [...new Set(assortmentIds.filter((id): id is string => id !== null))];
+    if (ids.length === 0) return new Map<string, typeof moyskladProducts.$inferSelect>();
+    const rows = await this.db
+      .select()
+      .from(moyskladProducts)
+      .where(
+        and(
+          eq(moyskladProducts.tenantId, tenantId),
+          isNull(moyskladProducts.archivedAt),
+          inArray(moyskladProducts.externalId, ids),
+        ),
+      );
+    return new Map(rows.map((row) => [row.externalId, row]));
+  }
+
+  private async redemptionCapParams(tenantId: string): Promise<RedemptionCapParams | undefined> {
+    const [rule] = await this.db
+      .select({ parameters: loyaltyRules.parameters })
+      .from(loyaltyRules)
+      .where(
+        and(
+          eq(loyaltyRules.tenantId, tenantId),
+          eq(loyaltyRules.ruleType, "redemption_cap"),
+          eq(loyaltyRules.status, "active"),
+        ),
+      )
+      .limit(1);
+    return (rule?.parameters ?? undefined) as RedemptionCapParams | undefined;
+  }
+
+  /**
+   * POST /retaildemand/recalc — the POS asks for the discount/redemption of
+   * the draft receipt and the earn preview. Never fails the sale: an
+   * unresolvable member or a missing accrual rule yields a valid zero
+   * response, so the cashier can always complete the checkout.
+   */
+  async recalcRetailDemand(tenant: TenantRef, body: unknown) {
+    const record = asRecord(body);
+    if (!record) throw missingParameter("body", "Требуется JSON-тело запроса");
+    const store = await this.resolveStore(tenant.id, metaIdOf(record, "retailStore"));
+    const positions = this.parsePositions(record);
+    const grossMinor = positions.reduce(
+      (sum, position) => sum + position.priceMinor * position.quantity,
+      0,
+    );
+
+    const agentId = metaIdOf(record, "agent");
+    const agentPayload = this.parseCounterpartyPayload(asRecord(record.agent) ?? {});
+    const member = agentId
+      ? await this.resolveMemberFull(tenant.id, agentId, agentPayload.phone)
+      : null;
+    const balance = member?.account.balancePoints ?? 0;
+
+    const bonusProgram = asRecord(record.bonusProgram) ?? {};
+    const spending = asString(bonusProgram.transactionType) === "SPENDING";
+    const preferredRaw = bonusProgram.preferredBonusToSpend;
+    const preferred =
+      preferredRaw === undefined || preferredRaw === null
+        ? null
+        : Math.max(0, Math.floor(Number(preferredRaw) || 0));
+
+    // ── SPENDING: the maximum the basket may absorb without any unit
+    // dropping below the MoySklad minimum price, then the request.
+    let spendPoints = 0;
+    const catalog = await this.catalogFor(tenant.id, positions.map((p) => p.assortmentId));
+    const basketLines: BasketLine[] = [];
+    const minPrices = new Map<string, number | null>();
+    for (const position of positions) {
+      const row = position.assortmentId ? catalog.get(position.assortmentId) : undefined;
+      if (row) {
+        basketLines.push({
+          productId: row.id,
+          qty: position.quantity,
+          unitPriceMinor: position.priceMinor,
+        });
+        minPrices.set(row.id, row.minPriceMinor);
+      }
+    }
+    if (spending && member) {
+      const cap = minPriceCapPoints(basketLines, minPrices);
+      let candidate = Math.min(balance, cap);
+      const params = await this.redemptionCapParams(tenant.id);
+      if (params?.maxPercentOfPurchase !== undefined) {
+        candidate = Math.min(
+          candidate,
+          Math.floor((grossMinor * params.maxPercentOfPurchase) / 100 / 100),
+        );
+      }
+      if (params?.maxPointsPerPurchase !== undefined) {
+        candidate = Math.min(candidate, params.maxPointsPerPurchase);
+      }
+      spendPoints = Math.max(0, Math.min(candidate, preferred ?? candidate));
+    }
+
+    // ── Per-unit allocation with row splits (the spec allows splitting a
+    // position so serial numbers keep matching the quantity).
+    const spendMinor = spendPoints * 100;
+    const emitted: EmittedPosition[] = [];
+    let remaining = spendMinor;
+    const sorted = [...positions].sort((a, b) => {
+      const headroomOf = (position: PosPosition) => {
+        const row = position.assortmentId ? catalog.get(position.assortmentId) : undefined;
+        if (!row || row.minPriceMinor === null || row.minPriceMinor === undefined) return 0;
+        return position.priceMinor - row.minPriceMinor;
+      };
+      return headroomOf(b) - headroomOf(a);
+    });
+    for (const position of sorted) {
+      const row = position.assortmentId ? catalog.get(position.assortmentId) : undefined;
+      const minPrice =
+        row && row.minPriceMinor !== null && row.minPriceMinor !== undefined
+          ? row.minPriceMinor
+          : null;
+      const headroom = minPrice !== null ? position.priceMinor - minPrice : 0;
+      if (remaining <= 0 || headroom <= 0) {
+        emitted.push({ position, quantity: position.quantity, discountedMinor: null });
+        continue;
+      }
+      const absorbMax = headroom * position.quantity;
+      if (remaining >= absorbMax) {
+        emitted.push({ position, quantity: position.quantity, discountedMinor: minPrice });
+        remaining -= absorbMax;
+        continue;
+      }
+      const fullUnits = Math.floor(remaining / headroom);
+      const rest = remaining - fullUnits * headroom;
+      if (fullUnits > 0) {
+        emitted.push({ position, quantity: fullUnits, discountedMinor: minPrice });
+      }
+      if (rest > 0) {
+        emitted.push({ position, quantity: 1, discountedMinor: position.priceMinor - rest });
+      }
+      const plainUnits = position.quantity - fullUnits - (rest > 0 ? 1 : 0);
+      if (plainUnits > 0) {
+        emitted.push({ position, quantity: plainUnits, discountedMinor: null });
+      }
+      remaining = 0;
+    }
+
+    // ── EARNING preview on the money part (earnWhileRedeeming=false):
+    // exactly the math accrue() will run for this receipt.
+    let earnPoints = 0;
+    if (member) {
+      try {
+        const preview = await this.ledger.previewAccrual({
+          tenantId: tenant.id,
+          memberId: member.member.id,
+          storeId: store.id,
+          amountMinor: Math.max(0, Math.round(grossMinor - spendMinor)),
+          items: positions
+            .filter((p) => p.assortmentId !== null)
+            .map((p) => ({ externalId: p.assortmentId!, quantity: p.quantity })),
+        });
+        earnPoints = preview.points;
+      } catch (error) {
+        this.logger.warn(
+          `recalc earn preview unavailable for ${tenant.slug}: ${
+            error instanceof Error ? error.message : "unknown"
+          }`,
+        );
+      }
+    }
+
+    const receiptExtra = [
+      spendPoints > 0 ? `Списано ${spendPoints} б.` : null,
+      earnPoints > 0 ? `Начислено ${earnPoints} б.` : null,
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    return {
+      agent: asRecord(record.agent) ?? {},
+      positions: emitted.map((row) => {
+        const discounted = row.discountedMinor ?? row.position.priceMinor;
+        const percent =
+          row.discountedMinor === null
+            ? 0
+            : Math.round(
+                (((row.position.priceMinor - row.discountedMinor) / row.position.priceMinor) *
+                  100 || 0) * 100,
+              ) / 100;
+        return {
+          ...row.position.raw,
+          quantity: row.quantity,
+          price: LoyaltyApiService.toRub(row.position.priceMinor),
+          discountPercent: percent,
+          discountedPrice: LoyaltyApiService.toRub(discounted),
+        };
+      }),
+      bonusProgram: {
+        transactionType: spending ? "SPENDING" : "EARNING",
+        agentBonusBalance: balance,
+        bonusValueToSpend: spendPoints,
+        bonusValueToEarn: earnPoints,
+        agentBonusBalanceAfter: balance - spendPoints + earnPoints,
+        paidByBonusPoints: LoyaltyApiService.toRub(spendMinor),
+        ...(receiptExtra !== "" ? { receiptExtraInfo: receiptExtra } : {}),
+      },
+      needVerification: spendPoints > 0 && this.otpEnabled,
+    };
+  }
+
+  /**
+   * POST /retaildemand/verify — sends the confirmation code to the buyer
+   * (messenger, else a voice call) and returns it to the POS, as the spec
+   * requires. The code is informational: the sale finalize does not and can
+   * not check it (the POS never echoes it back).
+   */
+  async verifyRetailDemand(tenant: TenantRef, body: unknown) {
+    const record = asRecord(body);
+    if (!record) throw missingParameter("body", "Требуется JSON-тело запроса");
+    await this.resolveStore(tenant.id, metaIdOf(record, "retailStore"));
+    const counterpartyId = asString(record.counterpartyId);
+    if (!counterpartyId) throw missingParameter("counterpartyId", "Требуется идентификатор покупателя");
+    const member = await this.resolveMemberFull(tenant.id, counterpartyId, asString(record.phone));
+    if (!member) {
+      throw loyaltyApiError(
+        HttpStatus.BAD_REQUEST,
+        999,
+        "Покупатель не найден",
+        "Покупатель не найден в программе лояльности",
+        "counterpartyId",
+      );
+    }
+    if (!this.otpEnabled) {
+      return {
+        verificationCode: "000000",
+        timeForRepeat: 30,
+        messageForCashier: "Подтверждение кодом отключено — списание будет выполнено сразу",
+      };
+    }
+    const { code, channel } = await this.verification.startPosVerification(
+      tenant.slug,
+      tenant.name,
+      member.account.id,
+    );
+    return {
+      verificationCode: code,
+      timeForRepeat: 30,
+      messageForCashier:
+        channel === "voice"
+          ? `Код продиктован покупателю звонком: ${code}`
+          : `Код отправлен покупателю сообщением: ${code}`,
+    };
+  }
+
+  /**
+   * POST /retaildemand — the sale is through: burn the redeemed points and
+   * record the purchase with the accrual (the ledger math is ours, the POS
+   * numbers are informational). Idempotent per receipt id; replays change
+   * nothing.
+   */
+  async createRetailDemand(tenant: TenantRef, body: unknown): Promise<void> {
+    const record = asRecord(body);
+    if (!record) throw missingParameter("body", "Требуется JSON-тело запроса");
+    const store = await this.resolveStore(tenant.id, metaIdOf(record, "retailStore"));
+    const receiptId = asString(asRecord(record.meta)?.id);
+    if (!receiptId) throw missingParameter("meta", "Требуется идентификатор продажи");
+
+    const agentId = metaIdOf(record, "agent");
+    const agentPayload = this.parseCounterpartyPayload(asRecord(record.agent) ?? {});
+    const member = agentId
+      ? await this.resolveMemberFull(tenant.id, agentId, agentPayload.phone)
+      : null;
+
+    const bonusProgram = asRecord(record.bonusProgram) ?? {};
+    const spendPoints = Math.max(0, Math.floor(Number(bonusProgram.bonusValueToSpend ?? 0) || 0));
+    const cashMinor = LoyaltyApiService.toMinor(record.cashSum);
+    const noCashMinor = LoyaltyApiService.toMinor(record.noCashSum);
+    const moneyMinor = cashMinor + noCashMinor;
+    const momentRaw = asString(record.moment);
+    const purchasedAt = momentRaw ? new Date(momentRaw.replace(" ", "T") + "Z") : undefined;
+
+    const positions = this.parsePositions(record);
+    const catalog = await this.catalogFor(tenant.id, positions.map((p) => p.assortmentId));
+    const basketLines: BasketLine[] = [];
+    for (const position of positions) {
+      const row = position.assortmentId ? catalog.get(position.assortmentId) : undefined;
+      const discounted = asString(position.raw.discountedPrice);
+      const unitMinor = discounted !== undefined
+        ? LoyaltyApiService.toMinor(discounted)
+        : position.priceMinor;
+      if (row) {
+        basketLines.push({ productId: row.id, qty: position.quantity, unitPriceMinor: unitMinor });
+      }
+    }
+
+    if (!member) {
+      // A sale without a loyalty buyer: nothing to record, the checkout
+      // must succeed silently.
+      await this.audit.recordAsync({
+        tenantId: tenant.id,
+        actor: { system: true },
+        action: "loyaltyapi.sale.unlinked",
+        entityType: "purchase",
+        entityId: receiptId,
+        details: { receiptId, moneyMinor },
+        eventKey: `loyaltyapi.sale.unlinked:${tenant.id}:${receiptId}`,
+      });
+      return;
+    }
+
+    // 1. The redemption: prefer the pending POS request (created by no one
+    // else — we do not create pending requests), else a direct burn.
+    let redemptionRequestId: string | null = null;
+    if (spendPoints > 0) {
+      const [pending] = await this.db
+        .select({ id: redemptionRequests.id })
+        .from(redemptionRequests)
+        .where(
+          and(
+            eq(redemptionRequests.tenantId, tenant.id),
+            eq(redemptionRequests.accountId, member.account.id),
+            eq(redemptionRequests.storeId, store.id),
+            eq(redemptionRequests.status, "pending_verification"),
+          ),
+        )
+        .orderBy(desc(redemptionRequests.createdAt))
+        .limit(1);
+      if (pending) {
+        const confirmed = await this.ledger.completeRedemption(pending.id);
+        redemptionRequestId = confirmed.id;
+      } else {
+        const shell = await this.ledger.createRedemption({
+          tenantId: tenant.id,
+          accountId: member.account.id,
+          storeId: store.id,
+          employeeId: null,
+          purchaseAmountMinor: moneyMinor + spendPoints * 100,
+          pointsRequested: spendPoints,
+          basket: basketLines,
+        });
+        const confirmed = await this.ledger.completeRedemption(shell.id);
+        redemptionRequestId = confirmed.id;
+      }
+    }
+
+    // 2. The purchase + accrual (the ledger computes the earn itself).
+    await this.ledger.accrue({
+      tenantId: tenant.id,
+      accountId: member.account.id,
+      memberId: member.member.id,
+      storeId: store.id,
+      employeeId: null,
+      amountMinor: moneyMinor,
+      externalRef: `ms:loyaltyapi:${receiptId}`,
+      basket: basketLines,
+      items: positions
+        .filter((p) => p.assortmentId !== null)
+        .map((p) => ({ externalId: p.assortmentId!, quantity: p.quantity })),
+      redemptionRequestId,
+      purchasedAt: purchasedAt && !Number.isNaN(purchasedAt.getTime()) ? purchasedAt : undefined,
+      idempotencyKey: `loyaltyapi:${tenant.id}:${receiptId}`,
+      source: "system",
+    });
+  }
+
+  /**
+   * POST /retailsalesreturn — compensate the linked sale: reverse the
+   * accrual proportionally and return the redeemed points. Unresolvable
+   * returns are audited for the manual flow (same as the webhook intake).
+   */
+  async createRetailSalesReturn(tenant: TenantRef, body: unknown): Promise<void> {
+    const record = asRecord(body);
+    if (!record) throw missingParameter("body", "Требуется JSON-тело запроса");
+    const returnId = asString(asRecord(record.meta)?.id);
+    if (!returnId) throw missingParameter("meta", "Требуется идентификатор возврата");
+    const demandId = metaIdOf(record, "demand");
+    const moneyMinor =
+      LoyaltyApiService.toMinor(record.cashSum) + LoyaltyApiService.toMinor(record.noCashSum);
+
+    let purchaseId: string | null = null;
+    if (demandId) {
+      const [sale] = await this.db
+        .select({ id: purchases.id })
+        .from(purchases)
+        .where(
+          and(
+            eq(purchases.tenantId, tenant.id),
+            eq(purchases.externalRef, `ms:loyaltyapi:${demandId}`),
+          ),
+        )
+        .limit(1);
+      purchaseId = sale?.id ?? null;
+    }
+    if (!purchaseId) {
+      // No demand link (the MoySklad return document does not carry one):
+      // match a recent MS-source purchase of this buyer by the exact amount.
+      const agentId = metaIdOf(record, "agent");
+      const agentPayload = this.parseCounterpartyPayload(asRecord(record.agent) ?? {});
+      const member = agentId
+        ? await this.resolveMemberFull(tenant.id, agentId, agentPayload.phone)
+        : null;
+      if (member && moneyMinor > 0) {
+        const rows = await this.db
+          .select({ id: purchases.id })
+          .from(purchases)
+          .where(
+            and(
+              eq(purchases.tenantId, tenant.id),
+              eq(purchases.memberId, member.member.id),
+              eq(purchases.amountMinor, moneyMinor),
+              sql`${purchases.externalRef} like 'ms:loyaltyapi:%'`,
+              sql`${purchases.purchasedAt} > now() - interval '30 days'`,
+              sql`not exists (select 1 from purchase_refunds r where r.purchase_id = ${purchases.id})`,
+            ),
+          )
+          .limit(2);
+        if (rows.length === 1) purchaseId = rows[0].id;
+      }
+    }
+
+    if (!purchaseId || moneyMinor <= 0) {
+      await this.audit.recordAsync({
+        tenantId: tenant.id,
+        actor: { system: true },
+        action: "loyaltyapi.return.unhandled",
+        entityType: "purchase",
+        entityId: returnId,
+        details: { returnId, demandId, moneyMinor },
+        eventKey: `loyaltyapi.return.unhandled:${tenant.id}:${returnId}`,
+      });
+      return;
+    }
+    await this.ledger.refundPurchase(purchaseId, {
+      employeeId: null,
+      amountMinor: moneyMinor,
+      reason: `MoySklad return ${returnId}`,
+      source: "admin_panel",
+    });
+  }
+
+  /** GET /giftcard — no gift certificates in this program. */
+  giftcardNotFound(): never {
+    throw loyaltyApiError(
+      HttpStatus.NOT_FOUND,
+      999,
+      "Сертификат не найден",
+      "Подарочные сертификаты не поддерживаются этой программой лояльности",
+    );
+  }
+
+  /** member id → counterparty id (primary/alias) → phone, with account. */
+  private async resolveMemberFull(
+    tenantId: string,
+    metaId: string,
+    phone: string | undefined,
+  ): Promise<{ member: MemberRow; account: { id: string; balancePoints: number; status: string } } | null> {
+    const row = await this.resolveMember(tenantId, metaId, phone);
+    if (!row) return null;
+    const card = await this.members.findById(row.id);
+    return { member: card.member, account: card.account };
+  }
+}
+
+interface PosPosition {
+  index: number;
+  assortmentId: string | null;
+  quantity: number;
+  priceMinor: number;
+  raw: Record<string, unknown>;
+}
+
+interface EmittedPosition {
+  position: PosPosition;
+  quantity: number;
+  /** Kopecks per unit after the discount; null = unchanged. */
+  discountedMinor: number | null;
 }

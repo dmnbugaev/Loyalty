@@ -43,4 +43,43 @@ export class LoyaltyApiController {
     const t = await this.api.resolveTenant(tenant);
     return this.api.counterpartyDetail(t, body);
   }
+
+  /** Discount/redemption calculation for the draft receipt. */
+  @Post("retaildemand/recalc")
+  @HttpCode(HttpStatus.OK)
+  async recalcRetailDemand(@Param("tenant") tenant: string, @Body() body: unknown) {
+    const t = await this.api.resolveTenant(tenant);
+    return this.api.recalcRetailDemand(t, body);
+  }
+
+  /** Redemption confirmation code to the buyer. */
+  @Post("retaildemand/verify")
+  @HttpCode(HttpStatus.OK)
+  async verifyRetailDemand(@Param("tenant") tenant: string, @Body() body: unknown) {
+    const t = await this.api.resolveTenant(tenant);
+    return this.api.verifyRetailDemand(t, body);
+  }
+
+  /** Sale is through: burn the redeemed points, record the accrual. */
+  @Post("retaildemand")
+  async createRetailDemand(@Param("tenant") tenant: string, @Body() body: unknown) {
+    const t = await this.api.resolveTenant(tenant);
+    await this.api.createRetailDemand(t, body);
+    return {};
+  }
+
+  /** Return is through: compensate the linked sale. */
+  @Post("retailsalesreturn")
+  async createRetailSalesReturn(@Param("tenant") tenant: string, @Body() body: unknown) {
+    const t = await this.api.resolveTenant(tenant);
+    await this.api.createRetailSalesReturn(t, body);
+    return {};
+  }
+
+  /** Gift certificates are not part of this program. */
+  @Get("giftcard")
+  async giftcard(@Param("tenant") tenant: string) {
+    await this.api.resolveTenant(tenant);
+    this.api.giftcardNotFound();
+  }
 }

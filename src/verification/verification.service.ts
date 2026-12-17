@@ -129,6 +129,123 @@ export class VerificationService implements OnModuleInit {
     return result;
   }
 
+  /* ---------------------------------------------------------------- */
+  /* MoySklad POS (Loyalty API 1.0)                                    */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * Issues a redemption code for the MoySklad POS. No redemption request is
+   * created — the sale finalize (/retaildemand) binds the redemption itself,
+   * and the POS never echoes the code back, so this is a customer
+   * notification (plus the receipt screen), not a check. Delivery is
+   * synchronous — the register waits on the response — with the ADR 0024
+   * voice fallback when the messenger fails. Returns the plaintext code,
+   * as the Loyalty API response requires.
+   */
+  async startPosVerification(
+    tenantSlug: string,
+    tenantName: string,
+    accountId: string,
+  ): Promise<{ code: string; channel: string }> {
+    if (this.bypassOtp) {
+      return { code: "", channel: "none" };
+    }
+    const encKey = parseKey(this.config.getOrThrow<string>("otp.encryptionKey"), "OTP_ENCRYPTION_KEY");
+    const created = await this.db.transaction(async (tx) => {
+      const target = await this.resolveOtpTarget(tx, accountId);
+      if (target.channel === "voice" && !target.phone) {
+        throw new UnprocessableEntityException(
+          "У участника нет ни привязанного мессенджера, ни телефона для звонка",
+        );
+      }
+      const challenge = await this.createChallengeTx(tx, null, "pos", target);
+      return { challenge, target, code: decrypt(challenge.codeEncrypted!, encKey) };
+    });
+    await this.deliverPosChallenge(created.challenge, created.code, created.target, tenantSlug, tenantName);
+    return { code: created.code, channel: created.target.channel };
+  }
+
+  /** Synchronous delivery for the POS path (network calls outside any tx). */
+  private async deliverPosChallenge(
+    challenge: typeof verificationChallenges.$inferSelect,
+    code: string,
+    target: OtpTarget,
+    tenantSlug: string,
+    tenantName: string,
+  ): Promise<void> {
+    const send = async (
+      channel: Channel,
+      providerUserId: string | undefined,
+      phone: string | undefined,
+    ): Promise<void> => {
+      const sender = this.senders[channel];
+      if (!sender) throw new ServiceUnavailableException(`No sender for channel ${channel}`);
+      const ttlLeft = Math.max(0, Math.round((challenge.expiresAt.getTime() - Date.now()) / 1000));
+      const providerMessageId = await sender.send({
+        tenantSlug,
+        tenantName,
+        channel,
+        providerUserId,
+        phone,
+        code,
+        ttlSeconds: ttlLeft,
+        context: { kind: "redemption", pointsRequested: 0 },
+      });
+      await this.db
+        .update(verificationChallenges)
+        .set({ deliveredAt: new Date(), deliveryError: null, providerMessageId })
+        .where(eq(verificationChallenges.id, challenge.id));
+    };
+    try {
+      await send(target.channel, target.identityId ?? undefined, undefined);
+      return;
+    } catch (error) {
+      if (target.channel === "voice" || !target.phone) throw error;
+      this.logger.warn(
+        `pos otp messenger delivery failed, falling back to voice: ${
+          error instanceof Error ? error.message : "unknown"
+        }`,
+      );
+    }
+    // Paid-call guard (same as the outbox worker).
+    const limit = this.config.get<number>("exolve.callsPerPhonePerHour") ?? 5;
+    if (!this.rate.hit(`voice-otp:${target.phone}`, limit, VOICE_CALL_WINDOW_MS)) {
+      await this.db
+        .update(verificationChallenges)
+        .set({ deliveryError: "Превышен лимит звонков на этот номер, попробуйте позже" })
+        .where(eq(verificationChallenges.id, challenge.id));
+      throw new ServiceUnavailableException("Превышен лимит звонков на этот номер");
+    }
+    // Recreate the challenge on the voice channel with the SAME code, so
+    // what the customer hears is what the POS shows.
+    const encKey = parseKey(this.config.getOrThrow<string>("otp.encryptionKey"), "OTP_ENCRYPTION_KEY");
+    const hmacKey = parseKey(this.config.getOrThrow<string>("otp.hmacSecret"), "OTP_HMAC_SECRET");
+    await this.db.transaction(async (tx) => {
+      await tx
+        .update(verificationChallenges)
+        .set({ consumedAt: new Date(), codeEncrypted: null })
+        .where(eq(verificationChallenges.id, challenge.id));
+      await tx.insert(verificationChallenges).values({
+        purpose: "pos",
+        channel: "voice",
+        phone: target.phone,
+        codeHash: hmacHex(code, hmacKey),
+        codeEncrypted: encrypt(code, encKey),
+        maxAttempts: 5,
+        expiresAt: challenge.expiresAt,
+      });
+    });
+    try {
+      await send("voice", undefined, target.phone);
+    } catch (error) {
+      await this.db
+        .update(verificationChallenges)
+        .set({ deliveryError: (error instanceof Error ? error.message : "unknown").slice(0, 300) })
+        .where(eq(verificationChallenges.id, challenge.id));
+      throw error;
+    }
+  }
+
   async resend(requestId: string): Promise<{ channel: string; expiresAt: Date }> {
     const result = await this.db.transaction(async (tx) => {
       const request = await this.lockPendingRequest(tx, requestId);
@@ -568,30 +685,36 @@ export class VerificationService implements OnModuleInit {
   /* ---------------------------------------------------------------- */
 
   /**
-   * Shared by both OTP purposes: deactivates previous active codes of the
-   * scope and creates the next one for the cascade target.
+   * Shared by all OTP purposes: deactivates previous active codes of the
+   * scope and creates the next one for the cascade target. scopeId is null
+   * for the MoySklad POS purpose ("pos") — those challenges stand alone,
+   * the sale finalize never checks the code.
    */
   private async createChallengeTx(
     tx: Db,
-    scopeId: string,
-    purpose: "redemption" | "registration",
+    scopeId: string | null,
+    purpose: "redemption" | "registration" | "pos",
     target: OtpTarget,
   ) {
     // Deactivate previous active codes of this scope (one active at a time).
-    await tx
-      .update(verificationChallenges)
-      .set({ consumedAt: new Date(), codeEncrypted: null })
-      .where(
-        and(
-          eq(
-            purpose === "redemption"
-              ? verificationChallenges.redemptionRequestId
-              : verificationChallenges.registrationRequestId,
-            scopeId,
+    // POS challenges are scope-less (no request behind them) — nothing to
+    // deactivate, and NULL keys never collide in the partial unique index.
+    if (scopeId !== null) {
+      await tx
+        .update(verificationChallenges)
+        .set({ consumedAt: new Date(), codeEncrypted: null })
+        .where(
+          and(
+            eq(
+              purpose === "redemption"
+                ? verificationChallenges.redemptionRequestId
+                : verificationChallenges.registrationRequestId,
+              scopeId,
+            ),
+            isNull(verificationChallenges.consumedAt),
           ),
-          isNull(verificationChallenges.consumedAt),
-        ),
-      );
+        );
+    }
 
     const code = generateNumericCode(CODE_LENGTH);
     const hmacKey = parseKey(this.config.getOrThrow<string>("otp.hmacSecret"), "OTP_HMAC_SECRET");

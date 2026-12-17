@@ -139,7 +139,8 @@ export interface RedemptionInput {
   tenantId: string;
   accountId: string;
   storeId: string;
-  employeeId: string;
+  /** Null for system redemptions (MoySklad POS via Loyalty API). */
+  employeeId: string | null;
   purchaseAmountMinor: number;
   pointsRequested: number;
   /** Basket lines for the minimum-price check, when the cashier entered them. */
