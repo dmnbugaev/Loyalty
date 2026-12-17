@@ -8,6 +8,7 @@ import {
 import { timingSafeEqual } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { DB, type Db } from '../database/database.module.js';
+import { isLoyaltyApiTenant } from '../loyalty-api/loyalty-api.flags.js';
 import {
   accounts,
   members,
@@ -256,9 +257,13 @@ export class MoyskladWebhookService implements OnModuleInit {
       return this.onProduct(tenant, event.id);
     }
     if (event.entity === 'demand' || event.entity === 'retaildemand') {
+      // The MoySklad POS finalizes these receipts through our Loyalty API
+      // (ms-loyalty endpoints) — the webhook accrual/patch would double-count.
+      if (isLoyaltyApiTenant(tenant.slug)) return 'skipped (handled by LoyaltyAPI)';
       return this.onSale(tenant, event.entity, event.id);
     }
     if (event.entity === 'retailsalesreturn') {
+      if (isLoyaltyApiTenant(tenant.slug)) return 'skipped (handled by LoyaltyAPI)';
       return this.onSalesReturn(tenant, event.id);
     }
     return `skipped (unsupported entity ${event.entity})`;

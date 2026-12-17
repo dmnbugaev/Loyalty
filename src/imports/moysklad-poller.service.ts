@@ -2,6 +2,7 @@ import { ConflictException, Inject, Injectable, Logger, OnModuleDestroy, OnModul
 import { eq } from "drizzle-orm";
 import { DB, type Db } from "../database/database.module.js";
 import { systemSettings, tenants } from "../database/schema.js";
+import { isLoyaltyApiTenant } from "../loyalty-api/loyalty-api.flags.js";
 import { MoyskladWebhookService } from "./moysklad-webhook.service.js";
 import { MoySkladClient, type MsCounterparty, type MsSaleDocument } from "./moysklad.client.js";
 
@@ -120,7 +121,10 @@ export class MoyskladPollerService implements OnModuleInit, OnModuleDestroy {
           .where(eq(tenants.status, "active"))
       ).filter(
         (tenant) =>
-          (!tenantId || tenant.id === tenantId) && (!allow || allow.has(tenant.slug)),
+          (!tenantId || tenant.id === tenantId) &&
+          (!allow || allow.has(tenant.slug)) &&
+          // Sales of LoyaltyAPI networks are finalized by the POS app itself.
+          !isLoyaltyApiTenant(tenant.slug),
       );
       const report: PollReport = { ranAt: new Date().toISOString(), tenants: [] };
       for (const tenant of active) {
