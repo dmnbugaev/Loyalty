@@ -26,6 +26,7 @@ import { ExportsModule } from './exports/exports.module.js';
 import { IntegrationsModule } from './integrations/integrations.module.js';
 import { ImportsModule } from './imports/imports.module.js';
 import { MoyskladWebhookModule } from './imports/moysklad-webhook.module.js';
+import { LoyaltyApiModule } from './loyalty-api/loyalty-api.module.js';
 import { HealthModule } from './health/health.module.js';
 import { TeycaModule } from './integrations/teyca/teyca.module.js';
 import { LedgerModule } from './ledger/ledger.module.js';
@@ -83,6 +84,7 @@ const maybeServeAdmin = existsSync(join(adminDist, 'index.html'))
     ExportsModule,
     ImportsModule,
     MoyskladWebhookModule,
+    LoyaltyApiModule,
     TeycaModule,
     CutoverModule,
     HealthModule,
