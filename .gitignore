@@ -21,3 +21,5 @@ coverage/
 # local agent plan files
 .zcode/plans/
 .zcode/cutover-deploy/
+incident-restore-*.json
+incident-*.csv

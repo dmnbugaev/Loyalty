@@ -18,8 +18,10 @@ if (!planPath || !mapPath) {
 const plan = JSON.parse(await readFile(planPath, 'utf8'));
 const map = new Map();
 for (const line of (await readFile(mapPath, 'utf8')).trim().split('\n')) {
-  const [docId, store] = line.split(',');
-  if (docId && store) map.set(docId.trim(), store.trim());
+  // Store names contain commas ("ул. Панченко, 4/5") — split on the FIRST comma only.
+  const idx = line.indexOf(',');
+  if (idx <= 0) continue;
+  map.set(line.slice(0, idx).trim(), line.slice(idx + 1).trim());
 }
 
 const stores = new Map();
