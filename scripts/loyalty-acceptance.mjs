@@ -164,7 +164,7 @@ const sale1 = await ms("/entity/retaildemand", {
     { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, mediaType: "application/json" } }, quantity: 2, price: 35000 },
   ]),
 });
-pass("чек ПА-1 создан (700 ₽)", sale1.status === 200, `HTTP ${sale1.status}`);
+pass("чек ПА-1 создан (700 ₽)", sale1.status === 200, `HTTP ${sale1.status} ${JSON.stringify(sale1.json).slice(0, 200)}`);
 const sale1Id = sale1.json.id;
 
 const recalc1 = await loy("/retaildemand/recalc", {
@@ -220,7 +220,7 @@ const sale2 = await ms("/entity/retaildemand", {
     { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, mediaType: "application/json" } }, quantity: 1, price: 35000 },
   ]),
 });
-pass("чек ПА-2 создан (350 ₽)", sale2.status === 200, `HTTP ${sale2.status}`);
+pass("чек ПА-2 создан (350 ₽)", sale2.status === 200, `HTTP ${sale2.status} ${JSON.stringify(sale2.json).slice(0, 200)}`);
 const sale2Id = sale2.json.id;
 
 const recalc2 = await loy("/retaildemand/recalc", {
@@ -289,7 +289,7 @@ const ret = await ms("/entity/retailsalesreturn", {
     ],
   }),
 });
-pass("возвратный документ МС создан", ret.status === 200, `HTTP ${ret.status}`);
+pass("возвратный документ МС создан", ret.status === 200, `HTTP ${ret.status} ${JSON.stringify(ret.json).slice(0, 200)}`);
 
 const retCall = await loy("/retailsalesreturn", {
   method: "POST",
