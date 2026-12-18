@@ -48,6 +48,12 @@ const flagged = await ms('/entity/counterparty?limit=5&order=updated,desc');
 console.log('recent counterparties sample:', (flagged.rows ?? []).length);
 for (const r of flagged.rows ?? []) console.log('   ', r.name?.slice(0, 30), 'phone=', r.phone || r.actualMobilePhone || '-', 'upd=', (r.updated || '').slice(0, 16));
 
+const storesAll = await sql`
+  select t.slug, s.name, s.status, s.external_id
+  from stores s join tenants t on t.id = s.tenant_id
+  order by t.slug, s.name`;
+for (const r of storesAll) console.log('STORE:', r.slug, '|', r.name.slice(0, 30), '| msStore=', r.external_id ?? 'none', '|', r.status);
+
 const [bunker] = await sql`
   select t.id, count(m.id)::int as members,
          count(m.id) filter (where a.balance_points > 0)::int as with_balance
