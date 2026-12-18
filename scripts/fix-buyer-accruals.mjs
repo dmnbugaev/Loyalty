@@ -45,6 +45,11 @@ const TARGETS = [
   { phone: '79271131115', receiptName: '10183', name: 'Воронина Алина' },
   { phone: '79172048229', receiptName: '10184', name: 'Скрепнистая Наталья' },
   { phone: '89939750466', receiptName: '03439', name: 'Вероника' },
+  { phone: '89030197427', receiptName: '03440', name: 'Сергей' },
+  { phone: '79279152728', receiptName: '10187', name: 'Покупатель 79279152728' },
+  { phone: '9042430317', receiptName: '07324', name: 'Покупатель 9042430317' },
+  { phone: '9271314228', receiptName: '16512', name: 'Покупатель 9271314228' },
+  { phone: '9873847255', receiptName: '16513', name: 'Покупатель 9873847255' },
 ];
 
 const receipts = await ms('/entity/retaildemand?filter=moment%3E=2026-12-18%2006:00:00&limit=100&order=moment,asc&expand=agent');
@@ -62,11 +67,50 @@ for (const target of TARGETS) {
       and right(m.phone, 10) = ${target.phone.slice(-10)}
     limit 1`;
   if (member.length === 0) {
-    console.log('  MEMBER: not found');
-    continue;
+    // No member: register one (phone only — the buyer's name is unknown),
+    // plus the MoySklad counterparty with the bonus flag; the intake links
+    // them itself when the receipt UPDATE arrives.
+    if (!APPLY) {
+      console.log('  MEMBER: not found — DRY-RUN: would register member + counterparty');
+      continue;
+    }
+    const search = await ms(`/entity/counterparty?filter=phone=${encodeURIComponent(target.phone)}&limit=10`);
+    const found = (search.rows || []).find((c) => (c.phone || '').replace(/\D/g, '').endsWith(target.phone.slice(-10)));
+    let cpId;
+    if (found) {
+      cpId = found.id;
+      console.log(`  COUNTERPARTY found by phone: ${found.name} ${cpId}`);
+    } else {
+      const created = await ms('/entity/counterparty', {
+        method: 'POST',
+        body: JSON.stringify({ name: target.name, phone: target.phone, bonusProgram: true }),
+      });
+      cpId = created.id;
+      console.log(`  COUNTERPARTY created: ${created.name} ${cpId}`);
+    }
+    const card = await sql`
+      select coalesce(max(m.card_number), 1000000) + 1 as next
+      from members m where m.tenant_id = (select id from tenants where slug = 'prohook')`;
+    const cardNumber = Number(card[0].next);
+    const newMember = await sql.begin(async (tx) => {
+      const [mem] = await tx`
+        insert into members (tenant_id, phone, status, source, card_number, external_refs)
+        values ((select id from tenants where slug = 'prohook'), ${phone}, 'active', 'import_moysklad', ${cardNumber},
+                ${sql.json({ msCounterpartyId: cpId })})
+        returning id, phone, card_number`;
+      const [acct] = await tx`
+        insert into accounts (member_id, tenant_id, status, balance_points)
+        values (${mem.id}, (select id from tenants where slug = 'prohook'), 'active', 0)
+        returning id`;
+      return { mem, acct };
+    });
+    console.log(`  MEMBER created: card=${newMember.mem.card_number} id=${newMember.mem.id}`);
+    msId = cpId;
+  } else {
+    const m = member[0];
   }
-  const m = member[0];
-  let msId = m.external_refs?.msCounterpartyId ?? null;
+  const m = member[0] ?? { external_refs: { msCounterpartyId: msId }, card_number: null, balance_points: 0, first_name: null, last_name: null, phone };
+  msId = m.external_refs?.msCounterpartyId ?? msId;
   console.log(`  MEMBER: card=${m.card_number} balance=${m.balance_points} name=${m.first_name || ''} ${m.last_name || ''} msId=${msId ?? 'NONE'}`);
 
   const doc = byName.get(target.receiptName);
