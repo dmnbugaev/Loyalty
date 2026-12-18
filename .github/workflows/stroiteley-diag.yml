@@ -1,8 +1,20 @@
 name: Stroiteley 15 diagnostics
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      run_diag:
+        description: Run the Stroiteley 15 diagnostic (destructive: false)
+        required: false
+        default: true
+        type: boolean
+concurrency:
+  group: stroiteley-diag
+  cancel-in-progress: false
 jobs:
   diag:
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.run_diag == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
