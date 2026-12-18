@@ -11,7 +11,7 @@ jobs:
           printf '%s\n' "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > "$HOME/.ssh/known_hosts"
           printf '%s\n' "${{ secrets.DEPLOY_KEY }}" > "$HOME/.ssh/deploy_key"
           chmod 600 "$HOME/.ssh/deploy_key"
-      - name: Ledger of the acceptance member
+      - name: The +4340 accrual snapshot
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
-            "cd /var/www/Loyalty && node --input-type=module -e \"import postgres from 'postgres'; import { readFileSync } from 'fs'; const url = readFileSync('.env','utf8').match(/^DATABASE_URL=(.*)\$/m)[1].trim(); const sql = postgres(url, {max:1}); const e = await sql\\\`select entry_type, points, balance_after, source, created_at from ledger_entries where account_id = (select id from accounts where member_id = (select id from members where phone = '79964145002')) order by created_at desc limit 10\\\`; console.log('LEDGER:', JSON.stringify(e, null, 1)); await sql.end();\"" 2>&1 | head -30
+            "cd /var/www/Loyalty && node --input-type=module -e \"import postgres from 'postgres'; import { readFileSync } from 'fs'; const url = readFileSync('.env','utf8').match(/^DATABASE_URL=(.*)\$/m)[1].trim(); const sql = postgres(url, {max:1}); const e = await sql\\\`select points, idempotency_key, rule_snapshot from ledger_entries where entry_type='accrual' and points > 1000 and account_id = (select id from accounts where member_id = (select id from members where phone = '79964145002')) order by created_at desc limit 2\\\`; console.log('SNAP:', JSON.stringify(e, null, 1)); await sql.end();\"" 2>&1 | head -40
