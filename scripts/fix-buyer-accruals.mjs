@@ -52,8 +52,14 @@ const TARGETS = [
   { phone: '9873847255', receiptName: '16513', name: 'Покупатель 9873847255' },
 ];
 
-const receipts = await ms('/entity/retaildemand?filter=moment%3E=2026-12-18%2008:00:00&limit=100&order=moment,asc&expand=agent');
-const byName = new Map(receipts.rows.map((d) => [d.name, d]));
+const receiptsPage1 = await ms('/entity/retaildemand?filter=moment%3E=2026-12-18%2008:00:00&limit=100&order=moment,asc&expand=agent');
+let receiptRows = receiptsPage1.rows ?? [];
+if (receiptRows.length === 100) {
+  const page2 = await ms('/entity/retaildemand?filter=moment%3E=2026-12-18%2008:00:00&limit=100&offset=100&order=moment,asc&expand=agent');
+  receiptRows = receiptRows.concat(page2.rows ?? []);
+  await sleep(400);
+}
+const byName = new Map(receiptRows.map((d) => [d.name, d]));
 
 for (const target of TARGETS) {
   const phone = target.phone.length === 10 ? `7${target.phone}` : `7${target.phone.slice(1)}`;
