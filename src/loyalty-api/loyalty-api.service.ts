@@ -877,6 +877,50 @@ export class LoyaltyApiService {
       }
     }
 
+    // 1b. Cashier-applied manual discount (register «Скидка на чек»): the POS
+    // sends no bonusValueToSpend for those, but the receipt's paid total is
+    // lower than the promotion-explained price. The missing money part is the
+    // member's redemption in rubles — burn exactly that many points (capped
+    // at the balance), so the ledger matches what the buyer actually paid.
+    // Opt-out: LOYALTY_API_MANUAL_REDEMPTION=false.
+    if (spendPoints === 0 && redemptionRequestId === null && manualRedemptionEnabled()) {
+      const manualPoints = await this.manualRedemptionPoints(
+        tenant,
+        member.account.balancePoints,
+        positions,
+        moneyMinor,
+        spendPoints * 100,
+        purchasedAt ?? new Date(),
+        store.id,
+      );
+      if (manualPoints > 0) {
+        const shell = await this.ledger.createRedemption({
+          tenantId: tenant.id,
+          accountId: member.account.id,
+          storeId: store.id,
+          employeeId: null,
+          purchaseAmountMinor: moneyMinor + manualPoints * 100,
+          pointsRequested: manualPoints,
+          basket: basketLines,
+        });
+        const confirmed = await this.ledger.completeRedemption(shell.id);
+        redemptionRequestId = confirmed.id;
+        await this.audit.recordAsync({
+          tenantId: tenant.id,
+          actor: { system: true },
+          action: "loyaltyapi.sale.manual_redemption",
+          entityType: "purchase",
+          entityId: receiptId,
+          details: {
+            receiptId,
+            points: manualPoints,
+            balanceBefore: member.account.balancePoints,
+          },
+          eventKey: `loyaltyapi.sale.manual_redemption:${tenant.id}:${receiptId}`,
+        });
+      }
+    }
+
     // 2. The purchase + accrual (the ledger computes the earn itself).
     await this.ledger.accrue({
       tenantId: tenant.id,
@@ -895,6 +939,67 @@ export class LoyaltyApiService {
       idempotencyKey: `loyaltyapi:${tenant.id}:${receiptId}`,
       source: "system",
     });
+  }
+
+  /**
+   * Kopecks of the receipt the active promotions cannot explain: the register
+   * manual discount the cashier charged off the buyer's points. Detection is
+   * money-based — gross base prices minus the promotion-explained price minus
+   * what the buyer actually paid — so it does not depend on how the register
+   * distributes its discount percent across positions. A kopeck-scale residual
+   * (rounding, card fees paid as cash+card split) is ignored.
+   */
+  private async manualRedemptionPoints(
+    tenant: TenantRef,
+    balancePoints: number,
+    positions: PosPosition[],
+    moneyMinor: number,
+    spendMinor: number,
+    at: Date,
+    storeId?: string,
+  ): Promise<number> {
+    if (balancePoints <= 0 || moneyMinor <= 0) return 0; // money guard below
+    let selection: Awaited<ReturnType<typeof selectActiveDiscount>> = {
+      percent: 0,
+      promotions: [],
+      rejected: [],
+    };
+    if (storeId) {
+      try {
+        selection = await selectActiveDiscount(this.db, tenant.id, storeId, at, {
+          memberId: null,
+          items: null,
+        });
+      } catch (error) {
+        this.logger.warn(
+          `manual redemption: discount selection failed for ${tenant.slug}: ${
+            error instanceof Error ? error.message : "unknown"
+          }`,
+        );
+      }
+    }
+    const catalog = await this.catalogFor(
+      tenant.id,
+      positions.map((p) => p.assortmentId),
+    );
+    const lines: ManualDiscountLine[] = positions.map((position) => {
+      const row = position.assortmentId ? catalog.get(position.assortmentId) : undefined;
+      const minPrice =
+        row && row.minPriceMinor !== null && row.minPriceMinor !== undefined
+          ? row.minPriceMinor
+          : null;
+      const promoUnit =
+        targetPositionPriceMinor(
+          position.priceMinor,
+          position.priceMinor,
+          minPrice,
+          selection.percent,
+          positionFixedDiscountMinor(selection.promotions, position.assortmentId),
+          positionPercentDiscount(selection.promotions, position.assortmentId),
+        ) ?? position.priceMinor;
+      return { baseMinor: position.priceMinor, promoUnitMinor: promoUnit, qty: position.quantity };
+    });
+    return manualDiscountPoints(lines, moneyMinor, spendMinor, balancePoints);
   }
 
   /**
@@ -1008,4 +1113,47 @@ interface EmittedPosition {
   quantity: number;
   /** Kopecks per unit the buyer finally pays (promo ± redemption applied). */
   discountedMinor: number;
+}
+
+/** One receipt line reduced to what the manual-discount math needs. */
+export interface ManualDiscountLine {
+  /** MoySklad base unit price, kopecks. */
+  baseMinor: number;
+  /** Unit price the active promotions explain, kopecks (min-price clamped). */
+  promoUnitMinor: number;
+  qty: number;
+}
+
+/**
+ * Points the receipt's unexplained money part is worth: the promotion-
+ * explained price minus what the buyer actually paid (cash/card) minus what
+ * was already paid in points. A sub-ruble residue (percent rounding across
+ * positions) is ignored; the burn is capped at the balance.
+ */
+export function manualDiscountPoints(
+  lines: ManualDiscountLine[],
+  moneyMinor: number,
+  spendMinor: number,
+  balancePoints: number,
+): number {
+  if (balancePoints <= 0) return 0;
+  let promoMinor = 0;
+  for (const line of lines) {
+    promoMinor += Math.round(line.promoUnitMinor * line.qty);
+  }
+  const manualMinor = promoMinor - moneyMinor - spendMinor;
+  // Below one ruble: rounding residue, not a redemption.
+  if (manualMinor < 100) return 0;
+  const capMinor = Math.min(manualMinor, balancePoints * 100);
+  return Math.floor(capMinor / 100);
+}
+
+/**
+ * Register manual discounts burn points automatically (the day-to-day
+ * redemption path of this network). LOYALTY_API_MANUAL_REDEMPTION=false opts
+ * out — e.g. while auditing an incident.
+ */
+export function manualRedemptionEnabled(): boolean {
+  const raw = (process.env.LOYALTY_API_MANUAL_REDEMPTION ?? "").trim().toLowerCase();
+  return raw !== "false" && raw !== "0" && raw !== "off";
 }
