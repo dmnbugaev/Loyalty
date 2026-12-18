@@ -57,4 +57,21 @@ const linked = await sql`
   where m.tenant_id = ${bunker.id} and m.external_refs->>'msCounterpartyId' is not null`;
 console.log('bunker members with msCounterpartyId link:', linked[0].n);
 
+// The concrete buyer the cashier could not find: 89268873732
+const probe = '89268873732';
+for (const [label, tok] of [['prohook', process.env.MOYSKLAD_TOKEN_PROHOOK], ['bunker', token]]) {
+  const r = await fetch(`${base}/entity/counterparty?filter=${encodeURIComponent(`phone=${probe}`)}&limit=5`, {
+    headers: { Authorization: `Bearer ${tok}`, Accept: 'application/json;charset=utf-8' },
+  });
+  const body = await r.json();
+  console.log(`counterparty search ${probe} @${label}:`, JSON.stringify((body.rows ?? []).map((x) => ({ id: x.id, name: x.name, phone: x.phone, bonus: x.bonusProgram === true }))));
+  await sleep(400);
+}
+const ourMembers = await sql`
+  select t.slug, m.id, m.phone, m.card_number, a.balance_points
+  from members m join tenants t on t.id = m.tenant_id
+  left join accounts a on a.member_id = m.id
+  where right(m.phone, 10) = '89268873732' limit 5`;
+console.log('LOYA members for the phone:', JSON.stringify(ourMembers));
+
 await sql.end();
