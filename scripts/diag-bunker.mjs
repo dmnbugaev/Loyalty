@@ -32,9 +32,15 @@ const pages = [0, 1000, 5000, 20000];
 for (const offset of pages) {
   const data = await ms(`/entity/counterparty?limit=5&offset=${offset}&order=updated,desc`);
   const rows = data.rows ?? [];
-  const flagged = rows.filter((r) => r.bonusProgram === true).length;
-  console.log(`counterparty offset=${offset}: totalSize=${data.meta?.size}, shown=${rows.length}, bonusFlagged=${flagged}`);
-  for (const r of rows.slice(0, 3)) console.log('   ', r.name?.slice(0, 30), 'phone=', r.phone || r.actualMobilePhone || '-', 'bonus=', r.bonusProgram === true, 'upd=', (r.updated || '').slice(0, 16));
+  console.log(`counterparty offset=${offset}: totalSize=${data.meta?.size}, shown=${rows.length}`);
+  for (const r of rows.slice(0, 3)) console.log('   ', r.id?.slice(0, 8), r.name?.slice(0, 30), 'phone=', r.phone || r.actualMobilePhone || '-', 'bonusProgramHref=', (r.bonusProgram?.meta?.href || '-').slice(-45), 'upd=', (r.updated || '').slice(0, 16));
+  if (offset === 0 && rows.length > 0) {
+    const full = await ms(`/entity/counterparty/${rows[0].id}`);
+    const bonusKeys = Object.keys(full).filter((k) => k.toLowerCase().includes('bonus'));
+    console.log('   FIRST CP bonus keys:', bonusKeys.join(',') || 'none');
+    for (const k of bonusKeys) console.log('   ', k, '=', JSON.stringify(full[k]).slice(0, 300));
+    await sleep(400);
+  }
   await sleep(400);
 }
 
