@@ -52,6 +52,7 @@ const [bunker] = await sql`
   group by t.id`;
 console.log('LOYA bunker:', JSON.stringify(bunker));
 
+const sqlConfig = { tenantId: bunker.id };
 const linked = await sql`
   select count(*)::int as n from members m
   where m.tenant_id = ${bunker.id} and m.external_refs->>'msCounterpartyId' is not null`;
@@ -61,6 +62,20 @@ console.log('bunker members with msCounterpartyId link:', linked[0].n);
 const msapp = await sql`
   select key, value from system_settings where key like 'msapp.%' order by key`;
 for (const r of msapp) console.log('MSAPP:', r.key, JSON.stringify(r.value));
+
+const bunkerCursor = await sql`
+  select value from system_settings where key = 'moysklad_poller_cursor:bunker'`;
+console.log('bunker cursor:', JSON.stringify(bunkerCursor[0]?.value));
+const bunkerAccruals = await sql`
+  select l.created_at, l.points, s.name as store
+  from ledger_entries l
+  left join purchases p on p.id = l.purchase_id
+  left join stores s on s.id = l.store_id
+  where l.entry_type = 'accrual' and l.created_at >= '2026-12-18 08:00:00+00'
+    and l.tenant_id = ${sqlConfig.tenantId}
+  order by l.created_at asc limit 15`;
+console.log('BUNKER accruals since 11:00 MSK:');
+for (const r of bunkerAccruals) console.log(' ', r.created_at, r.points, 'pts', (r.store || '').slice(0, 28));
 
 // Who owns the three conflict counterparties (blocks the bunker poller)?
 const OWNERS = [
