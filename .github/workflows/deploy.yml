@@ -40,7 +40,12 @@ on:
         default: false
         type: boolean
       bunker_fix:
-        description:: "Fix Bunker: alias 3 conflicting counterparties + balance push + bonus flags (writes)"
+        description: "Fix Bunker: alias 3 conflicting counterparties + balance push + bonus flags (writes)"
+        required: false
+        default: false
+        type: boolean
+      test_bunker_bonuspoints:
+        description: "Probe: does Bunker MS persist counterparty bonusPoints (writes and restores)"
         required: false
         default: false
         type: boolean
@@ -147,6 +152,12 @@ jobs:
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
             "cd /var/www/Loyalty && node --env-file=.env scripts/enable-bunker-bonus.mjs --apply"
+
+      - name: Probe Bunker bonusPoints persistence (writes then restores)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.test_bunker_bonuspoints == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/test-bunker-bonuspoints.mjs --apply"
 
       - name: Fix Lyudmila accrual (enables bonus flag, touches receipt 01571)
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.fix_lyudmila == 'true'
