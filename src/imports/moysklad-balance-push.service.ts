@@ -381,7 +381,34 @@ export class MoyskladBalancePushService implements OnModuleInit, OnModuleDestroy
     if (markToSave !== sinceIso) {
       await this.saveState(tenant.slug, { phase: "delta", since: markToSave });
     }
+    await this.warnUnlinkedWithBalance(tenant.id, tenant.slug);
     return { slug: tenant.slug, mode: "delta", pushed, mark: markToSave };
+  }
+
+  /**
+   * Members with a positive balance but no primary MoySklad link never get a
+   * suffix — at the касса that reads as «пропавшие баллы» (2026-12-18 sweep).
+   * The push cannot fix them (no counterparty to rename), so surface them
+   * loudly instead of skipping silently.
+   */
+  private async warnUnlinkedWithBalance(tenantId: string, slug: string): Promise<void> {
+    const [row] = await this.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(members)
+      .innerJoin(accounts, eq(accounts.memberId, members.id))
+      .where(
+        and(
+          eq(members.tenantId, tenantId),
+          isNull(members.anonymizedAt),
+          sql`${members.externalRefs}->>'msCounterpartyId' is null`,
+          sql`${accounts.balancePoints} > 0`,
+        ),
+      );
+    if (row && row.count > 0) {
+      this.logger.warn(
+        `Пуш балансов ${slug}: ${row.count} участник(ов) с балансом без связи с МойСклад — касса не покажет им суффикс`,
+      );
+    }
   }
 
   /** Persisted walk state (system_settings), null before the first run. */
