@@ -1,0 +1,60 @@
+#!/usr/bin/env node
+/**
+ * Read-only diagnostics (2026-12-18): "все люди из бонусной пропали" at
+ * Bunker — how many counterparties the Bunker MoySklad account actually
+ * has, how many carry the bonus-program flag, and what our side holds.
+ * Run: node --env-file=.env scripts/diag-bunker.mjs
+ */
+import postgres from 'postgres';
+
+const sql = postgres(process.env.DATABASE_URL, { prepare: false, max: 1 });
+const token = process.env.MOYSKLAD_TOKEN_BUNKER;
+const base = 'https://api.moysklad.ru/api/remap/1.2';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function ms(path) {
+  for (let i = 0; i < 6; i++) {
+    const r = await fetch(base + path, {
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json;charset=utf-8' },
+    });
+    if (r.status === 429) {
+      await sleep(3000);
+      continue;
+    }
+    if (!r.ok) throw new Error(`HTTP ${r.status} ${(await r.text()).slice(0, 200)}`);
+    return r.json();
+  }
+  throw new Error('429 exhausted');
+}
+
+// Sample the counterparty table by phone-presence and bonus flag
+const pages = [0, 1000, 5000, 20000];
+for (const offset of pages) {
+  const data = await ms(`/entity/counterparty?limit=5&offset=${offset}&order=updated,desc`);
+  const rows = data.rows ?? [];
+  const flagged = rows.filter((r) => r.bonusProgram === true).length;
+  console.log(`counterparty offset=${offset}: totalSize=${data.meta?.size}, shown=${rows.length}, bonusFlagged=${flagged}`);
+  for (const r of rows.slice(0, 3)) console.log('   ', r.name?.slice(0, 30), 'phone=', r.phone || r.actualMobilePhone || '-', 'bonus=', r.bonusProgram === true, 'upd=', (r.updated || '').slice(0, 16));
+  await sleep(400);
+}
+
+const flagged = await ms('/entity/counterparty?filter=bonusProgram=true&limit=5&order=updated,desc');
+console.log('bonusProgram=true filter: rows on page=', (flagged.rows ?? []).length, 'metaSize=', flagged.meta?.size ?? '?');
+for (const r of flagged.rows ?? []) console.log('   ', r.name?.slice(0, 30), 'phone=', r.phone || r.actualMobilePhone || '-', 'upd=', (r.updated || '').slice(0, 16));
+
+const [bunker] = await sql`
+  select t.id, count(m.id)::int as members,
+         count(m.id) filter (where a.balance_points > 0)::int as with_balance
+  from tenants t
+  left join members m on m.tenant_id = t.id
+  left join accounts a on a.member_id = m.id
+  where t.slug = 'bunker'
+  group by t.id`;
+console.log('LOYA bunker:', JSON.stringify(bunker));
+
+const linked = await sql`
+  select count(*)::int as n from members m
+  where m.tenant_id = ${bunker.id} and m.external_refs->>'msCounterpartyId' is not null`;
+console.log('bunker members with msCounterpartyId link:', linked[0].n);
+
+await sql.end();
