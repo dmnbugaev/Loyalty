@@ -317,14 +317,17 @@ export class MsVendorAppService {
       externalSearch: true,
     });
     if (!loyalty.ok) {
-      this.logger.error(`loyalty settings push failed for ${accountId}: ${loyalty.status} ${loyalty.body}`);
+      this.logger.error(`loyalty settings push failed for ${accountId}: HTTP ${loyalty.status}`);
       throw new ServiceUnavailableException("МойСклад не принял настройки лояльности — попробуйте ещё раз");
     }
     const status = await this.appsApi("PUT", `/apps/${this.appId}/${accountId}/status`, {
       status: "Activated",
     });
     if (!status.ok) {
-      this.logger.error(`status push failed for ${accountId}: ${status.status} ${status.body}`);
+      this.logger.error(`status push failed for ${accountId}: HTTP ${status.status}`);
+      throw new ServiceUnavailableException(
+        "МойСклад не подтвердил активацию решения. Откройте настройки решения заново и повторите привязку.",
+      );
     }
     const existing = await this.loadInstall(accountId);
     await this.saveInstall({

@@ -185,19 +185,19 @@ function settingsPageHtml(): string {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ tenantSlug: select.value, settingsToken: settingsToken, accountId: window.__accountId }),
     })
-      .then(function (r) { return r.json(); })
-      .then(function (data) {
-        if (data.error) {
-          message.textContent = data.error;
-          message.className = "err";
-          button.disabled = false;
-          return;
+      .then(async function (response) {
+        var data = await response.json().catch(function () { return null; });
+        if (!response.ok || !data || data.ok !== true) {
+          var detail = data && (response.ok ? data.error : data.message);
+          throw new Error(typeof detail === "string" && detail
+            ? detail
+            : "Не удалось подтвердить привязку. Откройте настройки решения заново и повторите попытку.");
         }
         message.textContent = "Готово. Активируйте программу лояльности: Настройки → Скидки.";
         message.className = "ok";
       })
-      .catch(function () {
-        message.textContent = "Ошибка сети — попробуйте ещё раз.";
+      .catch(function (error) {
+        message.textContent = error.message;
         message.className = "err";
         button.disabled = false;
       });

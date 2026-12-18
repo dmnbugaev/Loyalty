@@ -1,6 +1,7 @@
 import { INestApplication } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
 import { createHmac } from "node:crypto";
+import { runInNewContext } from "node:vm";
 import request from "supertest";
 import postgres from "postgres";
 import { App } from "supertest/types.js";
@@ -193,6 +194,62 @@ describe("MoySklad vendor app lifecycle (e2e)", () => {
       .get(`/v1/api/moysklad/vendor/1.0/apps/${APP_ID}/${ACCOUNT_ID}`)
       .set("Authorization", `Bearer ${vendorJwt()}`)
       .expect(404);
+  });
+
+  it("keeps the installation pending if MoySklad rejects activation and allows a fresh attempt", async () => {
+    const installPath = `/v1/api/moysklad/vendor/1.0/apps/${APP_ID}/${ACCOUNT_ID}`;
+    await put(installPath).send({ cause: "Install" }).expect(200);
+
+    let activationStatus = 409;
+    appsApiImpl = (path) => {
+      const status = path.endsWith("/status") ? activationStatus : 200;
+      return { ok: status === 200, status, text: async () => JSON.stringify({ accountId: ACCOUNT_ID }) };
+    };
+
+    const apply = async (expectedStatus: number) => {
+      const context = await request(app.getHttpServer())
+        .post("/v1/ms-app/settings/context").send({ contextKey: "ctx-key" }).expect(200);
+      return request(app.getHttpServer()).post("/v1/ms-app/settings/apply")
+        .send({ accountId: ACCOUNT_ID, tenantSlug: "prohook", settingsToken: context.body.settingsToken })
+        .expect(expectedStatus);
+    };
+    const failed = await apply(503);
+    expect(failed.body.message).toContain("МойСклад не подтвердил активацию");
+    await request(app.getHttpServer()).get(installPath)
+      .set("Authorization", `Bearer ${vendorJwt()}`).expect(200, { status: "SettingsRequired" });
+
+    activationStatus = 200;
+    expect((await apply(200)).body.ok).toBe(true);
+  });
+
+  it("shows the HTTP error in the settings page even if the body claims success", async () => {
+    const response = await request(app.getHttpServer()).get("/v1/ms-app/settings").expect(200);
+    const script = response.text.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+    expect(script).toBeDefined();
+    const message = { textContent: "", className: "" };
+    const button = {
+      disabled: false,
+      click: () => {},
+      addEventListener(_event: string, listener: () => void) { this.click = listener; },
+    };
+    const select = { value: "prohook", appendChild: () => {} };
+    const elements: Record<string, unknown> = { message, apply: button, tenant: select, loading: {}, form: {} };
+    const fetch = vi.fn()
+      .mockResolvedValueOnce({ json: async () => ({
+        accountId: ACCOUNT_ID, settingsToken: "settings-token", tenants: [{ slug: "prohook", name: "ПроХук" }],
+      }) })
+      .mockResolvedValueOnce({ ok: false, json: async () => ({ ok: true, message: "Активация отклонена" }) });
+
+    runInNewContext(script!, {
+      URLSearchParams,
+      window: { location: { search: "?contextKey=ctx-key" } },
+      document: { getElementById: (id: string) => elements[id], createElement: () => ({}) },
+      fetch,
+    });
+    await vi.waitFor(() => expect(elements.form).toHaveProperty("className", ""));
+    button.click();
+    await vi.waitFor(() => expect(message).toEqual({ textContent: "Активация отклонена", className: "err" }));
+    expect(button.disabled).toBe(false);
   });
 
   it("settings page is served without X-Frame-Options", async () => {
