@@ -12,9 +12,7 @@ jobs:
           printf '%s\n' "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > "$HOME/.ssh/known_hosts"
           printf '%s\n' "${{ secrets.DEPLOY_KEY }}" > "$HOME/.ssh/deploy_key"
           chmod 600 "$HOME/.ssh/deploy_key"
-      - name: Acceptance cleanup (test member stats + balance)
+      - name: Balances of the two buyers from the POS screenshots
         run: |
-          scp -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes -P 22222 \
-            scripts/loyalty-acceptance-cleanup.mjs admin@5.63.158.22:/var/www/Loyalty/scripts/loyalty-acceptance-cleanup.mjs
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
-            "cd /var/www/Loyalty && node scripts/loyalty-acceptance-cleanup.mjs 2>&1"
+            "cd /var/www/Loyalty && node --input-type=module -e \"import postgres from 'postgres'; import { readFileSync } from 'fs'; const url = readFileSync('.env','utf8').match(/^DATABASE_URL=(.*)\$/m)[1].trim(); const sql = postgres(url, {max:1}); const rows = await sql\\\`select m.phone, m.last_name, m.first_name, a.balance_points, m.external_refs->>'msCounterpartyId' as ms_id from members m join accounts a on a.member_id = m.id join tenants t on t.id = m.tenant_id where t.slug = 'prohook' and m.phone in ('79513581130','89272776589','79272776589')\\\`; console.log('BALS:', JSON.stringify(rows, null, 1)); await sql.end();\"" 2>&1 | head -30
