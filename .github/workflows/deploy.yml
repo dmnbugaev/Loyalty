@@ -39,6 +39,11 @@ on:
         required: false
         default: false
         type: boolean
+      create_lyudmila_member:
+        description: Create the Loya member for Lyudmila counterparty (writes to DB)
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: deploy-production
@@ -112,3 +117,9 @@ jobs:
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
             "cd /var/www/Loyalty && node --env-file=.env scripts/fix-lyudmila-accrual.mjs --apply"
+
+      - name: Create Lyudmila member (writes to DB)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.create_lyudmila_member == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/fix-lyudmila-member.mjs --apply"
