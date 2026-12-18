@@ -33,10 +33,10 @@ async function ms(path, init) {
   throw new Error('429 exhausted');
 }
 
-// 1. Collect all counterparty ids (read-only walk).
+// 1. Collect counterparty ids that do NOT have the flag yet.
 const ids = [];
 for (let offset = 0; ; offset += 100) {
-  const page = await ms(`/entity/counterparty?limit=100&offset=${offset}`);
+  const page = await ms(`/entity/counterparty?limit=100&offset=${offset}&filter=bonusProgram=false`);
   const rows = page.rows ?? [];
   ids.push(...rows.map((r) => r.id));
   if (rows.length < 100) break;
@@ -48,27 +48,39 @@ if (!APPLY) {
   process.exit(0);
 }
 
-// 2. PATCH the flag, ~7 rps.
+// 2. PATCH the flag from WORKERS in parallel (6 workers keeps the total
+// rate around the MoySklad budget; each worker retries on 429/5xx).
+const WORKERS = 6;
+let cursor = 0;
 let done = 0;
-for (const id of ids) {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await ms(`/entity/counterparty/${id}`, {
-        method: 'PUT',
-        body: JSON.stringify({ bonusProgram: true }),
-      });
-      break;
-    } catch (error) {
-      if (attempt >= 5) {
-        console.error('FAILED', id, error.message);
+let failed = 0;
+async function worker(id) {
+  const label = `w${id}`;
+  while (true) {
+    const index = cursor;
+    if (index >= ids.length) return;
+    cursor += 1;
+    const cpId = ids[index];
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await ms(`/entity/counterparty/${cpId}`, {
+          method: 'PUT',
+          body: JSON.stringify({ bonusProgram: true }),
+        });
+        done += 1;
+        if (done % 250 === 0) console.log(`patched ${done}/${ids.length}`);
         break;
+      } catch (error) {
+        if (attempt >= 5) {
+          failed += 1;
+          console.error('FAILED', label, cpId, error.message);
+          break;
+        }
+        await sleep(attempt * 2000);
       }
-      await sleep(attempt * 3000);
     }
   }
-  done += 1;
-  if (done % 250 === 0) console.log(`patched ${done}/${ids.length}`);
-  await sleep(140);
 }
-console.log('done:', done, 'of', ids.length);
+await Promise.all(Array.from({ length: WORKERS }, (_, i) => worker(i)));
+console.log('done:', done, 'of', ids.length, 'failed:', failed);
 process.exit(0);
