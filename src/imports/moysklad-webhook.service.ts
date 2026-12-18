@@ -8,7 +8,11 @@ import {
 import { timingSafeEqual } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { DB, type Db } from '../database/database.module.js';
-import { isLoyaltyApiTenant } from '../loyalty-api/loyalty-api.flags.js';
+import {
+  isLoyaltyApiTenant,
+  isPartiallyCutOverTenant,
+  loyaltyApiIntakeExcludedStores,
+} from '../loyalty-api/loyalty-api.flags.js';
 import {
   accounts,
   members,
@@ -259,11 +263,21 @@ export class MoyskladWebhookService implements OnModuleInit {
     if (event.entity === 'demand' || event.entity === 'retaildemand') {
       // The MoySklad POS finalizes these receipts through our Loyalty API
       // (ms-loyalty endpoints) — the webhook accrual/patch would double-count.
-      if (isLoyaltyApiTenant(tenant.slug)) return 'skipped (handled by LoyaltyAPI)';
+      // A partial cutover keeps the legacy intake alive: syncSaleDoc skips
+      // only the stores actually running the new POS.
+      if (
+        isLoyaltyApiTenant(tenant.slug) &&
+        !isPartiallyCutOverTenant(tenant.slug)
+      )
+        return 'skipped (handled by LoyaltyAPI)';
       return this.onSale(tenant, event.entity, event.id);
     }
     if (event.entity === 'retailsalesreturn') {
-      if (isLoyaltyApiTenant(tenant.slug)) return 'skipped (handled by LoyaltyAPI)';
+      if (
+        isLoyaltyApiTenant(tenant.slug) &&
+        !isPartiallyCutOverTenant(tenant.slug)
+      )
+        return 'skipped (handled by LoyaltyAPI)';
       return this.onSalesReturn(tenant, event.id);
     }
     return `skipped (unsupported entity ${event.entity})`;
@@ -575,6 +589,14 @@ export class MoyskladWebhookService implements OnModuleInit {
       // Ретрай здесь — дедлок курсора poller'а: окно не двигается, пока в
       // нём есть вечно падающий документ.
       return 'skipped (store is closed — internal warehouse sales do not accrue)';
+    }
+    if (loyaltyApiIntakeExcludedStores().has(storeUuid.toLowerCase())) {
+      // Точка переведена на LoyaltyAPI-кассу: её чеки финализируются через
+      // POST /v1/ms-loyalty/:tenant/retaildemand (тот же магазин может
+      // пробивать чеки без покупателя мимо API — начисление по ним не
+      // положено, баг №6). Один гвард закрывает вебхук, poller и оба
+      // outbox-ретрая: все они входят через syncSaleDoc.
+      return 'skipped (store is on the Loyalty API cutover)';
     }
 
     const agentUuid = uuidFromHref(doc.agent?.meta?.href);

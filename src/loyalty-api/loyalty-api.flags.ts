@@ -20,3 +20,32 @@ export function loyaltyApiTenants(): Set<string> | null {
 export function isLoyaltyApiTenant(slug: string): boolean {
   return loyaltyApiTenants()?.has(slug.toLowerCase()) ?? false;
 }
+
+/**
+ * MoySklad store uuids whose receipts must not accrue through the legacy
+ * intake (webhook dispatch, poller, outbox retries): these points already
+ * finalize through the Loyalty API 1.0 POS flow. The cutover is done
+ * store-by-store while LOYALTY_API_TENANTS is set tenant-wide, so when this
+ * list is non-empty the tenant stays on legacy intake EXCEPT these stores
+ * (2026-12-18: prohook was cut over tenant-wide and every point but one
+ * still runs the old POS — the whole network silently stopped accruing
+ * until the outbox retry backlog drained and masked it for a few hours).
+ * Comma-separated uuids; empty = the tenant-wide skip applies unchanged.
+ */
+export function loyaltyApiIntakeExcludedStores(): Set<string> {
+  const raw = process.env.LOYALTY_API_INTAKE_EXCLUDE_MS_STORE_IDS?.trim();
+  if (!raw) return new Set();
+  return new Set(
+    raw
+      .split(",")
+      .map((uuid) => uuid.trim().toLowerCase())
+      .filter(Boolean),
+  );
+}
+
+/** True when the tenant-wide intake skip must NOT swallow this tenant: a
+ * partial cutover means the legacy intake is still the accrual path for
+ * every store except the excluded ones. */
+export function isPartiallyCutOverTenant(slug: string): boolean {
+  return isLoyaltyApiTenant(slug) && loyaltyApiIntakeExcludedStores().size > 0;
+}

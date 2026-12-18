@@ -29,6 +29,11 @@ on:
         required: false
         default: false
         type: boolean
+      stroiteley_diag:
+        description: Stroiteley 15 diagnostics (store, MS receipts, ledger, service log)
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: deploy-production

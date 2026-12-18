@@ -2,7 +2,10 @@ import { ConflictException, Inject, Injectable, Logger, OnModuleDestroy, OnModul
 import { eq } from "drizzle-orm";
 import { DB, type Db } from "../database/database.module.js";
 import { systemSettings, tenants } from "../database/schema.js";
-import { isLoyaltyApiTenant } from "../loyalty-api/loyalty-api.flags.js";
+import {
+  isLoyaltyApiTenant,
+  isPartiallyCutOverTenant,
+} from "../loyalty-api/loyalty-api.flags.js";
 import { MoyskladWebhookService } from "./moysklad-webhook.service.js";
 import { MoySkladClient, type MsCounterparty, type MsSaleDocument } from "./moysklad.client.js";
 
@@ -123,8 +126,12 @@ export class MoyskladPollerService implements OnModuleInit, OnModuleDestroy {
         (tenant) =>
           (!tenantId || tenant.id === tenantId) &&
           (!allow || allow.has(tenant.slug)) &&
-          // Sales of LoyaltyAPI networks are finalized by the POS app itself.
-          !isLoyaltyApiTenant(tenant.slug),
+          // Sales of fully cut-over LoyaltyAPI networks are finalized by the
+          // POS app itself. A PARTIAL cutover (LOYALTY_API_INTAKE_EXCLUDE_MS_
+          // STORE_IDS non-empty) keeps the poller alive: it walks the whole
+          // network while syncSaleDoc skips the cutover stores.
+          (!isLoyaltyApiTenant(tenant.slug) ||
+            isPartiallyCutOverTenant(tenant.slug)),
       );
       const report: PollReport = { ranAt: new Date().toISOString(), tenants: [] };
       for (const tenant of active) {
