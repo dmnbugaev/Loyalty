@@ -11,7 +11,9 @@
 import postgres from 'postgres';
 
 const APPLY = process.argv.includes('--apply');
-const CP_ID = '1d7d203c-fac3-11f1-0a80-0cad002566ae'; // «Покупатель 9873847255», created today, balance 0
+// Auto-pick the most recently updated counterparty of the Bunker account
+const first = await ms('/entity/counterparty?limit=1&order=updated,desc');
+const CP_ID = first.rows[0].id;
 const sql = postgres(process.env.DATABASE_URL, { prepare: false, max: 1 });
 const token = process.env.MOYSKLAD_TOKEN_BUNKER;
 const base = 'https://api.moysklad.ru/api/remap/1.2';
