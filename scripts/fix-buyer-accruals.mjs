@@ -52,7 +52,7 @@ const TARGETS = [
   { phone: '9873847255', receiptName: '16513', name: 'Покупатель 9873847255' },
 ];
 
-const receipts = await ms('/entity/retaildemand?filter=moment%3E=2026-12-18%2006:00:00&limit=100&order=moment,asc&expand=agent');
+const receipts = await ms('/entity/retaildemand?filter=moment%3E=2026-12-18%2008:00:00&limit=100&order=moment,asc&expand=agent');
 const byName = new Map(receipts.rows.map((d) => [d.name, d]));
 
 for (const target of TARGETS) {
@@ -130,7 +130,7 @@ for (const target of TARGETS) {
     } else {
       const created = await ms('/entity/counterparty', {
         method: 'POST',
-        body: JSON.stringify({ name: m.last_name ? `${m.last_name} ${m.first_name || ''}`.trim() : target.name, phone: target.phone, bonusProgram: true }),
+        body: JSON.stringify({ name: member[0]?.last_name ? `${member[0].last_name} ${member[0].first_name || ''}`.trim() : target.name, phone: target.phone, bonusProgram: true }),
       });
       msId = created.id;
       console.log(`  COUNTERPARTY created: ${created.name} ${msId}`);
