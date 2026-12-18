@@ -36,7 +36,7 @@ async function ms(path, init) {
 // 1. Collect counterparty ids that do NOT have the flag yet.
 const ids = [];
 for (let offset = 0; ; offset += 100) {
-  const page = await ms(`/entity/counterparty?limit=100&offset=${offset}&filter=bonusProgram=false`);
+  const page = await ms(`/entity/counterparty?limit=100&offset=${offset}`);
   const rows = page.rows ?? [];
   ids.push(...rows.map((r) => r.id));
   if (rows.length < 100) break;

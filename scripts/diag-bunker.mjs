@@ -38,8 +38,8 @@ for (const offset of pages) {
   await sleep(400);
 }
 
-const flagged = await ms('/entity/counterparty?filter=bonusProgram=true&limit=5&order=updated,desc');
-console.log('bonusProgram=true filter: rows on page=', (flagged.rows ?? []).length, 'metaSize=', flagged.meta?.size ?? '?');
+const flagged = await ms('/entity/counterparty?limit=5&order=updated,desc');
+console.log('recent counterparties sample:', (flagged.rows ?? []).length);
 for (const r of flagged.rows ?? []) console.log('   ', r.name?.slice(0, 30), 'phone=', r.phone || r.actualMobilePhone || '-', 'upd=', (r.updated || '').slice(0, 16));
 
 const [bunker] = await sql`
