@@ -34,6 +34,11 @@ on:
         required: false
         default: false
         type: boolean
+      fix_lyudmila:
+        description: Enable bonus flag for Lyudmila + re-trigger receipt 01571 accrual (writes to MS)
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: deploy-production
@@ -101,3 +106,9 @@ jobs:
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
             "cd /var/www/Loyalty && node --env-file=.env scripts/diag-lyudmila-coverage.mjs"
+
+      - name: Fix Lyudmila accrual (enables bonus flag, touches receipt 01571)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.fix_lyudmila == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/fix-lyudmila-accrual.mjs --apply"
