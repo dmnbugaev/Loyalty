@@ -72,7 +72,9 @@ if (anchor.length > 0) {
 } else if (!APPLY) {
   console.log('DRY-RUN: would PATCH receipt description to re-trigger the intake');
 } else {
-  const description = `${receipt.description ? `${receipt.description}; ` : ''}Лоя: доначисление 18.12`;
+  const stamp = new Date().toISOString().slice(11, 19);
+  const base = (receipt.description || '').replace(/\s*\(Лоя [\d:]+\)$/, '');
+  const description = `${base} (Лоя ${stamp})`;
   await ms(`/entity/retaildemand/${receipt.id}`, { method: 'PUT', body: JSON.stringify({ ...receipt, description }) });
   console.log('PATCHed receipt description — UPDATE re-enters the intake');
 
