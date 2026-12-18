@@ -20,10 +20,14 @@ await sql`
   delete from member_period_stats
   where member_id = (select id from members where phone = ${phone})`;
 
-// Компенсирующая append-only корректировка до нуля (ledger_entries.append-only,
-// поэтому не UPDATE существующих проводок, а новая запись).
+// Компенсирующая append-only корректировка до нуля. Идемпотентно: если
+// корректировка уже есть (прошлый запуск упал после вставки), просто
+// обнуляем баланс аккаунта.
 const pts = -Number(acc.balance_points);
-if (pts !== 0) {
+const [existing] = await sql`
+  select id from ledger_entries
+  where idempotency_key = 'acceptance-1812-cleanup' limit 1`;
+if (pts !== 0 && !existing) {
   await sql`
     insert into ledger_entries
       (id, tenant_id, account_id, entry_type, points, balance_before, balance_after,
@@ -34,8 +38,8 @@ if (pts !== 0) {
        ${acc.id}, 'adjustment', ${pts}, ${Number(acc.balance_points)}, 0,
        'admin_panel', 'Приёмка 18.12: возврат тестовых баллов',
        'acceptance-1812-cleanup', now())`;
-  await sql`update accounts set balance_points = 0 where id = ${acc.id}`;
 }
+await sql`update accounts set balance_points = 0 where id = ${acc.id}`;
 
 const [after] = await sql`
   select balance_points from accounts where member_id = (select id from members where phone = ${phone})`;
