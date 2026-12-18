@@ -1069,11 +1069,31 @@ export class LoyaltyApiService {
       });
       return;
     }
-    await this.ledger.refundPurchase(purchaseId, {
+    const refund = await this.ledger.refundPurchase(purchaseId, {
       employeeId: null,
       amountMinor: moneyMinor,
       reason: `MoySklad return ${returnId}`,
       source: "admin_panel",
+    });
+    // Same trail as the webhook intake: every compensated return must be
+    // findable in audit_logs (the ledger reason alone cost an investigation
+    // on 2026-12-18 — a POS-side receipt mismatch traced back to this path).
+    await this.audit.recordAsync({
+      tenantId: tenant.id,
+      actor: { system: true },
+      action: "loyaltyapi.return.compensated",
+      entityType: "purchase",
+      entityId: returnId,
+      details: {
+        returnId,
+        demandId,
+        purchaseId,
+        moneyMinor,
+        refundedMinor: refund.refund.amountMinor,
+        pointsReturned: refund.refund.pointsReturned,
+        pointsReversed: refund.refund.pointsReversed,
+      },
+      eventKey: `loyaltyapi.return.compensated:${tenant.id}:${returnId}`,
     });
   }
 
