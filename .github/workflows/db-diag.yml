@@ -4,6 +4,12 @@
 name: DB diagnostics
 on:
   workflow_dispatch:
+    inputs:
+      prohook_flags_tail:
+        description: Run the ProHook bonus-flags tail pass (writes to MS, parallel-safe)
+        required: false
+        default: false
+        type: boolean
 jobs:
   diag:
     runs-on: ubuntu-latest
@@ -15,6 +21,11 @@ jobs:
           printf '%s\n' "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > "$HOME/.ssh/known_hosts"
           printf '%s\n' "${{ secrets.DEPLOY_KEY }}" > "$HOME/.ssh/deploy_key"
           chmod 600 "$HOME/.ssh/deploy_key"
+      - name: ProHook bonus-flags tail pass (walks the range from the end)
+        if: github.event.inputs.prohook_flags_tail == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/enable-prohook-bonus-tail.mjs --apply"
       - name: Balances of the two buyers from the POS screenshots
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
