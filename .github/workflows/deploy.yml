@@ -40,7 +40,7 @@ on:
         default: false
         type: boolean
       bunker_fix:
-        description: Fix Bunker: alias 3 conflicting counterparties + balance push + bonus flags (writes)
+        description:: "Fix Bunker: alias 3 conflicting counterparties + balance push + bonus flags (writes)"
         required: false
         default: false
         type: boolean

@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       run_diag:
-        description: Run the diagnostic (destructive: false)
+        description:: "Run the diagnostic (destructive: false)"
         required: false
         default: true
         type: boolean
