@@ -1,3 +1,8 @@
+# Diagnostics run on the production host from a GitHub Actions runner (the
+# local workstation IP keeps rotating into fail2ban). IMPORTANT: any inline
+# `node -e` script must keep every line indented inside the `run: |` block —
+# a line at column 0 terminates the YAML scalar and the workflow becomes
+# invalid (dispatch then fails with "does not have workflow_dispatch").
 name: Stroiteley 15 diagnostics
 on:
   push:
@@ -5,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       run_diag:
-        description: Run the Stroiteley 15 diagnostic (destructive: false)
+        description: Run the diagnostic (destructive: false)
         required: false
         default: true
         type: boolean
@@ -24,56 +29,36 @@ jobs:
           printf '%s\n' "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > "$HOME/.ssh/known_hosts"
           printf '%s\n' "${{ secrets.DEPLOY_KEY }}" > "$HOME/.ssh/deploy_key"
           chmod 600 "$HOME/.ssh/deploy_key"
-      - name: Store + ledger + audit errors
+      - name: Lyudmila receipt + network accrual coverage
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
             "cd /var/www/Loyalty && node --env-file=.env --input-type=module -e \"
-import postgres from 'postgres';
-const sql = postgres(process.env.DATABASE_URL, { prepare: false, max: 1 });
-const stores = await sql\\\`select s.id, s.external_id, s.name, s.address, s.city, t.slug from stores s join tenants t on t.id = s.tenant_id where s.name ilike '%строител%' or s.address ilike '%строител%'\\\`;
-console.log('STORES:', JSON.stringify(stores, null, 1));
-if (stores.length > 0) {
-  const s = stores[0];
-  const ledger = await sql\\\`select l.created_at, l.entry_type, l.points, l.balance_after, l.source, l.reason, l.external_ref from ledger_entries l where l.store_id = \\\${s.id} and l.created_at >= '2026-12-17 00:00:00+00' order by l.created_at desc limit 40\\\`;
-  console.log('LEDGER (newest first):');
-  for (const r of ledger) console.log(' ', r.created_at?.toISOString(), r.entry_type, r.points, 'after=' + r.balance_after, r.source, (r.reason || r.external_ref || '').slice(0, 70));
-}
-const errors = await sql\\\`select created_at, action, details from audit_logs where action ilike '%fail%' or action ilike '%error%' or action ilike '%unhandled%' order by created_at desc limit 15\\\`;
-console.log('AUDIT ERRORS (newest first):');
-for (const r of errors) console.log(' ', r.created_at?.toISOString(), r.action, JSON.stringify(r.details).slice(0, 300));
-await sql.end();
-\""
-      - name: MoySklad receipts since Dec 17
+            import postgres from 'postgres';
+            const sql = postgres(process.env.DATABASE_URL, { prepare: false, max: 1 });
+            const token = process.env.MOYSKLAD_TOKEN_PROHOOK;
+            const base = 'https://api.moysklad.ru/api/remap/1.2';
+            async function ms(path) {
+              const r = await fetch(base + path, { headers: { Authorization: 'Bearer ' + token, Accept: 'application/json;charset=utf-8' } });
+              if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + (await r.text()).slice(0, 150));
+              return r.json();
+            }
+            const cp = await ms('/entity/counterparty/f49f203d-fab2-11f1-0a80-0539000914c1');
+            console.log('COUNTERPARTY:', JSON.stringify({ name: cp.name, phone: cp.phone, actualMobilePhone: cp.actualMobilePhone, bonusProgram: cp.bonusProgram, created: cp.created }));
+            const rows = await sql\\\`select t.slug, m.id, m.phone, m.last_name, a.balance_points from members m join tenants t on t.id = m.tenant_id left join accounts a on a.member_id = m.id where t.slug = 'prohook' and (m.phone in (\\\${cp.phone || ''}, \\\${cp.actualMobilePhone || ''}) or m.external_refs->>'msCounterpartyId' = 'f49f203d-fab2-11f1-0a80-0539000914c1') limit 5\\\`;
+            console.log('LOYA MEMBERS:', JSON.stringify(rows));
+            const accr = await sql\\\`select l.created_at, l.points, s.name as store from ledger_entries l left join purchases p on p.id = l.purchase_id left join stores s on s.id = l.store_id where l.entry_type = 'accrual' and l.created_at >= '2026-12-18 07:42:00+00' order by l.created_at asc limit 25\\\`;
+            console.log('ACCRUALS since 10:42 MSK:');
+            for (const r of accr) console.log(' ', r.created_at, r.points, (r.store || '').slice(0, 28));
+            const cur = await sql\\\`select value from system_settings where key = 'moysklad_poller_cursor:prohook'\\\`;
+            console.log('prohook cursor:', JSON.stringify(cur[0]?.value));
+            await sql.end();
+            \""
+      - name: MoySklad webhook subscriptions
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
             "cd /var/www/Loyalty && node --env-file=.env --input-type=module -e \"
-import postgres from 'postgres';
-const sql = postgres(process.env.DATABASE_URL, { prepare: false, max: 1 });
-const token = process.env.MOYSKLAD_TOKEN_PROHOOK;
-const base = 'https://api.moysklad.ru/api/remap/1.2';
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-async function ms(path) {
-  for (let i = 0; i < 6; i++) {
-    const r = await fetch(base + path, { headers: { Authorization: 'Bearer ' + token, Accept: 'application/json;charset=utf-8' } });
-    if (r.status === 429) { await sleep(3000); continue; }
-    if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + (await r.text()).slice(0, 200));
-    return r.json();
-  }
-  throw new Error('429 exhausted');
-}
-const stores = await sql\\\`select external_id, name from stores where name ilike '%строител%' or address ilike '%строител%'\\\`;
-await sql.end();
-if (stores.length === 0) { console.log('no store'); process.exit(0); }
-const storeHref = encodeURIComponent(base + '/entity/store/' + stores[0].external_id);
-console.log('STORE:', stores[0].name, stores[0].external_id);
-for (const entity of ['retaildemand', 'retailsalesreturn']) {
-  const data = await ms('/entity/' + entity + '?filter=store=' + storeHref + ';moment%3E=2026-12-17%2000:00:00&limit=50&order=moment,desc');
-  console.log(entity, 'rows:', data.rows.length);
-  for (const d of data.rows) console.log(' ', d.name, d.moment, 'upd=' + (d.updated || '').slice(0, 19), 'sum=' + d.sum, 'cash=' + d.cashSum, 'cashless=' + d.noCashSum, 'applicable=' + d.applicable);
-  await sleep(320);
-}
-\""
-      - name: Service log tail
-        run: |
-          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
-            "journalctl -u loyalty.service --since '2026-12-18 06:00' --no-pager -o cat | grep -iE 'error|warn|fail|loyalty-api|balance|bonus|return' | tail -60 || true"
+            const token = process.env.MOYSKLAD_TOKEN_PROHOOK;
+            const r = await fetch('https://api.moysklad.ru/api/remap/1.2/entity/webhook', { headers: { Authorization: 'Bearer ' + token, Accept: 'application/json;charset=utf-8' } });
+            const data = await r.json();
+            for (const w of data.rows || []) console.log(w.action, w.entityType, '->', w.url);
+            \""
