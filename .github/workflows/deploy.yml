@@ -188,3 +188,9 @@ jobs:
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
             "cd /var/www/Loyalty && node --env-file=.env scripts/enable-prohook-bonus.mjs --apply"
+
+      - name: Enable bonus flags tail pass (walks the range from the end, parallel-safe)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.enable_prohook_bonus == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/enable-prohook-bonus-tail.mjs --apply"
