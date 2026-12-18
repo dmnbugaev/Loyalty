@@ -1,0 +1,74 @@
+#!/usr/bin/env node
+/**
+ * One-off remediation (2026-12-18): the Bunker MoySklad account has ~9.2k
+ * counterparties and NONE carries the bonus-program flag — the cashiers'
+ * bonus panel searches by that flag, so "все люди из бонусной пропали", and
+ * our own counterparty intake skips them (importOneCounterparty is gated on
+ * bonusProgram). Collect every counterparty id first (GET pages are cheap
+ * and read-only), then PATCH the flag one by one, rate-limited far below the
+ * MoySklad budget.
+ * Run: node --env-file=.env scripts/enable-bunker-bonus.mjs --apply
+ * (dry-run by default lists the counts only).
+ */
+import postgres from 'postgres';
+
+const APPLY = process.argv.includes('--apply');
+const token = process.env.MOYSKLAD_TOKEN_BUNKER;
+const base = 'https://api.moysklad.ru/api/remap/1.2';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function ms(path, init) {
+  for (let i = 0; i < 6; i++) {
+    const r = await fetch(base + path, {
+      ...init,
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json;charset=utf-8', 'Content-Type': 'application/json', ...init?.headers },
+    });
+    if (r.status === 429) {
+      await sleep(3000);
+      continue;
+    }
+    if (!r.ok) throw new Error(`HTTP ${r.status} ${(await r.text()).slice(0, 200)}`);
+    return r.json();
+  }
+  throw new Error('429 exhausted');
+}
+
+// 1. Collect all counterparty ids (read-only walk).
+const ids = [];
+for (let offset = 0; ; offset += 100) {
+  const page = await ms(`/entity/counterparty?limit=100&offset=${offset}`);
+  const rows = page.rows ?? [];
+  ids.push(...rows.map((r) => r.id));
+  if (rows.length < 100) break;
+}
+console.log('counterparties to flag:', ids.length);
+
+if (!APPLY) {
+  console.log('DRY-RUN: would PATCH bonusProgram=true on all of them');
+  process.exit(0);
+}
+
+// 2. PATCH the flag, ~7 rps.
+let done = 0;
+for (const id of ids) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await ms(`/entity/counterparty/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ bonusProgram: true }),
+      });
+      break;
+    } catch (error) {
+      if (attempt >= 5) {
+        console.error('FAILED', id, error.message);
+        break;
+      }
+      await sleep(attempt * 3000);
+    }
+  }
+  done += 1;
+  if (done % 250 === 0) console.log(`patched ${done}/${ids.length}`);
+  await sleep(140);
+}
+console.log('done:', done, 'of', ids.length);
+process.exit(0);

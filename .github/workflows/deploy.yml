@@ -39,6 +39,11 @@ on:
         required: false
         default: false
         type: boolean
+      bunker_fix:
+        description: Fix Bunker: alias 3 conflicting counterparties + balance push + bonus flags (writes)
+        required: false
+        default: false
+        type: boolean
       fix_lyudmila:
         description: Enable bonus flag for Lyudmila + re-trigger receipt 01571 accrual (writes to MS)
         required: false
@@ -127,6 +132,22 @@ jobs:
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
             "cd /var/www/Loyalty && node --env-file=.env scripts/diag-bunker.mjs"
+
+      - name: Fix Bunker aliases + balance push (writes to DB and .env)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.bunker_fix == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/fix-bunker-aliases.mjs --apply && \
+             cp .env .env.bak-\$(date +%s) && \
+             sed -i 's/^MOYSKLAD_BALANCE_PUSH_TENANTS=.*/MOYSKLAD_BALANCE_PUSH_TENANTS=prohook,bunker/' .env && \
+             grep '^MOYSKLAD_BALANCE_PUSH_TENANTS' .env && \
+             systemctl restart loyalty.service && sleep 20 && curl -s -o /dev/null -w 'health: %{http_code}\n' http://127.0.0.1:3100/health"
+
+      - name: Enable Bunker bonus flags on all counterparties (long, ~20 min)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.bunker_fix == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/enable-bunker-bonus.mjs --apply"
 
       - name: Fix Lyudmila accrual (enables bonus flag, touches receipt 01571)
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.fix_lyudmila == 'true'
