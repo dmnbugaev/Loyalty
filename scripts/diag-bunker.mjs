@@ -57,6 +57,15 @@ const linked = await sql`
   where m.tenant_id = ${bunker.id} and m.external_refs->>'msCounterpartyId' is not null`;
 console.log('bunker members with msCounterpartyId link:', linked[0].n);
 
+// Vendor app install state (is the Loya solution Activated in MoySklad?)
+const msapp = await sql`
+  select key, value from system_settings where key like 'msapp.%' order by key`;
+for (const r of msapp) console.log('MSAPP:', r.key, JSON.stringify(r.value));
+
+// Bonus-flag progress in the Bunker MS account (enable-bunker-bonus run)
+const prog = await ms('/entity/counterparty?filter=bonusProgram=true&limit=3&order=updated,desc');
+console.log('counterparties with bonusProgram=true:', JSON.stringify((prog.rows ?? []).map((x) => ({ name: x.name?.slice(0, 25), upd: (x.updated || '').slice(0, 16) }))), 'metaSize=', prog.meta?.size ?? '?');
+
 // The concrete buyer the cashier could not find: 89268873732
 const probe = '89268873732';
 for (const [label, tok] of [['prohook', process.env.MOYSKLAD_TOKEN_PROHOOK], ['bunker', token]]) {
