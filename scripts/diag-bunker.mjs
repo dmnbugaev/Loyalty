@@ -62,9 +62,20 @@ const msapp = await sql`
   select key, value from system_settings where key like 'msapp.%' order by key`;
 for (const r of msapp) console.log('MSAPP:', r.key, JSON.stringify(r.value));
 
-// Bonus-flag progress in the Bunker MS account (enable-bunker-bonus run)
-const prog = await ms('/entity/counterparty?filter=bonusProgram=true&limit=3&order=updated,desc');
-console.log('counterparties with bonusProgram=true:', JSON.stringify((prog.rows ?? []).map((x) => ({ name: x.name?.slice(0, 25), upd: (x.updated || '').slice(0, 16) }))), 'metaSize=', prog.meta?.size ?? '?');
+// Who owns the three conflict counterparties (blocks the bunker poller)?
+const OWNERS = [
+  '9f72def6-fa3c-11f1-0a80-02410021311d',
+  '00b3d8d7-faaa-11f1-0a80-034f000826a9',
+  '4fffb7f7-fa2b-11f1-0a80-2150001c2211',
+];
+const owners = await sql`
+  select m.id, m.phone, m.last_name, m.first_name, m.external_refs->>'msCounterpartyId' as primary_cp,
+         m.external_refs->'msAliasCounterpartyIds' as aliases
+  from members m
+  where m.tenant_id = (select id from tenants where slug = 'bunker')
+    and m.external_refs->>'msCounterpartyId' = any(${OWNERS})
+  limit 5`;
+console.log('CONFLICT counterparties current owners:', JSON.stringify(owners));
 
 // The concrete buyer the cashier could not find: 89268873732
 const probe = '89268873732';
