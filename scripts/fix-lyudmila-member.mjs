@@ -50,7 +50,7 @@ const created = await sql.begin(async (tx) => {
   const [member] = await tx`
     insert into members (tenant_id, phone, first_name, status, source, card_number, external_refs)
     values (${tenantId}, ${PHONE}, ${FIRST_NAME}, 'active', 'import_moysklad', ${cardNumber},
-            jsonb_build_object('msCounterpartyId', ${CP_ID}))
+            ${sql.json({ msCounterpartyId: CP_ID })})
     returning id, phone, card_number`;
   const [account] = await tx`
     insert into accounts (member_id, tenant_id, status, balance_points)

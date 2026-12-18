@@ -44,6 +44,11 @@ on:
         required: false
         default: false
         type: boolean
+      assign_buyers:
+        description: Assign buyers to the 4 receipts so the intake accrues them (writes to MS)
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: deploy-production
@@ -123,3 +128,10 @@ jobs:
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
             "cd /var/www/Loyalty && node --env-file=.env scripts/fix-lyudmila-member.mjs --apply"
+
+      - name: Assign buyers to receipts (writes to MS)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.assign_buyers == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/fix-buyer-accruals.mjs && \
+             echo '=== APPLY ===' && node --env-file=.env scripts/fix-buyer-accruals.mjs --apply"
