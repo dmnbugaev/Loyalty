@@ -59,7 +59,7 @@ interface StoreRow {
 export interface CounterpartyRow {
   id: string;
   msId?: string;
-  name?: string;
+  name: string;
   discountCardNumber?: string;
   phone?: string;
 }
@@ -68,7 +68,7 @@ export interface CounterpartyRow {
 export interface CounterpartyCreated {
   id: string;
   msId: string;
-  name?: string;
+  name: string;
   discountCardNumber?: string;
   phone?: string;
 }
@@ -394,12 +394,13 @@ export class LoyaltyApiService {
 
   private toRow(member: MemberRow): CounterpartyRow {
     const refs = (member.externalRefs ?? {}) as Record<string, unknown>;
+    const name = fullNameOf(member) ?? member.phone ?? "Покупатель";
     return {
       id: member.id,
       ...(typeof refs.msCounterpartyId === "string" ? { msId: refs.msCounterpartyId } : {}),
       ...(member.cardNumber !== null ? { discountCardNumber: String(member.cardNumber) } : {}),
       ...(member.phone ? { phone: member.phone } : {}),
-      ...(fullNameOf(member) ? { name: fullNameOf(member)! } : {}),
+      name,
     };
   }
 
