@@ -104,4 +104,24 @@ const ourMembers = await sql`
   where right(m.phone, 10) = '89268873732' limit 5`;
 console.log('LOYA members for the phone:', JSON.stringify(ourMembers));
 
+
+// Bonus programs and cards in the Bunker account (where the cashier panel
+// takes its "bonus" customers from)
+try {
+  const programs = await ms('/entity/bonusprogram');
+  console.log('BONUS PROGRAMS:', JSON.stringify((programs.rows ?? []).map((x) => ({ id: x.id, name: x.name, active: x.active,  }))));
+} catch (e) {
+  console.log('bonusprogram list FAILED:', String(e).slice(0, 150));
+}
+try {
+  const cp = await ms('/entity/counterparty/f49f203d-fab2-11f1-0a80-0539000914c1');
+  console.log('PROHOOK sample raw keys with bonus:', JSON.stringify(Object.keys(cp).filter((k) => k.toLowerCase().includes('bonus'))));
+} catch (e) { console.log('prohook sample failed'); }
+try {
+  const cards = await ms('/entity/bonusprogram/6d8de650-3efb-11f0-0a80-19dc002478e6');
+  console.log('BUNKER PROGRAM 6d8de650:', JSON.stringify({ name: cards.name, active: cards.active, appliedTo: cards.appliedTo ?? null }));
+} catch (e) {
+  console.log('program detail FAILED:', String(e).slice(0, 150));
+}
+
 await sql.end();
