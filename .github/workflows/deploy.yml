@@ -95,3 +95,9 @@ jobs:
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
             "cd /var/www/Loyalty && node --env-file=.env scripts/live-verify-xros.mjs"
+
+      - name: Stroiteley 15 / Lyudmila accrual diagnostics (read-only)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.stroiteley_diag == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/diag-lyudmila-coverage.mjs"
