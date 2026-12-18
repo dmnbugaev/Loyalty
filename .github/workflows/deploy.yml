@@ -60,7 +60,12 @@ on:
         default: false
         type: boolean
       assign_buyers:
-        description: Assign buyers to the 4 receipts so the intake accrues them (writes to MS)
+        description: Assign buyers to the receipts so the intake accrues them (writes to MS)
+        required: false
+        default: false
+        type: boolean
+      enable_prohook_bonus:
+        description: Enable bonus flags on ALL ProHook counterparties (writes, 1-3 hours)
         required: false
         default: false
         type: boolean
@@ -177,3 +182,9 @@ jobs:
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
             "cd /var/www/Loyalty && node --env-file=.env scripts/fix-buyer-accruals.mjs && \
              echo '=== APPLY ===' && node --env-file=.env scripts/fix-buyer-accruals.mjs --apply"
+
+      - name: Enable bonus flags on ProHook counterparties (long, 1-3 hours)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.enable_prohook_bonus == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/enable-prohook-bonus.mjs --apply"
