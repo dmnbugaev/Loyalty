@@ -174,6 +174,8 @@ const historyId = ref<string | null>(null);
 const historyTitle = ref('');
 
 let productSearchTimer: ReturnType<typeof setTimeout> | undefined;
+/** Which picker (trigger/target) currently owns the shared options list. */
+const activePicker = ref<'trigger' | 'target'>('trigger');
 function onProductSearch(source: 'trigger' | 'target'): void {
   clearTimeout(productSearchTimer);
   productSearchTimer = setTimeout(() => void searchProducts(source), 300);
@@ -181,6 +183,7 @@ function onProductSearch(source: 'trigger' | 'target'): void {
 
 /** One shared options list — the picker that typed last owns it. */
 async function searchProducts(source: 'trigger' | 'target'): Promise<void> {
+  activePicker.value = source;
   const query = (source === 'trigger' ? triggerSearch : targetSearch).value
     .trim();
   if (!query) {
@@ -191,7 +194,7 @@ async function searchProducts(source: 'trigger' | 'target'): Promise<void> {
   try {
     productOptions.value = await api.get<CatalogProduct[]>(
       withTenant(
-        `/v1/moysklad/products?search=${encodeURIComponent(query)}&limit=20`,
+        `/v1/moysklad/products?search=${encodeURIComponent(query)}&limit=100`,
       ),
     );
   } catch {
@@ -199,6 +202,21 @@ async function searchProducts(source: 'trigger' | 'target'): Promise<void> {
   } finally {
     productSearching.value = false;
   }
+}
+
+/**
+ * Add a product and keep the options list open: multi-position promos need
+ * several consecutive picks, and closing the list after each one (it only
+ * reopens on a new keystroke) reads as "can't add more than two items".
+ */
+async function chooseProduct(
+  source: 'trigger' | 'target',
+  product: CatalogProduct,
+): Promise<void> {
+  if (source === 'trigger') addTriggerProduct(product);
+  else addTargetProduct(product);
+  activePicker.value = source;
+  await searchProducts(source);
 }
 
 function addTriggerProduct(product: CatalogProduct): void {
@@ -1186,7 +1204,7 @@ const filtered = computed(() =>
             />
           </div>
           <div
-            v-if="productOptions.length > 0"
+            v-if="productOptions.length > 0 && activePicker === 'trigger'"
             class="row-actions"
             style="
               flex-direction: column;
@@ -1205,10 +1223,13 @@ const filtered = computed(() =>
               type="button"
               class="ghost"
               style="text-align: left; padding: 2px 4px"
-              @click="addTriggerProduct(product); productOptions = []"
+              @click="chooseProduct('trigger', product)"
             >
               + {{ product.name }}
             </button>
+            <span v-if="productSearching" class="faint" style="font-size: 11.5px"
+              >поиск…</span
+            >
           </div>
           <div
             v-if="triggerProducts.length > 0"
@@ -1266,7 +1287,7 @@ const filtered = computed(() =>
             />
           </div>
           <div
-            v-if="productOptions.length > 0"
+            v-if="productOptions.length > 0 && activePicker === 'target'"
             class="row-actions"
             style="
               flex-direction: column;
@@ -1285,10 +1306,13 @@ const filtered = computed(() =>
               type="button"
               class="ghost"
               style="text-align: left; padding: 2px 4px"
-              @click="addTargetProduct(product); productOptions = []"
+              @click="chooseProduct('target', product)"
             >
               + {{ product.name }}
             </button>
+            <span v-if="productSearching" class="faint" style="font-size: 11.5px"
+              >поиск…</span
+            >
           </div>
           <div
             v-if="targetProducts.length > 0"
