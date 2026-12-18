@@ -4,6 +4,7 @@ import {
   HttpException,
   HttpStatus,
   Injectable,
+  Logger,
   NotFoundException,
 } from "@nestjs/common";
 import { timingSafeEqual } from "node:crypto";
@@ -20,6 +21,8 @@ import { RateLimitService } from "../auth/rate-limit.service.js";
  */
 @Injectable()
 export class LoyaltyApiGuard implements CanActivate {
+  private readonly logger = new Logger(LoyaltyApiGuard.name);
+
   constructor(private readonly rate: RateLimitService) {}
 
   canActivate(context: ExecutionContext): boolean {
@@ -32,17 +35,26 @@ export class LoyaltyApiGuard implements CanActivate {
     const tenantSlug = request.params?.tenant;
     const presented = request.headers?.["lognex-discount-api-auth-token"];
     if (typeof presented !== "string" || typeof tenantSlug !== "string" || tenantSlug === "") {
+      // POS misconfiguration shows up at the cashier as "ничего не найдено":
+      // log the source so the till can be fixed without guessing.
+      this.logger.warn(
+        `POS auth reject (no token): ${request.method} ${request.originalUrl} from ${request.ip}`,
+      );
       throw new HttpException("Unauthorized", HttpStatus.UNAUTHORIZED);
     }
     const name = `LOYALTY_API_KEY_${tenantSlug.toUpperCase().replace(/-/g, "_")}`;
     const expected = process.env[name];
     if (!expected) {
+      this.logger.warn(`POS auth reject (unknown network ${tenantSlug}): ${request.method} ${request.originalUrl} from ${request.ip}`);
       throw new NotFoundException("Unknown network");
     }
     const a = Buffer.from(presented);
     const b = Buffer.from(expected);
     const same = a.length === b.length && timingSafeEqual(a, b);
     if (!same) {
+      this.logger.warn(
+        `POS auth reject (bad token, len ${presented.length}): ${request.method} ${request.originalUrl} from ${request.ip}`,
+      );
       throw new HttpException("Unauthorized", HttpStatus.UNAUTHORIZED);
     }
     request.loyaltyTenantSlug = tenantSlug;
