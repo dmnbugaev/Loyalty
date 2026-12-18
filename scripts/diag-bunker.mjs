@@ -80,12 +80,22 @@ console.log('CONFLICT counterparties current owners:', JSON.stringify(owners));
 // The concrete buyer the cashier could not find: 89268873732
 const probe = '89268873732';
 for (const [label, tok] of [['prohook', process.env.MOYSKLAD_TOKEN_PROHOOK], ['bunker', token]]) {
-  const r = await fetch(`${base}/entity/counterparty?filter=${encodeURIComponent(`phone=${probe}`)}&limit=5`, {
-    headers: { Authorization: `Bearer ${tok}`, Accept: 'application/json;charset=utf-8' },
-  });
-  const body = await r.json();
-  console.log(`counterparty search ${probe} @${label}:`, JSON.stringify((body.rows ?? []).map((x) => ({ id: x.id, name: x.name, phone: x.phone, bonus: x.bonusProgram === true }))));
+  try {
+    const r = await fetch(`${base}/entity/counterparty?filter=${encodeURIComponent(`phone=${probe}`)}&limit=5`, {
+      headers: { Authorization: `Bearer ${tok}`, Accept: 'application/json;charset=utf-8' },
+    });
+    const body = await r.json();
+    console.log(`counterparty search ${probe} @${label}: HTTP ${r.status}`, JSON.stringify((body.rows ?? []).map((x) => ({ id: x.id, name: x.name, phone: x.phone, bonus: x.bonusProgram === true }))));
+  } catch (error) {
+    console.log(`counterparty search ${probe} @${label}: FAILED ${String(error).slice(0, 150)}`);
+  }
   await sleep(400);
+}
+// Raw field dump: does the MS API expose bonusProgram on a counterparty at all?
+const sample = await ms('/entity/counterparty?limit=1&order=updated,desc');
+if ((sample.rows ?? []).length > 0) {
+  const raw = sample.rows[0];
+  console.log('RAW counterparty fields:', JSON.stringify({ name: raw.name, phone: raw.phone, bonusProgram: raw.bonusProgram, hasBonusKey: 'bonusProgram' in raw }));
 }
 const ourMembers = await sql`
   select t.slug, m.id, m.phone, m.card_number, a.balance_points
