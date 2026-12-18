@@ -1209,7 +1209,7 @@ const filtered = computed(() =>
             style="
               flex-direction: column;
               align-items: flex-start;
-              max-height: 150px;
+              max-height: 220px;
               overflow: auto;
               margin-top: 6px;
               border: 1px solid var(--border);
@@ -1292,7 +1292,7 @@ const filtered = computed(() =>
             style="
               flex-direction: column;
               align-items: flex-start;
-              max-height: 150px;
+              max-height: 220px;
               overflow: auto;
               margin-top: 6px;
               border: 1px solid var(--border);
