@@ -140,8 +140,7 @@ jobs:
             "cd /var/www/Loyalty && node --env-file=.env scripts/fix-bunker-aliases.mjs --apply && \
              cp .env .env.bak-\$(date +%s) && \
              sed -i 's/^MOYSKLAD_BALANCE_PUSH_TENANTS=.*/MOYSKLAD_BALANCE_PUSH_TENANTS=prohook,bunker/' .env && \
-             grep '^MOYSKLAD_BALANCE_PUSH_TENANTS' .env && \
-             systemctl restart loyalty.service && sleep 20 && curl -s -o /dev/null -w 'health: %{http_code}\n' http://127.0.0.1:3100/health"
+             grep '^MOYSKLAD_BALANCE_PUSH_TENANTS' .env"
 
       - name: Enable Bunker bonus flags on all counterparties (long, ~20 min)
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.bunker_fix == 'true'
