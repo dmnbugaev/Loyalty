@@ -32,7 +32,7 @@ export type PromotionListItem = PromotionRow & {
   ruleType: string | null;
 };
 export const SLOT_SETTINGS_KEY = 'promotions.max_active';
-const SLOT_DEFAULT = 20;
+const SLOT_DEFAULT = 50;
 const SYSTEM_ACTOR: AuditActor = { system: true };
 
 const TRANSITIONS: Record<PromotionStatus, PromotionStatus[]> = {
@@ -72,7 +72,13 @@ export class PromotionsService implements OnModuleInit {
         value: { maxActive: SLOT_DEFAULT },
         description: 'Одновременный лимит активных акций на платформе',
       })
-      .onConflictDoNothing();
+      // Апсерт (а не только конфликт-игнор): если лимит в строке уже был
+      // повышен/понижен вручную, при каждом старте выравниваем его на
+      // актуальный дефолт релиза (50 с 18.12).
+      .onConflictDoUpdate({
+        target: systemSettings.key,
+        set: { value: { maxActive: SLOT_DEFAULT } },
+      });
   }
 
   async maxActiveSlots(): Promise<number> {

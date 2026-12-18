@@ -67,7 +67,7 @@ describe('Slot limit concurrency (BE-13) (e2e)', () => {
 
   afterAll(async () => {
     const restore = postgres(process.env.DATABASE_URL!, { max: 1 });
-    await restore`update system_settings set value = '{"maxActive": 20}'::jsonb where key = 'promotions.max_active'`;
+    await restore`update system_settings set value = '{"maxActive": 50}'::jsonb where key = 'promotions.max_active'`;
     await restore.end();
   });
 

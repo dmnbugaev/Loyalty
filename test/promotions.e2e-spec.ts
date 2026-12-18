@@ -221,7 +221,7 @@ describe('Promotions: 20 slots, lifecycle, accrual override (e2e)', () => {
         .expect(409);
     } finally {
       const restore = postgres(process.env.DATABASE_URL!, { max: 1 });
-      await restore`update system_settings set value = '{"maxActive": 20}'::jsonb where key = 'promotions.max_active'`;
+      await restore`update system_settings set value = '{"maxActive": 50}'::jsonb where key = 'promotions.max_active'`;
       await restore.end();
     }
   });
