@@ -21,11 +21,16 @@ jobs:
           printf '%s\n' "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > "$HOME/.ssh/known_hosts"
           printf '%s\n' "${{ secrets.DEPLOY_KEY }}" > "$HOME/.ssh/deploy_key"
           chmod 600 "$HOME/.ssh/deploy_key"
+      - name: Upload tail pass script (server files update only on deploys)
+        if: github.event.inputs.prohook_flags_tail == 'true'
+        run: |
+          scp -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes -P 22222 \
+            scripts/enable-prohook-bonus-tail.mjs admin@5.63.158.22:/tmp/
       - name: ProHook bonus-flags tail pass (walks the range from the end)
         if: github.event.inputs.prohook_flags_tail == 'true'
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
-            "cd /var/www/Loyalty && node --env-file=.env scripts/enable-prohook-bonus-tail.mjs --apply"
+            "cd /var/www/Loyalty && node --env-file=.env /tmp/enable-prohook-bonus-tail.mjs --apply"
       - name: Balances of the two buyers from the POS screenshots
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
