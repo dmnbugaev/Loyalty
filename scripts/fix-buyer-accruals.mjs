@@ -66,6 +66,7 @@ for (const target of TARGETS) {
     where m.tenant_id = (select id from tenants where slug = 'prohook')
       and right(m.phone, 10) = ${target.phone.slice(-10)}
     limit 1`;
+  let msId = member[0]?.external_refs?.msCounterpartyId ?? null;
   if (member.length === 0) {
     // No member: register one (phone only — the buyer's name is unknown),
     // plus the MoySklad counterparty with the bonus flag; the intake links
@@ -108,10 +109,8 @@ for (const target of TARGETS) {
     msId = cpId;
   } else {
     const m = member[0];
+    console.log(`  MEMBER: card=${m.card_number} balance=${m.balance_points} name=${m.first_name || ''} ${m.last_name || ''} msId=${msId ?? 'NONE'}`);
   }
-  const m = member[0] ?? { external_refs: { msCounterpartyId: msId }, card_number: null, balance_points: 0, first_name: null, last_name: null, phone };
-  msId = m.external_refs?.msCounterpartyId ?? msId;
-  console.log(`  MEMBER: card=${m.card_number} balance=${m.balance_points} name=${m.first_name || ''} ${m.last_name || ''} msId=${msId ?? 'NONE'}`);
 
   const doc = byName.get(target.receiptName);
   if (!doc) {
