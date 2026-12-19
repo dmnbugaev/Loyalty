@@ -245,6 +245,17 @@ describe('MoySklad automatic receipt discounts (e2e, ADR 0016)', () => {
     return created.body.id as string;
   }
 
+  /**
+   * Fresh naive MoySklad moment (1 minute ago). The anti-phantom guard
+   * (2026-12-17 incident) never patches receipts older than 30 minutes, so
+   * discount fixtures must carry recent sale moments.
+   */
+  function freshMoment(): string {
+    const d = new Date(Date.now() - 60_000);
+    const pad = (value: number): string => String(value).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
   function putSale(
     saleId: string,
     cpId: string,
@@ -257,7 +268,7 @@ describe('MoySklad automatic receipt discounts (e2e, ADR 0016)', () => {
     entityStore.set(`retaildemand/${saleId}`, {
       id: saleId,
       name: '0001',
-      moment: '2026-12-04 12:00:00',
+      moment: freshMoment(),
       sum: effective,
       agent: { meta: { href: href('counterparty', cpId) } },
       store: { meta: { href: href('store', storeUuid) } },
@@ -377,7 +388,7 @@ describe('MoySklad automatic receipt discounts (e2e, ADR 0016)', () => {
     entityStore.set(`retaildemand/${saleId}`, {
       id: saleId,
       name: '0009',
-      moment: '2026-12-16 12:00:00',
+      moment: freshMoment(),
       sum: 30_000,
       agent: { meta: { href: href('counterparty', cpId) } },
       store: { meta: { href: href('store', storeUuid) } },
@@ -543,7 +554,12 @@ describe('MoySklad automatic receipt discounts (e2e, ADR 0016)', () => {
     expect(positionPuts).toHaveLength(0);
   });
 
-  it('applies a discount using the sale moment when processing happens later', async () => {
+  it('never patches a receipt older than the retro window even inside its promotion window', async () => {
+    // The 2026-12-17 phantom-discount incident policy: a receipt older than
+    // 30 minutes is charged in full at the till — patching it afterwards
+    // would silently understate MoySklad revenue. The receipt below sits
+    // inside the promotion window, but the guard still refuses the patch and
+    // the accrual follows the full (un-discounted) sum.
     const cpId = '11111111-1111-7000-8000-111111111111';
     const storeUuid = '33333333-3333-7000-8000-333333333333';
     const saleId = '44444444-4444-7000-8000-444444444448';
@@ -566,16 +582,19 @@ describe('MoySklad automatic receipt discounts (e2e, ADR 0016)', () => {
       .send({ status: 'active' })
       .expect(200);
     putSale(saleId, cpId, storeUuid, positionId, 100_000);
+    // 7 days ago: inside the promotion window, far outside the retro window.
+    const old = new Date(Date.now() - 7 * 24 * 3600 * 1000);
+    const pad = (value: number): string => String(value).padStart(2, '0');
     const doc = entityStore.get(`retaildemand/${saleId}`)!;
-    doc.moment = '2026-12-07 12:00:00';
+    doc.moment = `${old.getFullYear()}-${pad(old.getMonth() + 1)}-${pad(old.getDate())} ${pad(old.getHours())}:${pad(old.getMinutes())}:00`;
 
     const sale = await request(app.getHttpServer())
       .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
       .send(notify('retaildemand', saleId))
       .expect(200);
-    expect(sale.body.details[0]).toContain('accrued 45');
-    expect(positionPuts).toHaveLength(1);
-    expect(positionPuts[0].body.discount).toBe(10);
+    // Accrual on the FULL 1000 ₽ at the base 5% — no discount landed.
+    expect(sale.body.details[0]).toContain('accrued 50');
+    expect(positionPuts).toHaveLength(0);
   });
 
   it('retries a failed discount without accruing until the price is corrected', async () => {

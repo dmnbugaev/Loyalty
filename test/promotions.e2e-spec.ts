@@ -134,6 +134,12 @@ describe('Promotions: 20 slots, lifecycle, accrual override (e2e)', () => {
   });
 
   it('platform-wide slot limit of 20 active promotions is enforced', async () => {
+    // The default was raised to 50 (18.12); pin the setting to keep testing
+    // the limit mechanics at a small number.
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    await client`update system_settings set value = '{"maxActive": 20}'::jsonb where key = 'promotions.max_active'`;
+    await client.end();
+
     const created: string[] = [];
     for (let i = 0; i < 20; i += 1) {
       const response = await request(app.getHttpServer())

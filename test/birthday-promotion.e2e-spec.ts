@@ -72,10 +72,15 @@ async function seedMember(
 }
 
 function seedSale(saleId: string, amountMinor: number): void {
+  // Today at noon: the birthday condition matches the sale's month/day in
+  // the network timezone, so the fixture must carry the current date (and
+  // noon keeps the calendar date stable across timezone parsing).
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Moscow" })
+    .format(new Date());
   entityStore.set(`retaildemand/${saleId}`, {
     id: saleId,
     name: "0042",
-    moment: "2026-12-17 12:00:00",
+    moment: `${today} 12:00:00`,
     sum: amountMinor,
     agent: { meta: { href: `https://api.moysklad.ru/api/remap/1.2/entity/counterparty/${CP_LINKED}` } },
     store: { meta: { href: `https://api.moysklad.ru/api/remap/1.2/entity/store/${STORE_UUID}` } },
@@ -138,6 +143,9 @@ describe("Birthday promotion condition (e2e)", () => {
       .set("Authorization", `Bearer ${adminToken}`)
       .send({
         title: "Баллы в день рождения",
+        // Явный старт в прошлом: активация без даты ставит startsAt = сейчас,
+        // а фикстура чека датирована сегодняшним полуднем.
+        startsAt: "2026-12-01T00:00:00Z",
         rules: [{ ruleType: "accrual_fixed", parameters: { points: 100 } }],
         conditions: { birthday: true },
       })
@@ -150,8 +158,9 @@ describe("Birthday promotion condition (e2e)", () => {
   });
 
   it("a member whose birthday is today gets the birthday points", async () => {
-    // Дата рождения = день продажи из moment документа (17.12 в fixture).
-    const birth = "2026-12-17";
+    // Дата рождения = день продажи из moment документа (сегодня в fixture).
+    const birth = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Moscow" })
+      .format(new Date());
     await seedMember(bunkerId, "79000000021", birth);
     seedSale(SALE_ID, 100_000);
 

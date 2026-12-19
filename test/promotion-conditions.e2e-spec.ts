@@ -210,6 +210,16 @@ describe('Promotion receipt conditions and limits (e2e, ADR 0023)', () => {
   }
 
   /** Sale with two positions: `qtyA` of cartridge A, `qtyB` of cartridge B. */
+  /**
+   * Fresh naive MoySklad moment (1 minute ago). The anti-phantom guard
+   * (2026-12-17 incident) never patches receipts older than 30 minutes.
+   */
+  function freshMoment(): string {
+    const d = new Date(Date.now() - 60_000);
+    const pad = (value: number): string => String(value).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
   function putSale(
     saleId: string,
     cpId: string,
@@ -345,7 +355,7 @@ describe('Promotion receipt conditions and limits (e2e, ADR 0023)', () => {
     });
 
     // 2 pcs of cartridge A: the trigger matches, A loses 50 ₽, B is untouched.
-    putSale('44444444-4444-7000-8000-444444444444', cpId, '2026-12-09 12:00:00', 2, 1);
+    putSale('44444444-4444-7000-8000-444444444444', cpId, freshMoment(), 2, 1);
     await request(app.getHttpServer())
       .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
       .send(notify('retaildemand', '44444444-4444-7000-8000-444444444444'))
@@ -358,7 +368,7 @@ describe('Promotion receipt conditions and limits (e2e, ADR 0023)', () => {
     });
 
     // 1 + 1 of two different SKUs: no trigger, no discount.
-    putSale('44444444-4444-7000-8000-444444444445', cpId, '2026-12-09 13:00:00', 1, 1);
+    putSale('44444444-4444-7000-8000-444444444445', cpId, freshMoment(), 1, 1);
     await request(app.getHttpServer())
       .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
       .send(notify('retaildemand', '44444444-4444-7000-8000-444444444445'))
