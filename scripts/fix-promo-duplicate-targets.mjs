@@ -51,13 +51,14 @@ for (const [key, list] of groups) {
   if (!apply) continue;
   for (const d of drop) {
     await sql.begin(async (tx) => {
+      const [tenantRow] = await tx`select id from tenants where slug = ${d.slug}`;
       await tx`
         update promotions set status = 'archived', updated_at = now()
         where id = ${d.id}`;
       await tx`
         insert into audit_logs (tenant_id, actor_type, action, entity_type, entity_id, details, event_key)
         values (
-          ${d.slug === 'prohook' ? (await tx`select id from tenants where slug = 'prohook'`).id : (await tx`select id from tenants where slug = 'bunker'`).id},
+          ${tenantRow.id},
           'system',
           'promotion.status_changed',
           'promotion',
