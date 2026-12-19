@@ -69,6 +69,11 @@ on:
         required: false
         default: false
         type: boolean
+      cash_loyalty_diag:
+        description: Cash-register + promotions diagnostics 16-19.12 (read-only)
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: deploy-production
@@ -194,3 +199,9 @@ jobs:
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
             "cd /var/www/Loyalty && node --env-file=.env scripts/enable-prohook-bonus-tail.mjs --apply"
+
+      - name: Cash-register + promotions diagnostics (read-only)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.cash_loyalty_diag == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/diag-cash-loyalty-2026-12-20.mjs"
