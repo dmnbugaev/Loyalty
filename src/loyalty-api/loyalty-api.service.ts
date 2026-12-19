@@ -21,6 +21,7 @@ import {
   lockMsCounterpartyTx,
   linkMsCounterpartyAutoTx,
 } from "../imports/ms-counterparty-link.js";
+import { claimReturnCompensation } from "../imports/return-compensation-claim.js";
 import { MAX_REDEMPTION_POINTS_PER_CHECK, minPriceCapPoints, type BasketLine, type RedemptionCapParams } from "../ledger/rules-engine.js";
 import { LedgerService } from "../ledger/ledger.service.js";
 import { VerificationService } from "../verification/verification.service.js";
@@ -1152,12 +1153,36 @@ export class LoyaltyApiService {
       });
       return;
     }
-    const refund = await this.ledger.refundPurchase(purchaseId, {
-      employeeId: null,
-      amountMinor: moneyMinor,
-      reason: `MoySklad return ${returnId}`,
-      source: "admin_panel",
-    });
+    // The legacy webhook intake also sees this return (partially cut-over
+    // networks keep it alive): whoever claims the return id first owns the
+    // compensation, the loser skips — a double refund would reverse the
+    // member's points twice.
+    if (!(await claimReturnCompensation(this.db, tenant.id, returnId, "loyaltyapi"))) {
+      this.logger.log(
+        `return ${tenant.slug}: ${returnId} already claimed by the legacy webhook intake — skipping`,
+      );
+      return;
+    }
+    let refund: Awaited<ReturnType<typeof this.ledger.refundPurchase>>;
+    try {
+      refund = await this.ledger.refundPurchase(purchaseId, {
+        employeeId: null,
+        amountMinor: moneyMinor,
+        reason: `MoySklad return ${returnId}`,
+        source: "admin_panel",
+      });
+    } catch (error) {
+      // The POS (or MoySklad's retry) replays the same return after a fully
+      // applied compensation: answer success — the ledger is already right.
+      const message = error instanceof Error ? error.message : "unknown";
+      if (/уже полностью возвращён|можно вернуть ещё/i.test(message)) {
+        this.logger.log(
+          `return ${tenant.slug}: ${returnId} replay after full refund — ok`,
+        );
+        return;
+      }
+      throw error;
+    }
     // Same trail as the webhook intake: every compensated return must be
     // findable in audit_logs (the ledger reason alone cost an investigation
     // on 2026-12-18 — a POS-side receipt mismatch traced back to this path).

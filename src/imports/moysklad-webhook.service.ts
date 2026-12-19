@@ -37,6 +37,7 @@ import { OutboxService } from '../outbox/outbox.service.js';
 import {
   linkMsCounterpartyAutoTx,
 } from './ms-counterparty-link.js';
+import { claimReturnCompensation } from './return-compensation-claim.js';
 import {
   counterpartyPhoneDigits,
   MoySkladClient,
@@ -497,6 +498,17 @@ export class MoyskladWebhookService implements OnModuleInit {
     }
     const purchase = applicable[0]!;
     const refundAmount = sum;
+
+    // The POS may be finalizing the same return through the LoyaltyAPI
+    // endpoint right now: whoever claims the return id first compensates,
+    // the loser skips — otherwise points would reverse twice (and this
+    // legacy matcher can even pick a different old receipt of the same
+    // exact sum).
+    if (
+      !(await claimReturnCompensation(this.db, tenant.id, returnId, 'legacy_webhook'))
+    ) {
+      return 'skipped (return already claimed by the LoyaltyAPI endpoint)';
+    }
 
     try {
       const refund = await this.ledger.refundPurchase(purchase.id, {

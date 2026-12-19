@@ -97,6 +97,11 @@ on:
         required: false
         default: false
         type: boolean
+      bunker_returns_diag:
+        description: Bunker returns + POS pilot diagnostics (read-only)
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: deploy-production
@@ -258,3 +263,9 @@ jobs:
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
             "journalctl -u loyalty -n 400 --no-pager | grep -aE 'ACC-DIAG|ms-loyalty|Lognex-Discount|recalc|retaildemand' | tail -60 || tail -60 /var/log/loyalty/*.log 2>/dev/null || echo 'no journal access'"
+
+      - name: Bunker returns + POS pilot diagnostics (read-only)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.bunker_returns_diag == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/diag-bunker-returns-2026-12-20.mjs"
