@@ -19,8 +19,13 @@ import postgres from 'postgres';
 
 const MS_BASE = 'https://api.moysklad.ru/api/remap/1.2';
 const slugTokenEnv = { prohook: 'MOYSKLAD_TOKEN_PROHOOK', bunker: 'MOYSKLAD_TOKEN_BUNKER' };
-const FROM = '2026-12-16 00:00:00+03';
-const TO = '2026-12-20 00:00:00+03';
+// MoySklad filter datetimes are naive Moscow time (account timezone); a `+03`
+// suffix is mangled by URL decoding (plus -> space), so keep MS filters naive.
+const FROM_MS = '2026-12-16 00:00:00';
+const TO_MS = '2026-12-20 00:00:00';
+// Postgres parameters accept the explicit offset fine.
+const FROM = `${FROM_MS}+03`;
+const TO = `${TO_MS}+03`;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -65,7 +70,7 @@ try {
   for (const tenant of tenants) {
     const slug = tenant.slug;
     console.log(`\n===== ${slug}: receipts vs purchases 16-19.12 =====`);
-    const demands = await msList(slug, 'retaildemand', `filter=moment>=${FROM};moment<=${TO}`);
+    const demands = await msList(slug, 'retaildemand', `filter=moment>=${FROM_MS};moment<=${TO_MS}`);
     const receipts = new Map();
     for (const d of demands) {
       const storeMsId = d.store?.meta?.href?.split('/').pop() ?? '?';
