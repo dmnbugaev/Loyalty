@@ -12,6 +12,7 @@ import {
   ValidateNested,
 } from "class-validator";
 import { Type } from "class-transformer";
+import { MAX_REDEMPTION_POINTS_PER_CHECK } from "../rules-engine.js";
 
 export class AccrualDto {
   @IsOptional()
@@ -153,6 +154,7 @@ export class RedemptionDto {
 
   @IsInt()
   @Min(1)
+  @Max(MAX_REDEMPTION_POINTS_PER_CHECK)
   pointsRequested!: number;
 
   /**

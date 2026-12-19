@@ -3,6 +3,12 @@
  * (ADR 0005 — no floating point anywhere near balances).
  */
 
+/** Business guardrail: the program cashback may never exceed 30%. */
+export const MAX_CASHBACK_PERCENT = 30;
+
+/** Business guardrail: at most 5000 points may be burned per single receipt. */
+export const MAX_REDEMPTION_POINTS_PER_CHECK = 5000;
+
 export interface AccrualParams {
   ruleType: 'accrual_percent';
   /** Percent of the purchase amount, integer 0..100. */
@@ -151,6 +157,7 @@ export type RedemptionLimitViolation =
   | 'over_purchase_share'
   | 'over_purchase_cap'
   | 'over_balance'
+  | 'over_hard_cap'
   | 'below_min_price';
 
 /** A basket line as entered by the cashier for a redemption. */
@@ -196,6 +203,8 @@ export function checkRedemptionLimits(input: {
 }): RedemptionLimitViolation | null {
   const { pointsRequested, balance } = input;
   if (pointsRequested > balance) return 'over_balance';
+  // System-wide ceiling — holds regardless of the configured redemption rule.
+  if (pointsRequested > MAX_REDEMPTION_POINTS_PER_CHECK) return 'over_hard_cap';
   if (input.minPriceCap !== undefined && input.minPriceCap !== null) {
     if (pointsRequested > input.minPriceCap) return 'below_min_price';
   }
@@ -226,7 +235,8 @@ export function checkRedemptionLimits(input: {
 
 /**
  * Personal cashback percent for a calendar month: basePercent plus
- * stepPercent per full step of the money-paid spend. Integer math only.
+ * stepPercent per full step of the money-paid spend. Integer math only,
+ * capped by the system-wide MAX_CASHBACK_PERCENT ceiling.
  */
 export function computeCashbackPercent(
   spendMinor: bigint | number,
@@ -241,7 +251,12 @@ export function computeCashbackPercent(
   let percent = params.basePercent + Number(steps) * params.stepPercent;
   if (params.maxPercent !== undefined)
     percent = Math.min(percent, params.maxPercent);
-  return Math.max(0, Math.min(100, percent));
+  return clampCashbackPercent(percent);
+}
+
+/** Applies the system-wide cashback ceiling to any configured percent. */
+export function clampCashbackPercent(percent: number): number {
+  return Math.max(0, Math.min(MAX_CASHBACK_PERCENT, percent));
 }
 
 /** Highest tier whose threshold the monthly spend has reached. */
@@ -264,7 +279,8 @@ export function tierFromSpend(
 
 /**
  * Progress (0..1) towards the next +stepPercent, for the client-facing
- * progress bar. Null when the percent is already capped — nothing to grow to.
+ * progress bar. Null when the percent is already capped (by the rule's
+ * maxPercent or the system-wide ceiling) — nothing to grow to.
  */
 export function cashbackStepProgress(
   spendMinor: bigint | number,
@@ -275,9 +291,10 @@ export function cashbackStepProgress(
       ? spendMinor
       : BigInt(Math.max(0, spendMinor));
   const step = BigInt(Math.max(1, params.stepMinor));
+  const percent = computeCashbackPercent(spend, params);
   if (
-    params.maxPercent !== undefined &&
-    computeCashbackPercent(spend, params) >= params.maxPercent
+    (params.maxPercent !== undefined && percent >= params.maxPercent) ||
+    percent >= MAX_CASHBACK_PERCENT
   ) {
     return null;
   }

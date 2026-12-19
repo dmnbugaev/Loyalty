@@ -1,6 +1,9 @@
 import {
+  MAX_CASHBACK_PERCENT,
+  MAX_REDEMPTION_POINTS_PER_CHECK,
   cashbackStepProgress,
   checkRedemptionLimits,
+  clampCashbackPercent,
   computeAccrualPoints,
   computeCashbackPercent,
   minPriceCapPoints,
@@ -110,6 +113,32 @@ describe('rules engine (pure math)', () => {
     ).toBe('over_balance');
   });
 
+  it('hard cap: at most 5000 points per receipt, regardless of the rule', () => {
+    expect(
+      checkRedemptionLimits({
+        pointsRequested: MAX_REDEMPTION_POINTS_PER_CHECK,
+        purchaseAmountMinor: 10_000_000n,
+        balance: MAX_REDEMPTION_POINTS_PER_CHECK,
+      }),
+    ).toBeNull();
+    expect(
+      checkRedemptionLimits({
+        pointsRequested: MAX_REDEMPTION_POINTS_PER_CHECK + 1,
+        purchaseAmountMinor: 10_000_000n,
+        balance: 100_000,
+      }),
+    ).toBe('over_hard_cap');
+    // The ceiling wins even when a generous redemption rule would allow more.
+    expect(
+      checkRedemptionLimits({
+        pointsRequested: MAX_REDEMPTION_POINTS_PER_CHECK + 1,
+        purchaseAmountMinor: 10_000_000n,
+        balance: 100_000,
+        params: { ruleType: 'redemption_cap', maxPercentOfPurchase: 100 },
+      }),
+    ).toBe('over_hard_cap');
+  });
+
   it('minimum-price cap: only the headroom above minPrice may be spent', () => {
     // Juice: 550 ₽ with a 500 ₽ minimum → 50 points of headroom, ×2 units.
     const cap = minPriceCapPoints(
@@ -198,6 +227,23 @@ describe('tiered cashback (Loya)', () => {
     expect(
       cashbackStepProgress(599_999n, { ...loyaParams, maxPercent: 5 }),
     ).not.toBeNull();
+  });
+
+  it('cashback percent never exceeds the 30% system ceiling', () => {
+    // 3% base + 27 full steps = 30%: exactly at the ceiling…
+    expect(computeCashbackPercent(8_100_000n, loyaParams)).toBe(30);
+    // …28 steps would make 31% — clamped back to 30.
+    expect(computeCashbackPercent(8_400_000n, loyaParams)).toBe(
+      MAX_CASHBACK_PERCENT,
+    );
+    expect(computeCashbackPercent(100_000_000n, loyaParams)).toBe(
+      MAX_CASHBACK_PERCENT,
+    );
+    // Progress stops promising growth once the ceiling is reached.
+    expect(cashbackStepProgress(8_400_000n, loyaParams)).toBeNull();
+    expect(clampCashbackPercent(45)).toBe(MAX_CASHBACK_PERCENT);
+    expect(clampCashbackPercent(-5)).toBe(0);
+    expect(clampCashbackPercent(10)).toBe(10);
   });
 
   it('rejects invalid persisted accrual percents instead of clamping or throwing RangeError', () => {

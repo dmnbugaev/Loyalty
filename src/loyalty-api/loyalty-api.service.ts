@@ -20,7 +20,7 @@ import {
   lockMsCounterpartyTx,
   linkMsCounterpartyAutoTx,
 } from "../imports/ms-counterparty-link.js";
-import { minPriceCapPoints, type BasketLine, type RedemptionCapParams } from "../ledger/rules-engine.js";
+import { MAX_REDEMPTION_POINTS_PER_CHECK, minPriceCapPoints, type BasketLine, type RedemptionCapParams } from "../ledger/rules-engine.js";
 import { LedgerService } from "../ledger/ledger.service.js";
 import { VerificationService } from "../verification/verification.service.js";
 import {
@@ -625,6 +625,8 @@ export class LoyaltyApiService {
       if (params?.maxPointsPerPurchase !== undefined) {
         candidate = Math.min(candidate, params.maxPointsPerPurchase);
       }
+      // System-wide per-receipt ceiling — holds even with no redemption rule.
+      candidate = Math.min(candidate, MAX_REDEMPTION_POINTS_PER_CHECK);
       spendPoints = Math.max(0, Math.min(candidate, preferred ?? candidate));
     }
 
@@ -885,7 +887,7 @@ export class LoyaltyApiService {
     // at the balance), so the ledger matches what the buyer actually paid.
     // Opt-out: LOYALTY_API_MANUAL_REDEMPTION=false.
     if (spendPoints === 0 && redemptionRequestId === null && manualRedemptionEnabled()) {
-      const manualPoints = await this.manualRedemptionPoints(
+      let manualPoints = await this.manualRedemptionPoints(
         tenant,
         member.account.balancePoints,
         positions,
@@ -894,6 +896,7 @@ export class LoyaltyApiService {
         purchasedAt ?? new Date(),
         store.id,
       );
+      manualPoints = Math.min(manualPoints, MAX_REDEMPTION_POINTS_PER_CHECK);
       if (manualPoints > 0) {
         const shell = await this.ledger.createRedemption({
           tenantId: tenant.id,

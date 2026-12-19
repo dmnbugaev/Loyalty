@@ -2,6 +2,7 @@ import { BadRequestException, Inject, Injectable, NotFoundException } from "@nes
 import { desc, eq } from "drizzle-orm";
 import { DB, type Db } from "../database/database.module.js";
 import { loyaltyRules } from "../database/schema.js";
+import { MAX_CASHBACK_PERCENT, MAX_REDEMPTION_POINTS_PER_CHECK } from "./rules-engine.js";
 import type {
   CreateLoyaltyRuleDto,
   RuleType,
@@ -78,8 +79,10 @@ export class LoyaltyRulesService {
 
     if (ruleType === "accrual_percent") {
       const percent = int(params.percent);
-      if (percent === undefined || percent < 0 || percent > 100) {
-        throw new BadRequestException("accrual_percent requires integer percent 0..100");
+      if (percent === undefined || percent < 0 || percent > MAX_CASHBACK_PERCENT) {
+        throw new BadRequestException(
+          `accrual_percent requires integer percent 0..${MAX_CASHBACK_PERCENT}`,
+        );
       }
       if (
         params.rounding !== undefined &&
@@ -97,8 +100,10 @@ export class LoyaltyRulesService {
 
     if (ruleType === "tiered_cashback") {
       const base = int(params.basePercent);
-      if (base === undefined || base < 0 || base > 100) {
-        throw new BadRequestException("tiered_cashback requires integer basePercent 0..100");
+      if (base === undefined || base < 0 || base > MAX_CASHBACK_PERCENT) {
+        throw new BadRequestException(
+          `tiered_cashback requires integer basePercent 0..${MAX_CASHBACK_PERCENT}`,
+        );
       }
       const step = int(params.stepMinor);
       if (step === undefined || step < 1) {
@@ -110,9 +115,13 @@ export class LoyaltyRulesService {
       }
       if (
         params.maxPercent !== undefined &&
-        (int(params.maxPercent) === undefined || int(params.maxPercent)! < base || int(params.maxPercent)! > 100)
+        (int(params.maxPercent) === undefined ||
+          int(params.maxPercent)! < base ||
+          int(params.maxPercent)! > MAX_CASHBACK_PERCENT)
       ) {
-        throw new BadRequestException("maxPercent must be an integer between basePercent and 100");
+        throw new BadRequestException(
+          `maxPercent must be an integer between basePercent and ${MAX_CASHBACK_PERCENT}`,
+        );
       }
       if (
         params.rounding !== undefined &&
@@ -163,8 +172,10 @@ export class LoyaltyRulesService {
         throw new BadRequestException("maxPercentOfPurchase must be 1..100");
       }
       const cap = int(params.maxPointsPerPurchase);
-      if (cap !== undefined && cap < 1) {
-        throw new BadRequestException("maxPointsPerPurchase must be >= 1");
+      if (cap !== undefined && (cap < 1 || cap > MAX_REDEMPTION_POINTS_PER_CHECK)) {
+        throw new BadRequestException(
+          `maxPointsPerPurchase must be 1..${MAX_REDEMPTION_POINTS_PER_CHECK}`,
+        );
       }
       return;
     }

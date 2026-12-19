@@ -53,6 +53,7 @@ import {
 } from '../promotions/promotion-conditions.js';
 import {
   checkRedemptionLimits,
+  clampCashbackPercent,
   computeAccrualPoints,
   computeCashbackPercent,
   isValidAccrualFixedParams,
@@ -436,10 +437,11 @@ export class LedgerService {
         });
         cashbackSnapshot.cashbackPercent = percent;
       } else {
-        points = computeAccrualPoints(
-          input.amountMinor,
-          rule.parameters as AccrualParams,
-        );
+        const params = rule.parameters as AccrualParams;
+        points = computeAccrualPoints(input.amountMinor, {
+          ...params,
+          percent: clampCashbackPercent(params.percent),
+        });
       }
 
       // A purchase row backs every refundable sale: receipt-numbered ones
@@ -684,14 +686,18 @@ export class LedgerService {
         };
       }
       const params = rule.parameters as AccrualParams;
-      const points = computeAccrualPoints(input.amountMinor, params);
+      const percent = clampCashbackPercent(params.percent);
+      const points = computeAccrualPoints(input.amountMinor, {
+        ...params,
+        percent,
+      });
       return {
         source: 'rule' as const,
         points,
         ruleType: 'accrual_percent',
         capped: false,
         promotions: [],
-        percent: params.percent,
+        percent,
         cashbackPercent: null,
       };
     });
