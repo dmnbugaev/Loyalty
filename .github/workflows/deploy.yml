@@ -83,6 +83,11 @@ on:
           - 'off'
           - 'dry'
           - 'apply'
+      journal_tail:
+        description: Tail the service journal for POS loyalty calls (read-only)
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: deploy-production
@@ -226,3 +231,9 @@ jobs:
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
             "cd /var/www/Loyalty && node --env-file=.env scripts/fix-promo-receipt-wide-percent.mjs --apply"
+
+      - name: Tail the service journal for POS loyalty calls (read-only)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.journal_tail == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "journalctl -u loyalty -n 400 --no-pager | grep -aE 'ACC-DIAG|ms-loyalty|Lognex-Discount|recalc|retaildemand' | tail -60 || tail -60 /var/log/loyalty/*.log 2>/dev/null || echo 'no journal access'"
