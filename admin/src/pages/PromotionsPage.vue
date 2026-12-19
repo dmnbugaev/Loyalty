@@ -124,7 +124,7 @@ const currentTenantName = computed(
     tenants.value.find((tenant) => tenant.id === selectedTenantId.value)
       ?.name ?? '',
 );
-const filterStatus = ref('');
+const filterStatus = ref('current');
 const error = ref('');
 const actionError = ref('');
 const drawerOpen = ref(false);
@@ -313,7 +313,10 @@ async function loadStores(): Promise<void> {
 
 async function load(): Promise<void> {
   try {
-    const params = filterStatus.value ? `?status=${filterStatus.value}` : '';
+    const params =
+      filterStatus.value && filterStatus.value !== 'current'
+        ? `?status=${filterStatus.value}`
+        : '';
     [promotions.value, slots.value] = await Promise.all([
       api.get<Promotion[]>(withTenant(`/v1/promotions${params}`)),
       api.get<SlotsReport>('/v1/promotions/slots'),
@@ -773,11 +776,17 @@ function combinationText(promotion: Promotion): string {
         promotion.combinationMode);
 }
 
-const filtered = computed(() =>
-  filterStatus.value
+const filtered = computed(() => {
+  if (filterStatus.value === 'current') {
+    return promotions.value.filter(
+      (promotion) =>
+        promotion.status !== 'finished' && promotion.status !== 'archived',
+    );
+  }
+  return filterStatus.value
     ? promotions.value.filter((p) => p.status === filterStatus.value)
-    : promotions.value,
-);
+    : promotions.value;
+});
 </script>
 
 <template>
@@ -839,6 +848,7 @@ const filtered = computed(() =>
           aria-label="Фильтр по статусу"
           @change="load"
         >
+          <option value="current">Текущие</option>
           <option value="">Все статусы</option>
           <option
             v-for="(label, value) in statusLabel"
