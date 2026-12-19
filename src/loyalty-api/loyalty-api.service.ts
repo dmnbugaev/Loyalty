@@ -6,6 +6,7 @@ import {
   loyaltyRules,
   members,
   moyskladProducts,
+  promotionApplications,
   purchases,
   redemptionRequests,
   stores,
@@ -943,6 +944,84 @@ export class LoyaltyApiService {
       idempotencyKey: `loyaltyapi:${tenant.id}:${receiptId}`,
       source: "system",
     });
+
+    // 3. Discount-promotion bookkeeping (ADR 0023): the POS applied what
+    // recalc returned. Record one application per stacked discount
+    // promotion against the receipt key, so per-member limits keep
+    // counting — the autopatch path does the same for the networks it
+    // serves, and without this the LoyaltyAPI networks would have limits
+    // that never fill. Bookkeeping must never fail a checkout.
+    try {
+      await this.recordDiscountApplications(
+        tenant,
+        receiptId,
+        member.member.id,
+        store.id,
+        positions,
+        purchasedAt && !Number.isNaN(purchasedAt.getTime()) ? purchasedAt : new Date(),
+      );
+    } catch (error) {
+      this.logger.warn(
+        `discount application bookkeeping failed for ${tenant.slug} receipt ${receiptId}: ${
+          error instanceof Error ? error.message : "unknown"
+        }`,
+      );
+    }
+  }
+
+  /**
+   * Records one promotion application per stacked discount promotion for a
+   * finalized receipt (ADR 0023 bookkeeping): deduped by the receipt key so
+   * replays never double-count against the per-member limits, and audited
+   * the same way the autopatch path audits its applied discounts.
+   */
+  private async recordDiscountApplications(
+    tenant: TenantRef,
+    receiptId: string,
+    memberId: string,
+    storeId: string,
+    positions: PosPosition[],
+    at: Date,
+  ): Promise<void> {
+    const items = positions
+      .filter((position) => position.assortmentId !== null)
+      .map((position) => ({ externalId: position.assortmentId!, quantity: position.quantity }));
+    const selection = await selectActiveDiscount(this.db, tenant.id, storeId, at, {
+      memberId,
+      items,
+    });
+    for (const promotion of selection.promotions) {
+      await this.db
+        .insert(promotionApplications)
+        .values({
+          promotionId: promotion.id,
+          promotionVersion: promotion.version,
+          ledgerEntryId: null,
+          receiptKey: `ms:loyaltyapi:${receiptId}`,
+          memberId,
+        })
+        .onConflictDoNothing();
+      await this.audit.recordAsync({
+        actor: { system: true },
+        tenantId: tenant.id,
+        action: "promotion.discount_applied",
+        entityType: "promotion",
+        entityId: promotion.id,
+        eventKey: `promotion.discount_applied:loyaltyapi:${receiptId}:${promotion.id}:${promotion.version}:${promotion.kind}`,
+        details: {
+          promotionVersion: promotion.version,
+          kind: promotion.kind,
+          percent: promotion.percent,
+          amountMinor: promotion.amountMinor,
+          targetExternalIds: promotion.targetExternalIds,
+          totalPercent: selection.percent,
+          entity: "loyaltyapi",
+          documentId: receiptId,
+          storeId,
+          memberId,
+        },
+      });
+    }
   }
 
   /**
