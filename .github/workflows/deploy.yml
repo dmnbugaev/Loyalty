@@ -83,6 +83,15 @@ on:
           - 'off'
           - 'dry'
           - 'apply'
+      promo_dedup:
+        description: Archive duplicate percent promotions on the same product
+        required: false
+        default: 'off'
+        type: choice
+        options:
+          - 'off'
+          - 'dry'
+          - 'apply'
       journal_tail:
         description: Tail the service journal for POS loyalty calls (read-only)
         required: false
@@ -231,6 +240,18 @@ jobs:
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
             "cd /var/www/Loyalty && node --env-file=.env scripts/fix-promo-receipt-wide-percent.mjs --apply"
+
+      - name: Archive duplicate percent promotions (dry)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.promo_dedup == 'dry'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/fix-promo-duplicate-targets.mjs"
+
+      - name: Archive duplicate percent promotions (apply)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.promo_dedup == 'apply'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/fix-promo-duplicate-targets.mjs --apply"
 
       - name: Tail the service journal for POS loyalty calls (read-only)
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.journal_tail == 'true'
