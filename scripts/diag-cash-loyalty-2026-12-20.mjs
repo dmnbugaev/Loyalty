@@ -70,11 +70,14 @@ try {
   for (const tenant of tenants) {
     const slug = tenant.slug;
     console.log(`\n===== ${slug}: receipts vs purchases 16-19.12 =====`);
-    const demands = await msList(slug, 'retaildemand', `filter=moment>=${FROM_MS};moment<=${TO_MS}`);
+    const demands = await msList(slug, 'retaildemand', `filter=moment>=${FROM_MS};moment<=${TO_MS}&expand=agent`);
     const receipts = new Map();
+    let withAgent = 0;
     for (const d of demands) {
       const storeMsId = d.store?.meta?.href?.split('/').pop() ?? '?';
       const day = d.moment.slice(0, 10);
+      const agentName = d.agent?.name ?? null;
+      if (agentName) withAgent += 1;
       receipts.set(`${storeMsId}|${day}|${d.id}`, {
         msId: storeMsId,
         day,
@@ -82,7 +85,8 @@ try {
         number: d.name,
         sum: d.sum ?? 0,
         paid: (d.cashSum ?? 0) + (d.noCashSum ?? 0),
-        agent: d.agent?.name ?? null,
+        agentId: d.agent?.meta?.href?.split('/').pop() ?? null,
+        agent: agentName,
       });
     }
     const purchaseRows = await sql`
@@ -95,17 +99,22 @@ try {
         and p.external_ref is not null`;
     const purchases = new Map();
     const byStoreDayPurchases = new Map();
+    const refPrefixCounts = new Map();
     for (const row of purchaseRows) {
       // externalRef is `ms:retaildemand:<uuid>` / `ms:loyaltyapi:<uuid>` /
       // `teyca:...` — the trailing id is the matching key, not the number.
       const refId = row.external_ref.split(':').pop() ?? row.external_ref;
-      purchases.set(refId, row.amount_minor);
+      const prefix = row.external_ref.split(':').slice(0, 2).join(':');
+      refPrefixCounts.set(prefix, (refPrefixCounts.get(prefix) ?? 0) + 1);
+      purchases.set(refId, Number(row.amount_minor));
       const dayKey = `${row.external_id}|${row.day}`;
       const agg = byStoreDayPurchases.get(dayKey) ?? { count: 0, money: 0 };
       agg.count += 1;
-      agg.money += row.amount_minor;
+      agg.money += Number(row.amount_minor);
       byStoreDayPurchases.set(dayKey, agg);
     }
+    const refLines = [...refPrefixCounts.entries()].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k}=${n}`).join(', ');
+    console.log(`purchases by ref prefix: ${refLines || 'none'}`);
     const byStoreDayReceipts = new Map();
     for (const r of receipts.values()) {
       const key = `${r.msId}|${r.day}`;
@@ -137,7 +146,7 @@ try {
       console.log(`  ${r.day} ${r.number} ${(nameById.get(r.msId) ?? '?').slice(0, 22)} | сумма ${money(r.sum)} paid ${money(r.paid)} | ${r.agent.slice(0, 24)}`);
     }
     const unagent = [...receipts.values()].filter((r) => !r.agent);
-    console.log(`receipts without agent (no buyer attached): ${unagent.length} of ${receipts.size}`);
+    console.log(`receipts without agent (no buyer attached): ${unagent.length} of ${receipts.size} (with agent: ${withAgent})`);
   }
 
   // ---------- 2. Ledger flow ----------
@@ -218,7 +227,52 @@ try {
     else console.log(`${name}=(unset)`);
   }
 
-  // ---------- 6. ProHook receipt 09768 patch at 17.12 10:54 ----------
+  // ---------- 6. Accrual sources per tenant/day ----------
+  console.log(`\n===== ledger accrual sources per tenant/day =====`);
+  const sources = await sql`
+    select t.slug, to_char(l.created_at, 'YYYY-MM-DD') as day, l.source,
+           count(*) as n, sum(l.points) as pts
+    from ledger_entries l join tenants t on t.id = l.tenant_id
+    where l.created_at >= ${FROM} and l.created_at < ${TO} and l.entry_type = 'accrual'
+    group by t.slug, day, l.source
+    order by t.slug, day, l.source`;
+  for (const row of sources) console.log(`${row.slug} ${row.day} ${row.source}: ${row.n} entries, ${row.pts} points`);
+
+  // ---------- 7. Vendor app / loyalty program status ----------
+  console.log(`\n===== system_settings (integration state) =====`);
+  const settings = await sql`
+    select key, value from system_settings
+    where key ilike '%app%' or key ilike '%loyalty%' or key ilike '%activation%'
+       or key ilike '%vendor%' or key ilike '%poller%' or key ilike '%cursor%'
+    order by key`;
+  for (const row of settings) console.log(`${row.key} = ${JSON.stringify(row.value).slice(0, 200)}`);
+
+  // ---------- 8. MoySklad bonus programs ----------
+  for (const slug of Object.keys(slugTokenEnv)) {
+    try {
+      const programs = await msList(slug, 'bonusprogram');
+      console.log(`\n[${slug}] MS bonus programs: ${programs.length}`);
+      for (const p of programs) {
+        console.log(`  ${p.name} | active=${p.active} | allAgents=${p.allAgents} | archived=${p.archived ?? false} | updated=${p.updated?.slice(0, 16)}`);
+      }
+    } catch (error) {
+      console.log(`[${slug}] bonusprogram: ${error.message.slice(0, 120)}`);
+    }
+  }
+
+  // ---------- 9. The unlinked finalize receipts ----------
+  console.log(`\n===== loyaltyapi.sale.unlinked receipts =====`);
+  const unlinked = await sql`
+    select t.slug, a.created_at, a.details
+    from audit_logs a join tenants t on t.id = a.tenant_id
+    where a.created_at >= ${FROM} and a.created_at < ${TO}
+      and a.action = 'loyaltyapi.sale.unlinked' order by a.created_at`;
+  for (const row of unlinked) {
+    const d = typeof row.details === 'string' ? JSON.parse(row.details) : row.details;
+    console.log(`${row.slug} ${row.created_at.toISOString().slice(5, 19)} receipt=${d.receiptId} money=${d.moneyMinor}`);
+  }
+
+  // ---------- 10. ProHook receipt 09768 patch at 17.12 10:54 ----------
   console.log(`\n===== audit trail around 17.12 10:54 (receipt 09768 patch) =====`);
   const trail = await sql`
     select t.slug, a.created_at, a.action, a.details
