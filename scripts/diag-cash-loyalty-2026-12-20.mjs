@@ -75,10 +75,10 @@ try {
     for (const d of demands) {
       const storeMsId = d.store?.meta?.href?.split('/').pop() ?? '?';
       const day = d.moment.slice(0, 10);
-      const key = `${storeMsId}|${day}|${d.name}`;
-      receipts.set(key, {
+      receipts.set(`${storeMsId}|${day}|${d.id}`, {
         msId: storeMsId,
         day,
+        id: d.id,
         number: d.name,
         sum: d.sum ?? 0,
         paid: (d.cashSum ?? 0) + (d.noCashSum ?? 0),
@@ -94,10 +94,18 @@ try {
         and p.purchased_at >= ${FROM} and p.purchased_at < ${TO}
         and p.external_ref is not null`;
     const purchases = new Map();
+    const byStoreDayPurchases = new Map();
     for (const row of purchaseRows) {
-      purchases.set(`${row.external_id}|${row.day}|${row.external_ref}`, row.amount_minor);
+      // externalRef is `ms:retaildemand:<uuid>` / `ms:loyaltyapi:<uuid>` /
+      // `teyca:...` — the trailing id is the matching key, not the number.
+      const refId = row.external_ref.split(':').pop() ?? row.external_ref;
+      purchases.set(refId, row.amount_minor);
+      const dayKey = `${row.external_id}|${row.day}`;
+      const agg = byStoreDayPurchases.get(dayKey) ?? { count: 0, money: 0 };
+      agg.count += 1;
+      agg.money += row.amount_minor;
+      byStoreDayPurchases.set(dayKey, agg);
     }
-    // Missing in purchases (by number+day for stores we know) and money mismatches
     const byStoreDayReceipts = new Map();
     for (const r of receipts.values()) {
       const key = `${r.msId}|${r.day}`;
@@ -106,13 +114,6 @@ try {
       agg.paid += r.paid;
       byStoreDayReceipts.set(key, agg);
     }
-    const byStoreDayPurchases = new Map();
-    for (const [key, amount] of purchases) {
-      const agg = byStoreDayPurchases.get(key) ?? { count: 0, money: 0 };
-      agg.count += 1;
-      agg.money += amount;
-      byStoreDayPurchases.set(key, agg);
-    }
     const storeNames = await sql`select external_id, name from stores where tenant_id = ${tenant.id}`;
     const nameById = new Map(storeNames.map((s) => [s.external_id, s.name]));
     console.log('store | day | receipts count/paid | purchases count/money | delta');
@@ -120,7 +121,7 @@ try {
       const r = byStoreDayReceipts.get(key) ?? { count: 0, paid: 0 };
       const p = byStoreDayPurchases.get(key) ?? { count: 0, money: 0 };
       const [msId, day] = key.split('|');
-      if (r.count === p.count && Math.abs(r.paid - p.money) < 2) continue;
+      if (r.count === p.count && Math.abs(r.paid - p.money) < 200) continue;
       console.log(
         `${(nameById.get(msId) ?? msId).slice(0, 26)} | ${day} | чеки ${r.count}/${money(r.paid)} | покупки ${p.count}/${money(p.money)} | Δ ${money(r.paid - p.money)}`,
       );
@@ -129,7 +130,7 @@ try {
     const missing = [];
     for (const r of receipts.values()) {
       if (!r.agent) continue;
-      if (!purchases.has(`${r.msId}|${r.day}|${r.number}`)) missing.push(r);
+      if (!purchases.has(r.id)) missing.push(r);
     }
     console.log(`receipts WITH agent but NO purchase row: ${missing.length}`);
     for (const r of missing.slice(0, 15)) {
