@@ -74,6 +74,15 @@ on:
         required: false
         default: false
         type: boolean
+      promo_scope:
+        description: Scope receipt-wide discount percents to condition products
+        required: false
+        default: 'off'
+        type: choice
+        options:
+          - 'off'
+          - 'dry'
+          - 'apply'
 
 concurrency:
   group: deploy-production
@@ -205,3 +214,15 @@ jobs:
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
             "cd /var/www/Loyalty && node --env-file=.env scripts/diag-cash-loyalty-2026-12-20.mjs"
+
+      - name: Scope receipt-wide discount percents (dry)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.promo_scope == 'dry'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/fix-promo-receipt-wide-percent.mjs"
+
+      - name: Scope receipt-wide discount percents (apply)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.promo_scope == 'apply'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/fix-promo-receipt-wide-percent.mjs --apply"
