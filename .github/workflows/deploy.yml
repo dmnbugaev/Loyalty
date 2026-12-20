@@ -102,6 +102,11 @@ on:
         required: false
         default: false
         type: boolean
+      drawer_report:
+        description: Daily cash-drawer reconciliation report per store (read-only)
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: deploy-production
@@ -269,3 +274,10 @@ jobs:
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
             "cd /var/www/Loyalty && node --env-file=.env scripts/diag-bunker-returns-2026-12-20.mjs"
+
+      - name: Cash-drawer reconciliation report (read-only)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.drawer_report == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/report-drawer-cash.mjs prohook 5 && \
+             node --env-file=.env scripts/report-drawer-cash.mjs bunker 5"
