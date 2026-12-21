@@ -107,6 +107,20 @@ on:
         required: false
         default: false
         type: boolean
+      phantom_scan:
+        description: Scan surviving phantom discounts of 16-17.12 (read-only)
+        required: false
+        default: false
+        type: boolean
+      incident_restore:
+        description: Restore incident-patched receipts from audit (writes on apply)
+        required: false
+        default: 'off'
+        type: choice
+        options:
+          - 'off'
+          - 'dry'
+          - 'apply'
 
 concurrency:
   group: deploy-production
@@ -281,3 +295,20 @@ jobs:
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
             "cd /var/www/Loyalty && node --env-file=.env scripts/report-drawer-cash.mjs prohook 5 && \
              node --env-file=.env scripts/report-drawer-cash.mjs bunker 5"
+
+      - name: Surviving phantom discounts scan (read-only)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.phantom_scan == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/diag-phantom-survivors.mjs"
+
+      - name: Incident receipt restore (dry)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.incident_restore == 'dry'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/restore-ms-receipts-incident.mjs --plan /tmp/incident-restore-plan.json"
+      - name: Incident receipt restore (apply)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.incident_restore == 'apply'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/restore-ms-receipts-incident.mjs --plan /tmp/incident-restore-plan.json --apply"
