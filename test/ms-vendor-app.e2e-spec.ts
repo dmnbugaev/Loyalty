@@ -51,7 +51,7 @@ describe("MoySklad vendor app lifecycle (e2e)", () => {
     process.env.MS_VENDOR_APP_ID = APP_ID;
     process.env.MS_VENDOR_APP_UID = "loya.vendor";
     process.env.MS_VENDOR_APP_SECRET = SECRET;
-    process.env.MS_VENDOR_APP_PUBLIC_BASE = "https://loyalty.прохук.рф";
+    process.env.MS_VENDOR_APP_PUBLIC_BASE = "https://loyalty.xn--j1ahceql.xn--p1ai";
     process.env.LOYALTY_API_KEY_PROHOOK = "prohook-key";
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(APPS_API_FETCH)
@@ -147,7 +147,7 @@ describe("MoySklad vendor app lifecycle (e2e)", () => {
       .send({ accountId: ACCOUNT_ID, tenantSlug: "prohook", settingsToken: context.body.settingsToken })
       .expect(200);
     expect(applied.body.ok).toBe(true);
-    expect(applied.body.loyaltyUrl).toBe("https://loyalty.xn--j1ahceql.xn--p1ai/v1/ms-loyalty/prohook");
+    expect(applied.body.loyaltyUrl).toBe("https://loyalty.прохук.рф/v1/ms-loyalty/prohook");
 
     const loyaltyCall = calls.find((call) => call.path.endsWith("/loyalty"));
     expect(loyaltyCall).toMatchObject({

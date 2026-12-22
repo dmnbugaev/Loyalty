@@ -10,7 +10,7 @@ import {
 import { ConfigService } from "@nestjs/config";
 import { and, eq, sql } from "drizzle-orm";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { domainToASCII } from "node:url";
+import { domainToUnicode } from "node:url";
 import { DB, type Db } from "../database/database.module.js";
 import { systemSettings, tenants } from "../database/schema.js";
 
@@ -306,11 +306,12 @@ export class MsVendorAppService {
 
     const base = this.config.getOrThrow<string>("msVendorApp.publicBase");
     const parsed = new URL(base);
-    // MoySklad settings take the punycode form of IDN hosts.
-    const asciiBase = `${parsed.protocol}//${domainToASCII(parsed.hostname)}${
+    // MoySklad support requires the Cyrillic provider hostname for ProHook.
+    const hostname = tenantSlug === "prohook" ? domainToUnicode(parsed.hostname) : parsed.hostname;
+    const providerBase = `${parsed.protocol}//${hostname}${
       parsed.port ? `:${parsed.port}` : ""
     }`;
-    const loyaltyUrl = `${asciiBase}/v1/ms-loyalty/${tenantSlug}`;
+    const loyaltyUrl = `${providerBase}/v1/ms-loyalty/${tenantSlug}`;
     const loyalty = await this.appsApi("PUT", `/apps/${this.appId}/${accountId}/loyalty`, {
       url: loyaltyUrl,
       token: key,

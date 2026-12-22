@@ -51,7 +51,8 @@
 **РЕАЛИЗОВАНО** — модуль `src/loyalty-api/`. Маршруты живут под глобальным
 префиксом API (`/v1`): базовый адрес, который мы передаём МойСкладу через
 iframe-настройки, включает его целиком —
-`https://loyalty.xn--j1ahceql.xn--p1ai/v1/ms-loyalty/<slug>` (punycode).
+`https://loyalty.прохук.рф/v1/ms-loyalty/prohook` (кириллица в настройках
+Loyalty API по рекомендации поддержки МоегоСклада от 22.12.2026).
 Авторизация — `Lognex-Discount-API-Auth-Token` с ключом `LOYALTY_API_KEY_<SLUG>`.
 Полная парность с Тейкой подтверждена владельцем 17.12: списания в кассе МС
 через OTP (`/retaildemand/verify`), начисления считает Лоя.
