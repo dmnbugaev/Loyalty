@@ -17,9 +17,22 @@
 ```
 loyalty.прохук.рф      → 5.63.158.22   (loyalty.xn--j1ahceql.xn--p1ai)
 loyalty.бункер-табак.рф → 5.63.158.22  (loyalty.xn----8sbabcv8afu6axg.xn--p1ai)
+loyalty.dmbugaev.ru    → 5.63.158.22   (временный домен ProHook, 24.12.2026)
 ```
 
 .env (`MOYSKLAD_WEBHOOK_URL_BASE_*`) и nginx приведены к `loyalty.*`.
+
+### Временный домен ProHook — loyalty.dmbugaev.ru (24.12.2026)
+
+Бонусная система ProHook переключена на личный домен `loyalty.dmbugaev.ru`:
+nginx vhost `/etc/nginx/sites-available/loyalty-dmbugaev` (копия в
+`deploy/nginx-loyalty-dmbugaev.conf`) ведёт на тот же апстрим
+127.0.0.1:3100 — БД, аккаунты и акции общие, меняется только публичный
+адрес. В МойСкладе перезаписаны loyalty-настройки кассы и вебхуки скриптом
+`scripts/ms-loyalty-domain.mjs <base> --apply`; откат — тот же скрипт со
+старым адресом `https://loyalty.прохук.рф`. Дескриптор
+(`deploy/moysklad/descriptor.xml`) в кабинете вендора тоже переводится на
+новый домен. Старые домены остаются рабочими на время перехода.
 
 ## 1. PostgreSQL 18
 
