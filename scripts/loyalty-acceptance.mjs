@@ -20,7 +20,11 @@ const read = (key) => {
 const MS_TOKEN = read("MOYSKLAD_TOKEN_PROHOOK");
 const LOYALTY_KEY = read("LOYALTY_API_KEY_PROHOOK");
 const DB_URL = read("DATABASE_URL");
-const BASE = "https://loyalty.xn--j1ahceql.xn--p1ai/v1/ms-loyalty/prohook";
+// ProHook's public base moved to loyalty.dmbugaev.ru (24.12.2026); override
+// with LOYALTY_ACCEPTANCE_BASE if the move is reverted or a stage is tested.
+const BASE =
+  process.env.LOYALTY_ACCEPTANCE_BASE?.replace(/\/$/, "") ||
+  "https://loyalty.dmbugaev.ru/v1/ms-loyalty/prohook";
 const MS = "https://api.moysklad.ru/api/remap/1.2";
 const RETAIL_STORE_ID = "039efecd-dcdd-11f0-0a80-02d0000ffcda"; // Алексеевская 7б
 const WAREHOUSE_ID = "daf69365-dcdc-11f0-0a80-1670000fb2d6"; // ул. Алексеевская, 7б
