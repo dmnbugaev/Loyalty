@@ -139,7 +139,7 @@ try {
     if (apply) {
       await sql`
         update system_settings
-        set value = jsonb_set(value, '{loyaltyUrl}', to_jsonb(${loyaltyUrl})),
+        set value = jsonb_set(value, '{loyaltyUrl}', to_jsonb(${loyaltyUrl}::text)),
             updated_at = now()
         where key = ${`msapp.install.${accountId}`}`;
     }
