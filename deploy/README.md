@@ -4,10 +4,12 @@
 (см. `docs/architecture/EXISTING_SYSTEM_AUDIT.md` §9). Всё из этого каталога
 копируется/используется на сервере; в git файлы хранятся как источник.
 
-Статус: **заблокирован SSH-бан текущего IP** (обрыв до баннера на порту 22222
-и с этой машины, и через myserver). Разбан — через консоль хостера:
-`fail2ban-client set sshd unbanip <наш-IP>` (или sshguard аналог), затем
-`ssh vapeserver 'echo ok'`.
+Статус (24.12.2026): прямой SSH с IP рабочей машины в бане fail2ban — обрыв
+до баннера на порту 22222. Рабочий путь — джамп через myserver:
+`ssh -J myserver vapeserver` (конфиг already in ~/.ssh/config, ключ
+`id_ed25519_vps`). Разбан прямой пути — через консоль хостера:
+`fail2ban-client set sshd unbanip <наш-IP>`. sudo на vapeserver — под
+паролем admin; рестарт `loyalty.service` разрешён NOPASSWD (sudoers).
 
 ## 0. DNS — ГОТОВО 29.11.2026
 
