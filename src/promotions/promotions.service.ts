@@ -20,6 +20,7 @@ import {
   tenants,
 } from '../database/schema.js';
 import type { CombinationMode } from './promotion-combination.js';
+import { discountTargetingError } from './discount-targeting.js';
 import type {
   CreatePromotionDto,
   PromotionStatus,
@@ -205,6 +206,10 @@ export class PromotionsService implements OnModuleInit {
     this.validateRules(dto.rules);
     this.validateLimits(dto.limits ?? {});
     if (dto.conditions !== undefined) this.validateConditions(dto.conditions);
+    this.assertDiscountTargeting(
+      dto.rules,
+      (dto.conditions ?? {}) as Record<string, unknown>,
+    );
     return this.db.transaction(async (tx) => {
       const [row] = await tx
         .insert(promotions)
@@ -396,6 +401,10 @@ export class PromotionsService implements OnModuleInit {
         rules: dto.rules ?? current.rules,
         combinesWith: [...(partners ?? current.combinesWith)].sort(),
       };
+      this.assertDiscountTargeting(
+        candidate.rules,
+        candidate.conditions as Record<string, unknown>,
+      );
       const changedFields = this.changedFields(current, candidate);
       if (changedFields.length === 0) return current;
 
@@ -727,10 +736,18 @@ export class PromotionsService implements OnModuleInit {
     }
   }
 
+  /** Cross-field guard: see discount-targeting.ts (incident 2026-12-24). */
+  private assertDiscountTargeting(
+    rules: { ruleType: string; parameters: Record<string, unknown> }[],
+    conditions: Record<string, unknown>,
+  ): void {
+    const message = discountTargetingError(rules, conditions);
+    if (message !== null) throw new BadRequestException(message);
+  }
+
   private validateRules(
     rules: { ruleType: string; parameters: Record<string, unknown> }[],
-  ): void {
-    for (const rule of rules) {
+  ): void {    for (const rule of rules) {
       if (rule.ruleType === 'accrual_percent') {
         this.validateAccrualPercentParameters(rule.parameters ?? {});
         continue;

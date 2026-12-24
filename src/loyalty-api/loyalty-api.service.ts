@@ -396,7 +396,14 @@ export class LoyaltyApiService {
 
   private toRow(member: MemberRow): CounterpartyRow {
     const refs = (member.externalRefs ?? {}) as Record<string, unknown>;
-    const name = fullNameOf(member) ?? member.phone ?? "Покупатель";
+    // Incident 2026-12-24: unnamed members used to surface as their bare
+    // phone ("переименованных в номер"); the loyalty card number is what the
+    // cashier actually recognizes, and the phone stays available separately.
+    const name =
+      fullNameOf(member) ??
+      (member.cardNumber !== null
+        ? `Карта №${member.cardNumber}`
+        : member.phone ?? "Покупатель");
     return {
       id: member.id,
       ...(typeof refs.msCounterpartyId === "string" ? { msId: refs.msCounterpartyId } : {}),

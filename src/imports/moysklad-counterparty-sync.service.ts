@@ -80,17 +80,26 @@ function duplicateCounterpartiesError(
   );
 }
 
-/** "Фамилия Имя" for MoySklad's required name field; the phone when unnamed. */
+/**
+ * "Фамилия Имя" for MoySklad's required name field. Unnamed members surface
+ * as their loyalty card number ("Карта №1072692"), not the bare phone —
+ * cashiers read the card, the phone looked like the customer was "renamed
+ * into a number" (incident 2026-12-24).
+ */
 function counterpartyName(member: {
   lastName: string | null;
   firstName: string | null;
   phone: string;
+  cardNumber?: number | null;
 }): string {
   const name = [member.lastName, member.firstName]
     .filter((part): part is string => Boolean(part?.trim()))
     .join(" ")
     .trim();
-  return name || member.phone;
+  if (name) return name;
+  return member.cardNumber != null
+    ? `Карта №${member.cardNumber}`
+    : member.phone;
 }
 
 /**
@@ -153,6 +162,7 @@ export class MoyskladCounterpartySyncService {
     const counterparty = await this.ensureCounterparty(slug, member.phone, {
       lastName: member.lastName,
       firstName: member.firstName,
+      cardNumber: member.cardNumber,
     });
     const outcome = await this.linkMember(payload.tenantId, member.id, counterparty.id);
     if (outcome === "conflict") {
@@ -174,7 +184,11 @@ export class MoyskladCounterpartySyncService {
   private async ensureCounterparty(
     slug: string,
     phone: string,
-    name: { lastName: string | null; firstName: string | null },
+    name: {
+      lastName: string | null;
+      firstName: string | null;
+      cardNumber?: number | null;
+    },
   ): Promise<MsCounterparty> {
     const matches = await this.moysklad.searchAllCounterpartiesByPhone(slug, phone);
     if (matches.length > 1) throw duplicateCounterpartiesError(phone, matches);
@@ -286,6 +300,7 @@ export class MoyskladCounterpartySyncService {
         phone: members.phone,
         lastName: members.lastName,
         firstName: members.firstName,
+        cardNumber: members.cardNumber,
       })
       .from(members)
       .where(
