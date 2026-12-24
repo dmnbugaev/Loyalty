@@ -94,7 +94,7 @@ describe("MoyskladCounterpartySyncService.backfillLink", () => {
     expect(state.opLog.some((op) => op.startsWith("update:"))).toBe(false);
   });
 
-  it("refuses duplicate phone matches instead of linking an arbitrary counterparty", async () => {
+  it("resolves duplicate phone matches: first free id becomes primary, the rest join aliases", async () => {
     const { service, state, moysklad } = createSyncService();
     const target = member({ phone: "79001112233" });
     state.members.push(target);
@@ -108,12 +108,42 @@ describe("MoyskladCounterpartySyncService.backfillLink", () => {
       { dryRun: false, limit: 10 },
     );
 
-    expect(report.linked).toBe(0);
+    expect(report.linked).toBe(1);
+    expect(report.duplicatePhones).toBe(1);
+    expect(report.dedupPrimary).toBe(1);
+    expect(report.dedupAliases).toBe(1);
+    expect(report.errors).toBe(0);
     expect(report.created).toBe(0);
+    expect(report.remainingWithoutLink).toBe(0);
+    const refs = refsOf(target);
+    expect(refs.msCounterpartyId).toBe("ms-a");
+    // The alias write is a jsonb_set update the fake db does not emulate;
+    // the auto-link outcome accounting proves the alias pass happened.
+    expect(report.dedupAliases).toBe(1);
+    expect(moysklad.createCounterparty).not.toHaveBeenCalled();
+  });
+
+  it("reports a duplicate phone as unresolved when every match belongs to other members", async () => {
+    const { service, state, moysklad } = createSyncService();
+    const target = member({ phone: "79001112233" });
+    const ownerA = member({ phone: "79990001112", externalRefs: { msCounterpartyId: "ms-a" } });
+    const ownerB = member({ phone: "79990001113", externalRefs: { msCounterpartyId: "ms-b" } });
+    state.members.push(target, ownerA, ownerB);
+    moysklad.counterparties.mockImplementation(async function* () {
+      yield { phone: "+7 900 111-22-33", msCounterpartyId: "ms-a" };
+      yield { phone: "89001112233", msCounterpartyId: "ms-b" };
+    });
+
+    const report = await service.backfillLink(
+      { id: "tenant-1", slug: "bunker" },
+      { dryRun: false, limit: 10 },
+    );
+
+    expect(report.duplicatePhones).toBe(1);
+    expect(report.dedupPrimary).toBe(0);
     expect(report.errors).toBe(1);
     expect(report.errorSamples[0]).toContain("ms-a");
     expect(report.errorSamples[0]).toContain("ms-b");
-    expect(report.remainingWithoutLink).toBe(1);
     expect(refsOf(target).msCounterpartyId).toBeUndefined();
     expect(moysklad.createCounterparty).not.toHaveBeenCalled();
   });

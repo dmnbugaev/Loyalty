@@ -11,7 +11,11 @@ import {
   MoyskladCounterpartyConflictError,
   type MsCounterparty,
 } from "./moysklad.client.js";
-import { linkMsCounterpartyTx, type MsCounterpartyLinkOutcome } from "./ms-counterparty-link.js";
+import {
+  linkMsCounterpartyAutoTx,
+  linkMsCounterpartyTx,
+  type MsCounterpartyLinkOutcome,
+} from "./ms-counterparty-link.js";
 
 /** Transaction handle type of the Drizzle database (what db.transaction passes). */
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -321,6 +325,9 @@ export class MoyskladCounterpartySyncService {
       membersWithoutLink: pending.length,
       linked: 0,
       created: 0,
+      duplicatePhones: 0,
+      dedupPrimary: 0,
+      dedupAliases: 0,
       createLimitReached: false,
       remainingWithoutLink: pending.length,
       errors: 0,
@@ -332,6 +339,7 @@ export class MoyskladCounterpartySyncService {
     // digits on both sides; staff-entered formatted numbers match here even
     // when the exact-phone search filter could not find them).
     const byPhone = new Map<string, Set<string>>();
+    const createdById = new Map<string, string>();
     const pendingPhones = new Set(pending.map((row) => row.phone));
     for await (const row of this.moysklad.counterparties(tenant.slug)) {
       const digits = counterpartyPhoneDigits(row);
@@ -339,18 +347,29 @@ export class MoyskladCounterpartySyncService {
         const matches = byPhone.get(digits) ?? new Set<string>();
         matches.add(row.msCounterpartyId);
         byPhone.set(digits, matches);
+        const created = (row.raw as { created?: unknown } | undefined)?.created;
+        createdById.set(
+          row.msCounterpartyId,
+          typeof created === "string" ? created : "",
+        );
       }
     }
+    // Duplicate phone matches (the касса search historically created several
+    // rows per person): resolved deterministically, not "manual" — see
+    // phase 1.5. Newest row first so the fresh (integration-created, bonus-
+    // flagged) counterparty tends to become the primary.
+    const newestFirst = (a: string, b: string): number =>
+      (createdById.get(b) ?? "").localeCompare(createdById.get(a) ?? "") ||
+      a.localeCompare(b);
+    const duplicateRows: {
+      row: (typeof pending)[number];
+      ids: string[];
+    }[] = [];
     for (const row of pending) {
       const matches = byPhone.get(row.phone);
       if (!matches || matches.size < 2) continue;
-      report.errors += 1;
-      const message = duplicateCounterpartiesError(
-        row.phone,
-        [...matches].map((id) => ({ id })),
-      ).message;
-      if (report.errorSamples.length < 20) report.errorSamples.push(message);
-      this.logger.warn(`backfill ${tenant.slug}: ${message}`);
+      report.duplicatePhones += 1;
+      duplicateRows.push({ row, ids: [...matches].sort(newestFirst) });
     }
     const matched = pending.filter((row) => byPhone.get(row.phone)?.size === 1);
     report.linked = matched.length;
@@ -393,6 +412,38 @@ export class MoyskladCounterpartySyncService {
           if (report.errorSamples.length < 20) report.errorSamples.push(message);
           this.logger.warn(`backfill ${tenant.slug}: ${message}`);
         }
+      }
+    }
+
+    // Phase 1.5 — duplicate phone matches, resolved by the auto-link
+    // (ms-counterparty-link.ts): it never steals, so walking every
+    // duplicate id deterministically lands the first free id as the
+    // member's primary, free extras join the member's aliases, and ids
+    // owned by OTHER members stay where they are — those (a real
+    // two-members-one-phone merge) remain the only honest error here.
+    for (const { row, ids } of duplicateRows) {
+      if (dryRun) continue;
+      let primary = false;
+      let aliased = 0;
+      for (const msId of ids) {
+        const outcome = await this.db.transaction((tx) =>
+          linkMsCounterpartyAutoTx(tx, tenant.id, row.id, msId),
+        );
+        if (outcome === "linked") primary = true;
+        else if (outcome === "aliased") aliased += 1;
+      }
+      if (primary) {
+        report.linked += 1;
+        report.dedupPrimary += 1;
+        report.dedupAliases += aliased;
+        this.logger.log(
+          `backfill ${tenant.slug}: ${row.phone} dedup → primary + ${aliased} alias(es)`,
+        );
+      } else {
+        report.errors += 1;
+        const message = duplicateCounterpartiesError(row.phone, ids.map((id) => ({ id }))).message;
+        if (report.errorSamples.length < 20) report.errorSamples.push(message);
+        this.logger.warn(`backfill ${tenant.slug}: ${message}`);
       }
     }
 
@@ -455,6 +506,12 @@ export interface BackfillLinkReport {
   linked: number;
   /** Created (or, on dryRun, planned) counterparties. */
   created: number;
+  /** Members whose phone matched SEVERAL MoySklad counterparties. */
+  duplicatePhones: number;
+  /** Of those: members that got a primary counterparty via the auto-link. */
+  dedupPrimary: number;
+  /** Extra duplicate ids recorded as the member's aliases. */
+  dedupAliases: number;
   createLimitReached: boolean;
   /** What is left after this run — re-run to continue. */
   remainingWithoutLink: number;
