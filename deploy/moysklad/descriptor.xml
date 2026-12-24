@@ -8,10 +8,11 @@
   фактические пути на нашем сервере — /v1/api/moysklad/vendor/1.0/...
   Подробности и шаги — docs/operations/LOYALTYAPI-INTEGRATION.md.
 
-  ProHook временно переведён на loyalty.dmbugaev.ru (23.12.2026, до того —
-  loyalty.прохук.рф / punycode xn--j1ahceql.xn--p1ai). После смены домена
+  ProHook временно переведён на loyalty.dmbugaev.ru (24.12.2026, до того
+  использовался прежний кириллический домен ПроHook). После смены домена
   перезалейте дескриптор в кабинете вендора, чтобы lifecycle-колбэки и
-  iframe настроек жили на актуальном домене.
+  iframe настроек жили на актуальном домене. NB: внутри XML-комментария
+  запрещена последовательность из двух дефисов — не пишите тут punycode.
 -->
 <ServerApplication xmlns="https://apps-api.moysklad.ru/xml/ns/appstore/app/v2"
                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
