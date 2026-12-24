@@ -508,6 +508,22 @@ describe("ImportService.importOneCounterparty", () => {
     expect((state.members[0].externalRefs as Record<string, unknown>).msCounterpartyId).toBe("ms-2");
   });
 
+  it("treats an alias-resolved duplicate counterparty as skipped, not a conflict", async () => {
+    const { service, state } = createService();
+    const owner = memberWith({
+      externalRefs: {
+        msCounterpartyId: "ms-2",
+        msAliasCounterpartyIds: ["ms-1"],
+      },
+    });
+    state.members.push(owner);
+
+    const result = await service.importOneCounterparty("tenant-1", cpRow("79001112233", "ms-1"));
+
+    expect(result).toEqual({ outcome: "skipped", memberId: owner.id });
+    expect(state.members).toHaveLength(1);
+  });
+
   it("links a member without msCounterpartyId via a guarded update", async () => {
     const { service, state } = createService();
     const owner = memberWith({});

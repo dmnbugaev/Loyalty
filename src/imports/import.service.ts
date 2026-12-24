@@ -503,8 +503,18 @@ export class ImportService {
       if (found) {
         const refs = (found.externalRefs ?? {}) as Record<string, unknown>;
         if (refs.msCounterpartyId) {
-          // Already linked: fine only when it is the same counterparty.
-          return refs.msCounterpartyId === msId || msId === undefined
+          // Already linked: fine when it is the same counterparty, or an
+          // alias-resolved duplicate of the member (resolved manually and
+          // recorded in msAliasCounterpartyIds) — otherwise a conflict for
+          // manual resolution.
+          const aliases = Array.isArray(refs.msAliasCounterpartyIds)
+            ? (refs.msAliasCounterpartyIds as string[])
+            : [];
+          const sameCounterparty =
+            refs.msCounterpartyId === msId ||
+            msId === undefined ||
+            (msId !== undefined && aliases.includes(msId));
+          return sameCounterparty
             ? { outcome: "skipped", memberId: found.id }
             : { outcome: "conflict", memberId: found.id };
         }
