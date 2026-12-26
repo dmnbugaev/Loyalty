@@ -251,35 +251,6 @@ pass(
   `bonusValueToEarn=${recalc2.json?.bonusProgram?.bonusValueToEarn} receiptExtra=${recalc2.json?.bonusProgram?.receiptExtraInfo}`,
 );
 
-const finalize2 = await loy("/retaildemand", {
-  method: "POST",
-  body: JSON.stringify({
-    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID, type: "retailstore" } },
-    name: "ПА-2",
-    moment: new Date().toISOString(),
-    meta: { href: `${MS}/entity/retaildemand/${sale2Id}`, id: sale2Id },
-    agent: { meta: { id: memberId, type: "counterparty" }, id: memberId },
-    positions: [
-      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, type: "product", idType: "native" } }, quantity: 1, price: 350.0 },
-    ],
-    bonusProgram: { bonusValueToSpend: spend ?? 0, bonusValueToEarn: recalc2.json?.bonusProgram?.bonusValueToEarn ?? 0 },
-    cashSum: 35000 - Math.round((spend ?? 0) * 100),
-    noCashSum: 0,
-  }),
-});
-pass("проведение ПА-2 со списанием (POST /retaildemand)", finalize2.status === 201, `HTTP ${finalize2.status} ${JSON.stringify(finalize2.json).slice(0, 150)}`);
-
-const balanceAfterSpend = await loy("/counterparty/detail", {
-  method: "POST",
-  body: JSON.stringify({
-    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID, type: "retailstore" } },
-    meta: { href: `${MS}/entity/counterparty/${memberId}`, id: memberId },
-    phone: PHONE,
-  }),
-});
-const bal2 = balanceAfterSpend.json?.bonusProgram?.agentBonusBalance;
-pass("списание списано с баланса", Number(bal2) < Number(bal1), `${bal1} → ${bal2}`);
-
 /* --- 5b. Частичное списание (ADR 0028): сумма кассира меньше максимума --- */
 const recalc2max = await loy("/retaildemand/recalc", {
   method: "POST",
@@ -321,6 +292,56 @@ pass(
   Number(recalc2p.json?.bonusProgram?.bonusValueToEarn) === 0,
   `bonusValueToEarn=${recalc2p.json?.bonusProgram?.bonusValueToEarn}`,
 );
+
+/* --- 5c. Касса вносит скидку из recalc в документ МС (как РМК) --- */
+const demandPatched = await ms(`/entity/retaildemand/${sale2Id}?expand=positions`, { method: "GET" });
+const demandPosition = demandPatched.json?.positions?.rows?.[0];
+const patchPercent = Math.round((spendPos?.discountPercent ?? 0) * 100) / 100;
+const positionPut = demandPosition
+  ? await ms(`/entity/retaildemand/${sale2Id}/positions/${demandPosition.id}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        assortment: { meta: { href: `${MS}/entity/product/${product.id}`, type: "product", mediaType: "application/json" } },
+        quantity: 1,
+        price: 35000,
+        discount: patchPercent,
+      }),
+    })
+  : null;
+pass(
+  "скидка внесена в документ МС (PUT позиции, как РМК)",
+  Boolean(positionPut) && positionPut.status === 200,
+  `discount=${patchPercent}% HTTP ${positionPut?.status ?? "нет позиции"} ${JSON.stringify(positionPut?.json ?? {}).slice(0, 120)}`,
+);
+
+const finalize2 = await loy("/retaildemand", {
+  method: "POST",
+  body: JSON.stringify({
+    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID, type: "retailstore" } },
+    name: "ПА-2",
+    moment: new Date().toISOString(),
+    meta: { href: `${MS}/entity/retaildemand/${sale2Id}`, id: sale2Id },
+    agent: { meta: { id: memberId, type: "counterparty" }, id: memberId },
+    positions: [
+      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, type: "product", idType: "native" } }, quantity: 1, price: 350.0 },
+    ],
+    bonusProgram: { bonusValueToSpend: spend ?? 0, bonusValueToEarn: recalc2.json?.bonusProgram?.bonusValueToEarn ?? 0 },
+    cashSum: 35000 - Math.round((spend ?? 0) * 100),
+    noCashSum: 0,
+  }),
+});
+pass("проведение ПА-2 со списанием (POST /retaildemand)", finalize2.status === 201, `HTTP ${finalize2.status} ${JSON.stringify(finalize2.json).slice(0, 150)}`);
+
+const balanceAfterSpend = await loy("/counterparty/detail", {
+  method: "POST",
+  body: JSON.stringify({
+    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID, type: "retailstore" } },
+    meta: { href: `${MS}/entity/counterparty/${memberId}`, id: memberId },
+    phone: PHONE,
+  }),
+});
+const bal2 = balanceAfterSpend.json?.bonusProgram?.agentBonusBalance;
+pass("списание списано с баланса", Number(bal2) < Number(bal1), `${bal1} → ${bal2}`);
 
 /* --- 6. Возврат ПА-2 через LoyaltyAPI --- */
 const ret = await ms("/entity/retailsalesreturn", {
