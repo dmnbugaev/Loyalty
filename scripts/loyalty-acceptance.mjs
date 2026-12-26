@@ -357,7 +357,9 @@ const ret = await ms("/entity/retailsalesreturn", {
     cashSum: 35000 - Math.round((spend ?? 0) * 100),
     noCashSum: 0,
     positions: [
-      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, type: "product", mediaType: "application/json" } }, quantity: 1, price: 35000 },
+      // Возврат идёт по фактической цене чека: та же скидка, что внесена в
+      // ПА-2, иначе сумма документа не сойдётся с cashSum (412 от МС).
+      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, type: "product", mediaType: "application/json" } }, quantity: 1, price: 35000, discount: patchPercent },
     ],
   }),
 });
