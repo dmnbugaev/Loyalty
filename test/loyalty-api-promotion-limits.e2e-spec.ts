@@ -129,6 +129,9 @@ describe("Loyalty API discount promotion limits (e2e)", () => {
       .set(auth)
       .send({
         title: "Скидка 10% раз в день",
+        // Фикстура чека датирована 2026-12-20: без явного startsAt активация
+        // стартовала бы «сейчас» и акция не была бы активна на момент чека.
+        startsAt: "2026-12-01T00:00:00Z",
         rules: [{ ruleType: "discount_percent", parameters: { percent: 10 } }],
         limits: { perMember: { count: 1, period: "per_day" } },
       })
