@@ -772,6 +772,11 @@ export class MoyskladWebhookService implements OnModuleInit {
       );
     }
 
+    // The purchase + accrual — except when a redemption was patched into
+    // the receipt: such a receipt earns nothing (ADR 0028), the ledger
+    // records only the purchase and the redemption link. Same rule as the
+    // LoyaltyAPI finalize, so the program behaves identically in both
+    // channels.
     const result = await this.ledger.accrue({
       tenantId: tenant.id,
       accountId: account.id,
@@ -783,10 +788,14 @@ export class MoyskladWebhookService implements OnModuleInit {
       items,
       purchasedAt: saleAt,
       redemptionRequestId,
+      skipAccrual: redemptionRequestId !== null,
       idempotencyKey: `moysklad:${entity}:${id}`,
       source: 'system',
     });
     if (result.replay) return 'skipped (already accrued)';
+    if (redemptionRequestId !== null) {
+      return 'recorded without accrual (redemption receipt, ADR 0028)';
+    }
     return `accrued ${result.points}`;
   }
 

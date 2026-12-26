@@ -95,6 +95,12 @@ export interface AccrualInput {
   items?: ReceiptItem[] | null;
   /** Confirmed redemption of the same sale; linked to the new purchase. */
   redemptionRequestId?: string | null;
+  /**
+   * A receipt that redeemed points earns nothing (ADR 0028): the purchase,
+   * the monthly-spend bump and the redemption link are still recorded, but
+   * no accrual rule or promotion runs and no ledger entry is written.
+   */
+  skipAccrual?: boolean;
   purchasedAt?: Date;
   idempotencyKey?: string | null;
   source: 'cashier_panel' | 'admin_panel' | 'system';
@@ -323,30 +329,6 @@ export class LedgerService {
       const store = await this.mustStore(tx, input.storeId, input.tenantId);
       void store;
 
-      const rule = await this.activeAccrualRule(tx, input.tenantId);
-      if (!rule) {
-        throw new UnprocessableEntityException(
-          'No active accrual rule configured for this network',
-        );
-      }
-      // Active promotions for this store override the base rule. They apply
-      // in priority order and stack only per their combination modes
-      // (ADR 0011); the applied versions are snapshotted.
-      const rejectedPromotions: RejectedPromotionRule[] = [];
-      const stacked = await this.applicableAccrualPromotions(
-        tx,
-        input.tenantId,
-        input.storeId,
-        input.purchasedAt ?? new Date(),
-        rejectedPromotions,
-        { memberId: input.memberId, items: input.items ?? null },
-      );
-      await this.recordRejectedPromotionRules(
-        tx,
-        input.tenantId,
-        rejectedPromotions,
-      );
-
       let purchaseId: string | null = null;
       if (input.externalRef) {
         const existingPurchase = await this.findPurchaseByRef(
@@ -387,12 +369,82 @@ export class LedgerService {
       // Money paid this month moves tiers regardless of which rule pays
       // out, so the stats bump happens before any percent math — but after
       // the replay checks, so a replay never double-counts spend (ADR 0006).
+      // A no-earn redemption receipt bumps it too: its money part is real
+      // money (ADR 0028, owner call 2026-12-27).
       const stats = await this.bumpPeriodSpend(tx, {
         tenantId: input.tenantId,
         memberId: input.memberId,
         amountMinor: input.amountMinor,
         purchasedAt: input.purchasedAt,
       });
+
+      // A purchase row backs every refundable sale: receipt-numbered ones
+      // always, and cashier-station sales even without a receipt (basket or
+      // a linked redemption keep the purchase addressable, РМК parity).
+      // Written before the earn math so a no-earn redemption receipt
+      // (skipAccrual, ADR 0028) still gets one.
+      const wantPurchase =
+        Boolean(input.externalRef) ||
+        Boolean(input.basket?.length) ||
+        Boolean(input.redemptionRequestId);
+      if (wantPurchase) {
+        const [purchase] = await tx
+          .insert(purchases)
+          .values({
+            tenantId: input.tenantId,
+            storeId: input.storeId,
+            memberId: input.memberId,
+            externalRef: input.externalRef ?? null,
+            amountMinor: input.amountMinor,
+            basket: (input.basket ?? null) as Record<string, unknown>[] | null,
+            purchasedAt: input.purchasedAt ?? new Date(),
+            recordedBy: input.employeeId,
+          })
+          .returning();
+        purchaseId = purchase.id;
+      }
+
+      if (input.redemptionRequestId && purchaseId) {
+        await this.linkRedemptionToPurchase(
+          tx,
+          input.tenantId,
+          input.accountId,
+          input.storeId,
+          input.redemptionRequestId,
+          purchaseId,
+        );
+      }
+
+      // A receipt that redeemed points earns nothing (ADR 0028): no accrual
+      // rule, no promotion selection, no ledger entry — the sale above is
+      // recorded by the purchase row and the redemption link alone.
+      if (input.skipAccrual) {
+        return { replay: false, points: 0, entry: null };
+      }
+
+      const rule = await this.activeAccrualRule(tx, input.tenantId);
+      if (!rule) {
+        throw new UnprocessableEntityException(
+          'No active accrual rule configured for this network',
+        );
+      }
+      // Active promotions for this store override the base rule. They apply
+      // in priority order and stack only per their combination modes
+      // (ADR 0011); the applied versions are snapshotted.
+      const rejectedPromotions: RejectedPromotionRule[] = [];
+      const stacked = await this.applicableAccrualPromotions(
+        tx,
+        input.tenantId,
+        input.storeId,
+        input.purchasedAt ?? new Date(),
+        rejectedPromotions,
+        { memberId: input.memberId, items: input.items ?? null },
+      );
+      await this.recordRejectedPromotionRules(
+        tx,
+        input.tenantId,
+        rejectedPromotions,
+      );
 
       let points: number;
       const cashbackSnapshot: Record<string, unknown> = {
@@ -442,41 +494,6 @@ export class LedgerService {
           ...params,
           percent: clampCashbackPercent(params.percent),
         });
-      }
-
-      // A purchase row backs every refundable sale: receipt-numbered ones
-      // always, and cashier-station sales even without a receipt (basket or
-      // a linked redemption keep the purchase addressable, РМК parity).
-      const wantPurchase =
-        Boolean(input.externalRef) ||
-        Boolean(input.basket?.length) ||
-        Boolean(input.redemptionRequestId);
-      if (wantPurchase) {
-        const [purchase] = await tx
-          .insert(purchases)
-          .values({
-            tenantId: input.tenantId,
-            storeId: input.storeId,
-            memberId: input.memberId,
-            externalRef: input.externalRef ?? null,
-            amountMinor: input.amountMinor,
-            basket: (input.basket ?? null) as Record<string, unknown>[] | null,
-            purchasedAt: input.purchasedAt ?? new Date(),
-            recordedBy: input.employeeId,
-          })
-          .returning();
-        purchaseId = purchase.id;
-      }
-
-      if (input.redemptionRequestId && purchaseId) {
-        await this.linkRedemptionToPurchase(
-          tx,
-          input.tenantId,
-          input.accountId,
-          input.storeId,
-          input.redemptionRequestId,
-          purchaseId,
-        );
       }
 
       if (points === 0) {

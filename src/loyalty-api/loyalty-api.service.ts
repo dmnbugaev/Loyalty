@@ -529,7 +529,8 @@ export class LoyaltyApiService {
    *   2. SPENDING — points allocated over the promo prices down to the
    *      MoySklad minimum price, with per-unit row splits;
    *   3. EARNING — the exact accrual preview (rules + accrual promotions)
-   *      on the money part (post-discount, earnWhileRedeeming=false).
+   *      on the money part; zero when the receipt spends points (ADR 0028:
+   *      a redemption receipt earns nothing, the finalize will not accrue).
    * Never fails the sale: an unresolvable member or a missing accrual rule
    * yields a valid zero response, so the cashier can always complete the
    * checkout.
@@ -688,10 +689,11 @@ export class LoyaltyApiService {
       remaining = 0;
     }
 
-    // ── Layer 3: EARNING preview on the money part (earnWhileRedeeming=
-    // false): exactly the math accrue() will run for this receipt.
+    // ── Layer 3: EARNING preview on the money part. A receipt that spends
+    // points earns nothing (ADR 0028): no preview, no earn line on the
+    // receipt — the finalize records the sale without an accrual.
     let earnPoints = 0;
-    if (member) {
+    if (spendPoints === 0 && member) {
       try {
         const preview = await this.ledger.previewAccrual({
           tenantId: tenant.id,
@@ -713,7 +715,8 @@ export class LoyaltyApiService {
           }`,
         );
       }
-    } else {
+    }
+    if (!member) {
       this.logger.warn(
         `ACC-DIAG recalc: member did not resolve (agentId=${metaIdOf(record, "agent") ?? "нет"})`,
       );
@@ -855,11 +858,17 @@ export class LoyaltyApiService {
     }
 
     // 1. The redemption: prefer the pending POS request (created by no one
-    // else — we do not create pending requests), else a direct burn.
+    // else — we do not create pending requests), else a direct burn. A
+    // pending request is adopted only when its amount matches the receipt:
+    // completing a larger panel request would burn points the receipt never
+    // discounted (partial redemption, ADR 0028).
     let redemptionRequestId: string | null = null;
     if (spendPoints > 0) {
       const [pending] = await this.db
-        .select({ id: redemptionRequests.id })
+        .select({
+          id: redemptionRequests.id,
+          pointsRequested: redemptionRequests.pointsRequested,
+        })
         .from(redemptionRequests)
         .where(
           and(
@@ -871,10 +880,26 @@ export class LoyaltyApiService {
         )
         .orderBy(desc(redemptionRequests.createdAt))
         .limit(1);
-      if (pending) {
+      if (pending && pending.pointsRequested === spendPoints) {
         const confirmed = await this.ledger.completeRedemption(pending.id);
         redemptionRequestId = confirmed.id;
       } else {
+        if (pending) {
+          await this.audit.recordAsync({
+            tenantId: tenant.id,
+            actor: { system: true },
+            action: "loyaltyapi.sale.pending_skipped",
+            entityType: "purchase",
+            entityId: receiptId,
+            details: {
+              receiptId,
+              pendingId: pending.id,
+              pendingPoints: pending.pointsRequested,
+              receiptPoints: spendPoints,
+            },
+            eventKey: `loyaltyapi.sale.pending_skipped:${tenant.id}:${receiptId}`,
+          });
+        }
         const shell = await this.ledger.createRedemption({
           tenantId: tenant.id,
           accountId: member.account.id,
@@ -934,7 +959,10 @@ export class LoyaltyApiService {
       }
     }
 
-    // 2. The purchase + accrual (the ledger computes the earn itself).
+    // 2. The purchase + accrual (the ledger computes the earn itself) —
+    // except when the receipt redeemed points (POS spend or a manual
+    // discount auto-burn): such a receipt earns nothing (ADR 0028), the
+    // ledger records only the purchase and the redemption link.
     await this.ledger.accrue({
       tenantId: tenant.id,
       accountId: member.account.id,
@@ -943,6 +971,7 @@ export class LoyaltyApiService {
       employeeId: null,
       amountMinor: moneyMinor,
       externalRef: `ms:loyaltyapi:${receiptId}`,
+      skipAccrual: redemptionRequestId !== null,
       basket: basketLines,
       items: positions
         .filter((p) => p.assortmentId !== null)

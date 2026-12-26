@@ -416,7 +416,7 @@ describe('MoyskladWebhookService sale-before-member ordering', () => {
     expect(deps.ledger.accrue).not.toHaveBeenCalled();
   });
 
-  it('a confirmed redemption is bound to the receipt accrual (ADR 0027)', async () => {
+  it('a confirmed redemption is bound to the receipt without an accrual (ADR 0028)', async () => {
     const db = fakeSelectDb([
       [{ id: 'store-1', status: 'active' }], // store resolves
       [{ id: 'm1', linked: true }], // member already linked
@@ -438,13 +438,15 @@ describe('MoyskladWebhookService sale-before-member ordering', () => {
       saleDoc() as never,
     );
 
-    expect(outcome).toBe('accrued 50');
+    expect(outcome).toBe('recorded without accrual (redemption receipt, ADR 0028)');
     expect(deps.redemption.applyForSaleDoc).toHaveBeenCalled();
     expect(deps.ledger.accrue).toHaveBeenCalledWith(
       expect.objectContaining({
         redemptionRequestId: 'r1',
-        // accrual runs on the money actually paid after the redemption patch
+        // the patched money is recorded on the purchase, but a redemption
+        // receipt earns nothing (ADR 0028)
         amountMinor: 15000,
+        skipAccrual: true,
       }),
     );
   });
