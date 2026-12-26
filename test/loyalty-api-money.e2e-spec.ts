@@ -196,10 +196,12 @@ describe("Loyalty API 1.0 receipt money (e2e)", () => {
     expect(response.body.bonusProgram.transactionType).toBe("SPENDING");
     expect(response.body.bonusProgram.agentBonusBalance).toBe(1000);
     expect(response.body.bonusProgram.bonusValueToSpend).toBe(400);
-    // Money part 2000 − 600 (promo) − 400 (points) = 1000 ₽ at 5% → 50 points.
-    expect(response.body.bonusProgram.bonusValueToEarn).toBe(50);
-    expect(response.body.bonusProgram.agentBonusBalanceAfter).toBe(650);
+    // Money part 2000 − 600 (promo) − 400 (points) = 1000 ₽ at 5% — but a
+    // redemption receipt earns nothing (ADR 0028): no earn line at all.
+    expect(response.body.bonusProgram.bonusValueToEarn).toBe(0);
+    expect(response.body.bonusProgram.agentBonusBalanceAfter).toBe(600);
     expect(response.body.bonusProgram.paidByBonusPoints).toBe(400.0);
+    expect(response.body.bonusProgram.receiptExtraInfo).toBe("Списано 400 б.");
     // OTP kill switch is on in this spec.
     expect(response.body.needVerification).toBe(false);
 
@@ -219,8 +221,10 @@ describe("Loyalty API 1.0 receipt money (e2e)", () => {
       bonusProgram: { transactionType: "SPENDING", preferredBonusToSpend: 300 },
     });
     expect(partial.body.bonusProgram.bonusValueToSpend).toBe(300);
-    // Promo money part 1400 − 300 = 1100 ₽ at 5% → 55 points.
-    expect(partial.body.bonusProgram.agentBonusBalanceAfter).toBe(755);
+    // A redemption receipt earns nothing (ADR 0028): the balance loses
+    // exactly the 300 spent points.
+    expect(partial.body.bonusProgram.bonusValueToEarn).toBe(0);
+    expect(partial.body.bonusProgram.agentBonusBalanceAfter).toBe(700);
     // Per-unit split from the 700 ₽ promo price: 300 ₽ of points → one unit
     // at the 500 ₽ minimum, one at 700 − 100 = 600 ₽.
     expect(partial.body.positions).toHaveLength(2);
@@ -267,7 +271,7 @@ describe("Loyalty API 1.0 receipt money (e2e)", () => {
     expect(response.body.messageForCashier).toContain("отключено");
   });
 
-  it("sale burns the redeemed points, accrues and replays idempotently", async () => {
+  it("sale burns the redeemed points, earns nothing and replays idempotently", async () => {
     const sale = async (overrides: Record<string, unknown> = {}) =>
       withToken(request(app.getHttpServer()).post("/v1/ms-loyalty/prohook/retaildemand"))
         .send({
@@ -285,7 +289,7 @@ describe("Loyalty API 1.0 receipt money (e2e)", () => {
               discountedPrice: 500.0,
             },
           ],
-          bonusProgram: { bonusValueToSpend: 1000, bonusValueToEarn: 150 },
+          bonusProgram: { bonusValueToSpend: 1000, bonusValueToEarn: 0 },
           cashSum: 3000.0,
           noCashSum: 0,
           ...overrides,
@@ -295,12 +299,88 @@ describe("Loyalty API 1.0 receipt money (e2e)", () => {
       console.log("SALE RESPONSE", JSON.stringify(response.body), response.status);
     }
     expect(response.status).toBe(201);
-    // 1000 − 1000 spent + 150 earned on the 3000 ₽ money part.
-    expect(await balance()).toBe(150);
+    // 1000 − 1000 spent; the money part earns nothing on a redemption
+    // receipt (ADR 0028).
+    expect(await balance()).toBe(0);
 
-    // Replayed notification: nothing changes.
+    // The receipt still backs refunds: the purchase is recorded with its
+    // money part, the redemption is linked, the monthly spend is counted —
+    // only the accrual entry is absent (ADR 0028).
+    const purchases = await ledger.purchasesForAccount(memberId, 1, 10);
+    expect(purchases.total).toBe(1);
+    expect(purchases.items[0].amountMinor).toBe(300_000);
+    const card = await members.findById(memberId);
+    const entries = await ledger.entriesForAccount(card.account.id, 1, 50);
+    expect(entries.items.filter((entry) => entry.entryType === "accrual")).toHaveLength(0);
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    const stats = (await client`
+      select spend_minor, purchases_count from member_period_stats
+      where member_id = ${memberId}`) as { spend_minor: number; purchases_count: number }[];
+    await client.end();
+    expect(Number(stats[0].spend_minor)).toBe(300_000);
+    expect(stats[0].purchases_count).toBe(1);
+
+    // Replayed notification: nothing changes (one purchase, one redemption).
     await sale();
-    expect(await balance()).toBe(150);
+    expect(await balance()).toBe(0);
+    expect((await ledger.purchasesForAccount(memberId, 1, 10)).total).toBe(1);
+  });
+
+  it("sale without redemption still accrues on the money part", async () => {
+    await withToken(request(app.getHttpServer()).post("/v1/ms-loyalty/prohook/retaildemand"))
+      .send({
+        retailStore: { meta: { href: "x", id: STORE_MS_ID } },
+        meta: { href: "x", id: "dddddddd-3333-7000-8000-111111111111" },
+        agent: posAgent(),
+        name: "Чек 3",
+        moment: "2026-12-17 15:00:00",
+        positions: [
+          {
+            assortment: { meta: { href: "x", id: PRODUCT_MS_ID, idType: "native", type: "product" } },
+            quantity: 2,
+            price: 1000.0,
+            discountPercent: 30,
+            discountedPrice: 700.0,
+          },
+        ],
+        bonusProgram: { bonusValueToSpend: 0, bonusValueToEarn: 70 },
+        cashSum: 1400.0,
+        noCashSum: 0,
+      })
+      .expect(201);
+    // No redemption → the 1400 ₽ money part earns 5% = 70 points as usual.
+    expect(await balance()).toBe(1070);
+  });
+
+  it("partial redemption burns exactly the POS-entered amount and earns nothing", async () => {
+    // The cashier entered 300 of the 400 absorbable / 1000 available
+    // (recalc honors preferredBonusToSpend — see the recalc test above).
+    await withToken(request(app.getHttpServer()).post("/v1/ms-loyalty/prohook/retaildemand"))
+      .send({
+        retailStore: { meta: { href: "x", id: STORE_MS_ID } },
+        meta: { href: "x", id: "dddddddd-4444-7000-8000-111111111111" },
+        agent: posAgent(),
+        name: "Чек 4",
+        moment: "2026-12-17 16:00:00",
+        positions: [
+          {
+            assortment: { meta: { href: "x", id: PRODUCT_MS_ID, idType: "native", type: "product" } },
+            quantity: 2,
+            price: 1000.0,
+            discountPercent: 40,
+            discountedPrice: 600.0,
+          },
+        ],
+        bonusProgram: { bonusValueToSpend: 300, bonusValueToEarn: 0 },
+        cashSum: 1100.0,
+        noCashSum: 0,
+      })
+      .expect(201);
+    // Exactly the entered 300 burned; no accrual on the 1100 ₽ money part.
+    expect(await balance()).toBe(700);
+    const purchases = await ledger.purchasesForAccount(memberId, 1, 10);
+    expect(purchases.total).toBe(1);
+    expect(purchases.items[0].amountMinor).toBe(110_000);
   });
 
   it("return compensates the linked sale", async () => {
@@ -325,7 +405,8 @@ describe("Loyalty API 1.0 receipt money (e2e)", () => {
         noCashSum: 0,
       })
       .expect(201);
-    expect(await balance()).toBe(150);
+    // 1000 − 1000 spent; a redemption receipt earns nothing (ADR 0028).
+    expect(await balance()).toBe(0);
 
     await withToken(request(app.getHttpServer()).post("/v1/ms-loyalty/prohook/retailsalesreturn"))
       .send({
@@ -339,7 +420,7 @@ describe("Loyalty API 1.0 receipt money (e2e)", () => {
         noCashSum: 0,
       })
       .expect(201);
-    // Redemption returned, accrual reversed — the member is whole again.
+    // Redemption returned, nothing to reverse — the member is whole again.
     expect(await balance()).toBe(1000);
   });
 

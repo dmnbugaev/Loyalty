@@ -537,6 +537,63 @@ describe("Ledger engine (e2e)", () => {
     expect(stats[0].purchases_count).toBe(1);
   });
 
+  it("skipAccrual records the purchase and the spend but pays no points", async () => {
+    await ledger.adjust({
+      tenantId,
+      accountId,
+      employeeId: cashierId,
+      points: 500,
+      reason: "seed",
+      idempotencyKey: "skip-accrual-seed",
+    });
+    const created = await request(app.getHttpServer())
+      .post("/v1/ops/redemptions")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId, purchaseAmountMinor: 200_000, pointsRequested: 300 })
+      .expect(201);
+    await ledger.completeRedemption(created.body.id);
+
+    const noEarn = () =>
+      ledger.accrue({
+        tenantId,
+        accountId,
+        memberId,
+        storeId,
+        employeeId: null,
+        amountMinor: 100_000,
+        externalRef: "ms:retaildemand:no-earn",
+        redemptionRequestId: created.body.id,
+        skipAccrual: true,
+        idempotencyKey: "moysklad:retaildemand:no-earn",
+        source: "system",
+      });
+    const result = await noEarn();
+    expect(result).toEqual({ replay: false, points: 0, entry: null });
+
+    // The redemption burned (500 − 300); no accrual entry was written.
+    const card = await members.findById(memberId);
+    expect(card.account.balancePoints).toBe(200);
+    const entries = await ledger.entriesForAccount(accountId, 1, 50);
+    expect(entries.items.filter((entry) => entry.entryType === "accrual")).toHaveLength(0);
+
+    // The money part still moves the monthly spend (ADR 0028, owner call).
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    const stats = (await client`
+      select spend_minor, purchases_count from member_period_stats
+      where member_id = ${memberId}`) as { spend_minor: number; purchases_count: number }[];
+    expect(Number(stats[0].spend_minor)).toBe(100_000);
+    expect(stats[0].purchases_count).toBe(1);
+
+    // A replay is an honest replay — one purchase, one bump.
+    const replay = await noEarn();
+    expect(replay).toEqual({ replay: true, points: 0, entry: null });
+    const stats2 = (await client`
+      select purchases_count from member_period_stats
+      where member_id = ${memberId}`) as { purchases_count: number }[];
+    await client.end();
+    expect(stats2[0].purchases_count).toBe(1);
+  });
+
   it("expiry sweeper burns overdue lots once and keeps the invariant", async () => {
     // 50 points earned now, then artificially aged into an overdue lot
     const accrual = await accrueViaApi(100_000, "ГОДН-001");

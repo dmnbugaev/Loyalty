@@ -114,6 +114,10 @@ _Avoid_: burn (в значении списания), forfeiture
 Событие обмена Points на Reward; уменьшает Balance.
 _Avoid_: spending, burn, write-off
 
+**No-Earn on Redemption** (чек со списанием не начисляет):
+Правило программы (ADR 0028): продажа, к которой привязано Redemption, не приносит Accrual — записывается purchase и траты месяца, проводки начисления нет. Канал не важен: POS МойСклад (LoyaltyAPI) или legacy-интейк с патчем чека.
+_Avoid_: earnWhileRedeeming (термин публичных условий сайта), zero-accrual
+
 **Purchase Refund** (возврат по чеку):
 Частичный или полный возврат покупки: пропорциональный откат Accrual и возврат списанных в этой продаже Points компенсирующими проводками (этап H).
 _Avoid_: reversal, chargeback

@@ -6,6 +6,7 @@ import postgres from 'postgres';
 import { AppModule } from '../src/app.module.js';
 import { RateLimitService } from '../src/auth/rate-limit.service.js';
 import { EmployeesService } from '../src/employees/employees.service.js';
+import { LedgerService } from '../src/ledger/ledger.service.js';
 import { TenantsService } from '../src/tenants/tenants.service.js';
 import { MOYSKLAD_FETCH } from '../src/imports/moysklad.client.js';
 import { bootApp, truncateAll } from './helpers.js';
@@ -54,6 +55,7 @@ describe('MoySklad automatic receipt discounts (e2e, ADR 0016)', () => {
   let app: INestApplication<App>;
   let employees: EmployeesService;
   let tenants: TenantsService;
+  let ledger: LedgerService;
   let bunkerId: string;
   let adminToken: string;
 
@@ -147,6 +149,7 @@ describe('MoySklad automatic receipt discounts (e2e, ADR 0016)', () => {
     app = await bootApp(moduleRef);
     employees = app.get(EmployeesService);
     tenants = app.get(TenantsService);
+    ledger = app.get(LedgerService);
   });
 
   afterAll(async () => {
@@ -348,6 +351,93 @@ describe('MoySklad automatic receipt discounts (e2e, ADR 0016)', () => {
       updatedSumMinor: 90_000,
     });
     await client.end();
+  });
+
+  it('redemption receipt is patched into the document but accrues nothing (ADR 0028)', async () => {
+    const cpId = '22222222-2222-7000-8000-222222222221';
+    const storeUuid = '33333333-3333-7000-8000-333333333334';
+    const saleId = '44444444-4444-7000-8000-444444444446';
+    const positionId = '45454545-4545-7000-8000-454545454546';
+
+    await registerMember(cpId, '+7 927 200-40-60');
+    const storeId = await createMappedStore(storeUuid);
+
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    // Catalog headroom: sale 1000 ₽, MoySklad minimum 500 ₽.
+    await client`
+      insert into moysklad_products
+        (tenant_id, external_id, name, data_hash, min_price_minor, sale_price_minor)
+      values (${bunkerId}, '77777777-7777-7000-8000-777777777777', 'Pod', 'hash', 50000, 100000)`;
+    // Redemption creation requires a bound messenger identity (stage C).
+    await client`
+      insert into member_identities (member_id, tenant_id, provider, provider_user_id, verified_at)
+      select id, tenant_id, 'telegram', 'tg-' || id, now() from members
+      where tenant_id = ${bunkerId} and external_refs->>'msCounterpartyId' = ${cpId}`;
+    const memberRows = (await client`
+      select id from members
+      where tenant_id = ${bunkerId} and external_refs->>'msCounterpartyId' = ${cpId}`) as {
+      id: string;
+    }[];
+    await client.end();
+    const memberId = memberRows[0].id;
+
+    // Seed 500 points and confirm a 300-point redemption (burn happens now).
+    await request(app.getHttpServer())
+      .post('/v1/ops/adjustments')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ memberId, points: 500, reason: 'seed balance', idempotencyKey: 'redemption-no-earn-seed' })
+      .expect(201);
+    const created = await request(app.getHttpServer())
+      .post('/v1/ops/redemptions')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ memberId, storeId, purchaseAmountMinor: 100_000, pointsRequested: 300 })
+      .expect(201);
+    await ledger.completeRedemption(created.body.id);
+
+    putSale(saleId, cpId, storeUuid, positionId, 100_000); // 1000 ₽
+    const sale = await request(app.getHttpServer())
+      .post(`/v1/webhooks/moysklad/${WEBHOOK_SECRET}`)
+      .send(notify('retaildemand', saleId))
+      .expect(200);
+    expect(sale.body.details[0]).toContain('recorded without accrual');
+
+    // The redemption discount landed in the document: 1000 ₽ → 700 ₽.
+    expect(positionPuts).toHaveLength(1);
+    expect(positionPuts[0]).toMatchObject({
+      entity: 'retaildemand',
+      docId: saleId,
+      positionId,
+      body: { discount: 30 },
+    });
+
+    // Ledger: the burned redemption only — no accrual entry on the receipt.
+    const reader = postgres(process.env.DATABASE_URL!, { max: 1 });
+    const entries = (await reader`
+      select entry_type, points from ledger_entries order by entry_type`) as {
+      entry_type: string;
+      points: number;
+    }[];
+    const purchases = (await reader`
+      select amount_minor, external_ref from purchases`) as {
+      amount_minor: number;
+      external_ref: string;
+    }[];
+    const links = (await reader`
+      select purchase_id from redemption_requests where id = ${created.body.id}`) as {
+      purchase_id: string | null;
+    }[];
+    const stats = (await reader`
+      select spend_minor from member_period_stats where member_id = ${memberId}`) as {
+      spend_minor: number;
+    }[];
+    await reader.end();
+    expect(entries).toHaveLength(2); // seed adjustment + redemption
+    expect(entries.filter((entry) => entry.entry_type === 'accrual')).toHaveLength(0);
+    expect(purchases).toHaveLength(1);
+    expect(Number(purchases[0].amount_minor)).toBe(70_000);
+    expect(purchases[0].external_ref).toBe(`ms:retaildemand:${saleId}`);
+    expect(links[0].purchase_id).not.toBeNull();
+    expect(Number(stats[0].spend_minor)).toBe(70_000);
   });
 
   it('a targeted percent discounts only its positions (XROS case)', async () => {

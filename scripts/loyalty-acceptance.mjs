@@ -245,6 +245,11 @@ pass(
   recalc2.status === 200 && Number(spend) > 0,
   `bonusValueToSpend=${spend} discountedPrice=${spendPos?.discountedPrice} discount%=${spendPos?.discountPercent}`,
 );
+pass(
+  "recalc SPENDING: чек со списанием не начисляет (ADR 0028)",
+  recalc2.status === 200 && Number(recalc2.json?.bonusProgram?.bonusValueToEarn) === 0,
+  `bonusValueToEarn=${recalc2.json?.bonusProgram?.bonusValueToEarn} receiptExtra=${recalc2.json?.bonusProgram?.receiptExtraInfo}`,
+);
 
 const finalize2 = await loy("/retaildemand", {
   method: "POST",
@@ -274,6 +279,48 @@ const balanceAfterSpend = await loy("/counterparty/detail", {
 });
 const bal2 = balanceAfterSpend.json?.bonusProgram?.agentBonusBalance;
 pass("списание списано с баланса", Number(bal2) < Number(bal1), `${bal1} → ${bal2}`);
+
+/* --- 5b. Частичное списание (ADR 0028): сумма кассира меньше максимума --- */
+const recalc2max = await loy("/retaildemand/recalc", {
+  method: "POST",
+  body: JSON.stringify({
+    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID, type: "retailstore" } },
+    agent: { meta: { id: memberId, type: "counterparty" }, id: memberId },
+    positions: [
+      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, type: "product", idType: "native" } }, quantity: 1, price: 350.0 },
+    ],
+    bonusProgram: { transactionType: "SPENDING" },
+  }),
+});
+const maxSpend = Number(recalc2max.json?.bonusProgram?.bonusValueToSpend);
+pass(
+  "recalc SPENDING без preferredBonusToSpend: максимум по спецификации",
+  recalc2max.status === 200 && Number.isFinite(maxSpend) && maxSpend >= 0,
+  `max bonusValueToSpend=${maxSpend}`,
+);
+
+const partialWanted = Math.max(1, Math.floor(maxSpend / 2));
+const recalc2p = await loy("/retaildemand/recalc", {
+  method: "POST",
+  body: JSON.stringify({
+    retailStore: { meta: { href: `${MS}/entity/retailstore/${RETAIL_STORE_ID}`, id: RETAIL_STORE_ID, type: "retailstore" } },
+    agent: { meta: { id: memberId, type: "counterparty" }, id: memberId },
+    positions: [
+      { assortment: { meta: { href: `${MS}/entity/product/${product.id}`, id: product.id, type: "product", idType: "native" } }, quantity: 1, price: 350.0 },
+    ],
+    bonusProgram: { transactionType: "SPENDING", preferredBonusToSpend: partialWanted },
+  }),
+});
+pass(
+  "recalc SPENDING частично: сгорает ровно введённая кассиром сумма",
+  recalc2p.status === 200 && Number(recalc2p.json?.bonusProgram?.bonusValueToSpend) === partialWanted,
+  `preferred=${partialWanted} → bonusValueToSpend=${recalc2p.json?.bonusProgram?.bonusValueToSpend} (баланс ${recalc2p.json?.bonusProgram?.agentBonusBalance})`,
+);
+pass(
+  "recalc SPENDING частично: начисления тоже нет (ADR 0028)",
+  Number(recalc2p.json?.bonusProgram?.bonusValueToEarn) === 0,
+  `bonusValueToEarn=${recalc2p.json?.bonusProgram?.bonusValueToEarn}`,
+);
 
 /* --- 6. Возврат ПА-2 через LoyaltyAPI --- */
 const ret = await ms("/entity/retailsalesreturn", {
