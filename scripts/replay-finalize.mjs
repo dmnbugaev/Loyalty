@@ -69,7 +69,7 @@ for (const id of demandIds) {
       from members m join accounts a on a.member_id = m.id
       where m.tenant_id = (select id from tenants where slug = 'prohook')
         and (m.external_refs->>'msCounterpartyId' = ${agentId}
-             or m.external_refs->'msAliasCounterpartyIds' @> ${JSON.stringify([agentId])}::jsonb)
+             or (m.external_refs->'msAliasCounterpartyIds' #>> '{}')::jsonb @> ${sql.json([agentId])}::jsonb)
       limit 1`;
     if (!linked) console.log(`  ⚠ контрагент ${agentId} не привязан к участнику Лои — начислять некому`);
     else console.log(`  участник: баланс ${linked.balance_points} б. (member ${linked.member_id})`);
