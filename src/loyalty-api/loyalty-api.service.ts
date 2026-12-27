@@ -537,6 +537,11 @@ export class LoyaltyApiService {
    */
   async recalcRetailDemand(tenant: TenantRef, body: unknown) {
     const record = asRecord(body);
+    // RCALC-DIAG: first line of every recalc — catches calls that later fail
+    // validation, so the register's spend flow is always traceable.
+    this.logger.warn(
+      `RCALC-DIAG enter: bonusProgram=${JSON.stringify(asRecord(record?.bonusProgram) ?? null)} retailStore=${metaIdOf(record, "retailStore") ?? "нет"} agent=${metaIdOf(record, "agent") ?? "нет"} positions=${Array.isArray(record?.positions) ? record.positions.length : "нет"}`,
+    );
     if (!record) throw missingParameter("body", "Требуется JSON-тело запроса");
     const store = await this.resolveStore(tenant, metaIdOf(record, "retailStore"));
     const positions = this.parsePositions(record);
