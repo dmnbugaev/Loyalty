@@ -8,6 +8,7 @@ import { RateLimitService } from "../src/auth/rate-limit.service.js";
 import { EmployeesService } from "../src/employees/employees.service.js";
 import { LedgerService } from "../src/ledger/ledger.service.js";
 import { MembersService } from "../src/members/members.service.js";
+import { LoyaltyApiService } from "../src/loyalty-api/loyalty-api.service.js";
 import { StoresService } from "../src/stores/stores.service.js";
 import { TenantsService } from "../src/tenants/tenants.service.js";
 import { MOYSKLAD_FETCH } from "../src/imports/moysklad.client.js";
@@ -19,6 +20,9 @@ const API_KEY = "loyaltyapi-money-key";
 const STORE_MS_ID = "22222222-2222-7000-8000-222222222222";
 const CP_ID = "11111111-1111-7000-8000-111111111111";
 const PRODUCT_MS_ID = "cccccccc-1111-7000-8000-111111111111";
+
+/** MoySklad retailstore lookups the stub served — the resolveStore trail. */
+let retailstoreLookups = 0;
 
 /**
  * Receipt money flow over the Loyalty API: recalc → sale → return, with the
@@ -54,6 +58,7 @@ describe("Loyalty API 1.0 receipt money (e2e)", () => {
       .useValue(async (url: string) => {
         // The retailstore lookup maps the POS point to its warehouse row.
         if (/\/entity\/retailstore\//.test(url)) {
+          retailstoreLookups += 1;
           return {
             ok: true,
             status: 200,
@@ -81,6 +86,7 @@ describe("Loyalty API 1.0 receipt money (e2e)", () => {
   beforeEach(async () => {
     await truncateAll();
     app.get(RateLimitService).reset();
+    retailstoreLookups = 0;
     process.env.LOYALTY_API_KEY_PROHOOK = API_KEY;
     process.env.MOYSKLAD_TOKEN_PROHOOK = "ms-token";
 
@@ -457,27 +463,40 @@ describe("Loyalty API 1.0 receipt money (e2e)", () => {
 
   it("POS retailstore uuid resolves to the warehouse store", async () => {
     const POS_RETAILSTORE = "99999999-9999-7000-8000-999999999999";
-    const response = await withToken(
-      request(app.getHttpServer()).post("/v1/ms-loyalty/prohook/retaildemand/recalc"),
-    )
-      .send({
-        retailStore: { meta: { href: "x", id: POS_RETAILSTORE, type: "retailstore" } },
-        agent: {
-          meta: { href: "x", id: CP_ID, type: "counterparty" },
-          phone: "+7 927 100-20-30",
-        },
-        positions: [
-          {
-            assortment: { meta: { href: "x", id: PRODUCT_MS_ID, idType: "native", type: "product" } },
-            quantity: 1,
-            price: 1000.0,
+    const call = () =>
+      withToken(
+        request(app.getHttpServer()).post("/v1/ms-loyalty/prohook/retaildemand/recalc"),
+      )
+        .send({
+          retailStore: { meta: { href: "x", id: POS_RETAILSTORE, type: "retailstore" } },
+          agent: {
+            meta: { href: "x", id: CP_ID, type: "counterparty" },
+            phone: "+7 927 100-20-30",
           },
-        ],
-        bonusProgram: { transactionType: "SPENDING", preferredBonusToSpend: 0 },
-      });
-    expect(response.status).toBe(200);
+          positions: [
+            {
+              assortment: { meta: { href: "x", id: PRODUCT_MS_ID, idType: "native", type: "product" } },
+              quantity: 1,
+              price: 1000.0,
+            },
+          ],
+          bonusProgram: { transactionType: "SPENDING", preferredBonusToSpend: 0 },
+        })
+        .expect(200);
+    const response = await call();
     // Same SKU → same promo math as the warehouse-id calls.
     expect(response.body.positions[0].discountedPrice).toBe(700.0);
+    expect(retailstoreLookups).toBe(1);
+
+    // Simulate a process restart (the in-process cache is gone): the next
+    // resolve must come from the persisted DB map and NOT from MoySklad —
+    // its API can be blocked (2026-12-27, error 1061) while registers keep
+    // working.
+    const api = app.get(LoyaltyApiService);
+    (api as unknown as { retailStoreCache: Map<string, unknown> }).retailStoreCache.clear();
+    const replay = await call();
+    expect(replay.body.positions[0].discountedPrice).toBe(700.0);
+    expect(retailstoreLookups).toBe(1);
   });
 
   it("giftcard search is a spec-shaped 404", async () => {

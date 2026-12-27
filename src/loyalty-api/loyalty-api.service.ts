@@ -6,6 +6,7 @@ import {
   loyaltyRules,
   members,
   moyskladProducts,
+  moyskladRetailStores,
   promotionApplications,
   purchases,
   redemptionRequests,
@@ -51,6 +52,9 @@ interface TenantRef {
   name: string;
 }
 
+/** How long a МС 403 on the retailstore lookup stops further lookups. */
+const RETAILSTORE_LOOKUP_COOLDOWN_MS = 5 * 60_000;
+
 interface StoreRow {
   id: string;
   name: string;
@@ -87,6 +91,14 @@ export class LoyaltyApiService {
 
   /** retailstore uuid (POS) → our store; per-process, keyed by tenant+id. */
   private readonly retailStoreCache = new Map<string, StoreRow>();
+
+  /**
+   * Per-token cooldown after MoySklad answered 403 to a retailstore lookup
+   * (2026-12-27, error 1061: МС отключила доступ пользователю): the hot
+   * register path must not hammer a blocked API — the persisted DB map
+   * below covers known points while the cooldown is on.
+   */
+  private readonly msLookupBlockedUntil = new Map<string, number>();
 
   constructor(
     @Inject(DB) private readonly db: Db,
@@ -139,13 +151,32 @@ export class LoyaltyApiService {
       )[0];
     let store = await lookup(retailStoreId);
     if (!store) {
+      // The persisted retailstore→store map (written on earlier successful
+      // MoySklad resolutions): the register path must resolve WITHOUT a
+      // MoySklad roundtrip — 2026-12-27 (МС error 1061) this fallback 403'd
+      // and every register saw «Точка продаж не найдена».
+      const [mapped] = await this.db
+        .select({ id: stores.id, name: stores.name, status: stores.status })
+        .from(moyskladRetailStores)
+        .innerJoin(stores, eq(stores.id, moyskladRetailStores.storeId))
+        .where(
+          and(
+            eq(moyskladRetailStores.tenantId, tenant.id),
+            eq(moyskladRetailStores.retailStoreMsId, retailStoreId),
+          ),
+        )
+        .limit(1);
+      if (mapped) store = mapped;
+    }
+    if (!store) {
       const token = process.env[`MOYSKLAD_TOKEN_${tenant.slug.toUpperCase().replace(/-/g, "_")}`];
-      if (token) {
+      if (token && Date.now() >= (this.msLookupBlockedUntil.get(token) ?? 0)) {
         const response = await this.msFetch(
           `https://api.moysklad.ru/api/remap/1.2/entity/retailstore/${retailStoreId}`,
           { method: "GET", headers: { Authorization: `Bearer ${token}` } },
         );
         if (response.ok) {
+          this.msLookupBlockedUntil.delete(token);
           const body = (JSON.parse(await response.text()) as {
             store?: { meta?: { href?: string } };
           }).store?.meta?.href;
@@ -153,6 +184,10 @@ export class LoyaltyApiService {
             /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i,
           )?.[0];
           if (warehouseId) store = await lookup(warehouseId);
+        } else if (response.status === 403) {
+          // МойСклад отключила доступ к API (код 1061) — не стучаться в
+          // заблокированный API из горячего пути кассы.
+          this.msLookupBlockedUntil.set(token, Date.now() + RETAILSTORE_LOOKUP_COOLDOWN_MS);
         }
       }
     }
@@ -160,6 +195,19 @@ export class LoyaltyApiService {
       throw missingParameter("retailStoreId", "Точка продаж не найдена в программе лояльности");
     }
     this.retailStoreCache.set(cacheKey, store);
+    // Write through the persisted map (once per process per point — the
+    // in-process cache above absorbs repeats).
+    await this.db
+      .insert(moyskladRetailStores)
+      .values({
+        tenantId: tenant.id,
+        retailStoreMsId: retailStoreId,
+        storeId: store.id,
+      })
+      .onConflictDoUpdate({
+        target: [moyskladRetailStores.tenantId, moyskladRetailStores.retailStoreMsId],
+        set: { storeId: store.id, updatedAt: new Date() },
+      });
     return store;
   }
 

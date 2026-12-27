@@ -7,6 +7,9 @@ import { domainToASCII } from 'node:url';
 
 /** Injectable fetch so tests can stub the MoySklad API. */
 export const MOYSKLAD_FETCH = Symbol('MOYSKLAD_FETCH');
+
+/** How long a 403 (API access disabled, code 1061) stops calls for a token. */
+const MS_403_COOLDOWN_MS = 5 * 60_000;
 export type FetchLike = (
   url: string,
   init?: { method?: string; headers: Record<string, string>; body?: string },
@@ -257,6 +260,15 @@ export class MoySkladClient {
   constructor(@Inject(MOYSKLAD_FETCH) private readonly fetchImpl: FetchLike) {}
 
   /**
+   * Per-token cooldown after МойСклад answered 403 (2026-12-27: «Отсутствует
+   * доступ к API для данного пользователя», код 1061 — МС отключила API
+   * пользователю после шторма, как и 16.12). Every further request during
+   * the block only storms a closed door and prolongs the ban, so once a 403
+   * is seen all calls for this token fail fast for the cooldown window.
+   */
+  private readonly blockedUntilByToken = new Map<string, number>();
+
+  /**
    * One request with network and temporary-5xx retries — the egress to
    * MoySklad is flaky on long pagination runs, and a dropped socket must not
    * kill a whole sync
@@ -274,6 +286,15 @@ export class MoySkladClient {
     let networkAttempt = 0;
     let httpAttempt = 0;
     let rateAttempt = 0;
+    const bearer =
+      typeof headers.Authorization === 'string' && headers.Authorization.startsWith('Bearer ')
+        ? headers.Authorization
+        : undefined;
+    if (bearer && Date.now() < (this.blockedUntilByToken.get(bearer) ?? 0)) {
+      throw new ServiceUnavailableException(
+        'МойСклад API недоступен: доступ к API заблокирован (HTTP 403), пауза перед повтором',
+      );
+    }
     for (;;) {
       let response: {
         ok: boolean;
@@ -305,7 +326,14 @@ export class MoySkladClient {
         httpAttempt += 1;
         continue;
       }
-      if (response.status !== 429) return response;
+      if (response.status !== 429) {
+        if (response.ok) {
+          this.blockedUntilByToken.delete(bearer!);
+        } else if (response.status === 403 && bearer) {
+          this.blockedUntilByToken.set(bearer, Date.now() + MS_403_COOLDOWN_MS);
+        }
+        return response;
+      }
       if (rateAttempt >= rateLimitDelaysMs.length) return response;
       const fallbackDelay = rateLimitDelaysMs[rateAttempt];
       rateAttempt += 1;

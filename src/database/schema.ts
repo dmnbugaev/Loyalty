@@ -1186,3 +1186,35 @@ export const idempotencyKeys = pgTable(
   },
   (t) => [index('idempotency_keys_expires_idx').on(t.expiresAt)],
 );
+
+/**
+ * POS retailstore UUID → our store row. The MoySklad register sends the
+ * retailstore id in every LoyaltyAPI call; the first resolution costs a
+ * MoySklad API roundtrip (retailstore.store → warehouse), and every later
+ * one must come from here — otherwise a MoySklad API block/outage breaks
+ * store resolution for ALL registers (2026-12-27: error 1061 → «Точка
+ * продаж не найдена» на кассах). One warehouse may serve several
+ * retailstores, hence a mapping table rather than a column on stores.
+ */
+export const moyskladRetailStores = pgTable(
+  'moysklad_retail_stores',
+  {
+    id: id(),
+    tenantId: uuid()
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    /** MoySklad retailstore (точка продаж) UUID, as the POS sends it. */
+    retailStoreMsId: text().notNull(),
+    storeId: uuid()
+      .notNull()
+      .references(() => stores.id, { onDelete: 'cascade' }),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex('moysklad_retail_stores_tenant_ms_unique').on(
+      t.tenantId,
+      t.retailStoreMsId,
+    ),
+    index('moysklad_retail_stores_store_idx').on(t.storeId),
+  ],
+);
