@@ -281,7 +281,12 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.journal_tail == 'true'
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
-            "journalctl -u loyalty -n 1200 --no-pager | grep -aE 'RCALC-DIAG|ACC-DIAG|ms-loyalty|Lognex-Discount|recalc|retaildemand|reject|ERROR|WARN' | tail -200 || tail -80 /var/log/loyalty/*.log 2>/dev/null || echo 'no journal access'"
+            "echo '=== first 403 today ==='; journalctl -u loyalty --since '2026-12-27 04:00:00' --no-pager | grep -a 'HTTP 403' | head -3; \
+             echo '=== env file ==='; stat -c '%y %n' /var/www/Loyalty/.env; \
+             grep -c '^MOYSKLAD_TOKEN_PROHOOK=' /var/www/Loyalty/.env; \
+             grep '^MOYSKLAD_TOKEN_PROHOOK=' /var/www/Loyalty/.env | sha256sum; \
+             echo '=== ms api status with server token ==='; cd /var/www/Loyalty && node --env-file=.env -e 'fetch(\"https://api.moysklad.ru/api/remap/1.2/context\",{headers:{Authorization:\"Bearer \"+process.env.MOYSKLAD_TOKEN_PROHOOK}}).then(r=>console.log(\"context HTTP\",r.status)).catch(e=>console.log(\"ERR\",e.message))'; \
+             echo '=== recent warns ==='; journalctl -u loyalty -n 400 --no-pager | grep -aE 'ACC-DIAG|RCALC-DIAG|ms-loyalty|reject|ERROR|WARN' | tail -40"
 
       - name: Bunker returns + POS pilot diagnostics (read-only)
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.bunker_returns_diag == 'true'
