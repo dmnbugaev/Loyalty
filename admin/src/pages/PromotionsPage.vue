@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import AppLayout from '../components/AppLayout.vue';
 import AppIcon from '../components/AppIcon.vue';
 import Drawer from '../components/ui/Drawer.vue';
@@ -539,6 +539,15 @@ const percentTargetsInvalid = computed(
     percentTargetsEnabled.value &&
     targetProducts.value.length === 0,
 );
+// The API guard (incident 2026-12-24) rejects a receipt-wide percent discount
+// combined with a product trigger: it would hit every receipt position, not
+// just the trigger products. Block it in the form with an actionable message.
+const receiptWideBlocked = computed(
+  () =>
+    promoKind.value === 'discount_percent' &&
+    triggerProducts.value.length > 0 &&
+    !percentTargetsEnabled.value,
+);
 const formInvalid = computed(
   () =>
     busy.value ||
@@ -549,8 +558,21 @@ const formInvalid = computed(
     conditionsInvalid.value ||
     limitInvalid.value ||
     periodInvalid.value ||
-    percentTargetsInvalid.value,
+    percentTargetsInvalid.value ||
+    receiptWideBlocked.value,
 );
+
+// Turning on "selected products only" copies the trigger products into the
+// discount targets: that is what the operator almost always means.
+watch(percentTargetsEnabled, (enabled) => {
+  if (
+    enabled &&
+    targetProducts.value.length === 0 &&
+    triggerProducts.value.length > 0
+  ) {
+    targetProducts.value = [...triggerProducts.value];
+  }
+});
 
 /** Rule payload for the selected kind (ADR 0016 percent + ADR 0023 fixed). */
 function rulePayload(): { ruleType: PromoKind; parameters: Record<string, unknown> } {
@@ -1475,6 +1497,13 @@ const filtered = computed(() => {
         </div>
         <div v-if="periodInvalid" class="error-note" role="alert">
           Окончание акции должно быть позже начала.
+        </div>
+        <div v-if="receiptWideBlocked" class="error-note" role="alert">
+          Процентная скидка при товарном условии не может действовать «на весь
+          чек» — она легла бы на каждую позицию чека, а не только на товары
+          условия. Включите «только на выбранные товары» (товары условия
+          подставятся в список скидки автоматически) или уберите товарное
+          условие.
         </div>
         <div v-if="actionError" class="error-note" role="alert">
           {{ actionError }}
