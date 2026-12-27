@@ -537,14 +537,6 @@ export class LoyaltyApiService {
    */
   async recalcRetailDemand(tenant: TenantRef, body: unknown) {
     const record = asRecord(body);
-    // RCALC-DIAG: first line of every recalc — catches calls that later fail
-    // validation, so the register's spend flow is always traceable. The full
-    // body is logged because the register may carry the cashier's chosen
-    // amount outside bonusProgram (root/agent) — the spec puts it inside,
-    // the register has to be seen as it behaves.
-    this.logger.warn(
-      `RCALC-DIAG enter: body=${JSON.stringify(body).slice(0, 1500)}`,
-    );
     if (!record) throw missingParameter("body", "Требуется JSON-тело запроса");
     const store = await this.resolveStore(tenant, metaIdOf(record, "retailStore"));
     const positions = this.parsePositions(record);
@@ -650,14 +642,6 @@ export class LoyaltyApiService {
       // System-wide per-receipt ceiling — holds even with no redemption rule.
       candidate = Math.min(candidate, MAX_REDEMPTION_POINTS_PER_CHECK);
       spendPoints = Math.max(0, Math.min(candidate, preferred ?? candidate));
-      // RCALC-DIAG: what the register actually sends when the cashier picks
-      // the spend amount (stepper) — needed to pin down partial-redemption
-      // reports; remove once the flow is confirmed.
-      this.logger.warn(
-        `RCALC-DIAG spend: bonusProgram=${JSON.stringify(bonusProgram)} spending=${spending} preferred=${preferred} candidate=${candidate} spend=${spendPoints}`,
-      );
-    } else if (spending) {
-      this.logger.warn(`RCALC-DIAG spend: SPENDING without member, bonusProgram=${JSON.stringify(bonusProgram)}`);
     }
 
     // ── Per-unit allocation with row splits (the spec allows splitting a
@@ -847,9 +831,6 @@ export class LoyaltyApiService {
       0,
       Math.floor(Number(bonusProgram.bonusValueToSpend ?? record.bonusValueToSpend ?? 0) || 0),
     );
-    // RCALC-DIAG: what the register echoes back at finalize — pairs with the
-    // recalc-side log to trace the cashier's chosen amount end to end.
-    this.logger.warn(`RCALC-DIAG finalize: bonusProgram=${JSON.stringify(bonusProgram)} spend=${spendPoints}`);
     const cashMinor = LoyaltyApiService.toMinor(record.cashSum);
     const noCashMinor = LoyaltyApiService.toMinor(record.noCashSum);
     const moneyMinor = cashMinor + noCashMinor;

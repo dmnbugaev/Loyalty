@@ -132,6 +132,7 @@ loyalty-настройки кассы в apps-api, снапшот инсталл
 
 ## Ловушки и уроки (важно при реализации)
 
+- **Касса шлёт `preferredBonusToSpend` НА КОРНЕ запроса recalc, а не внутри `bonusProgram`, как в спеке** (подтверждено журналом 27.12, Энтузиастов 54: степпер кассира приезжал как корневое поле при `bonusProgram={"transactionType":"SPENDING"}`). Наш парсер читает оба места (3c7f415) — не «упрощать» обратно к спеке, иначе касса снова будет списывать максимум: без суммы спека велит возвращать максимум доступного. В финализации то же — читаем `bonusValueToSpend` из обоих мест.
 - **Касса шлёт retailStore.meta.id = UUID ТОЧКИ ПРОДАЖ (retailstore), а не склада** — в `stores.external_id` лежит склад (на нём intake). `resolveStore` в loyalty-api умеет фолбэк: retailstore → MoySklad (`retailstore.store`) → наш склад, с кэшем (18.12).
 - **Скидочные акции едут в recalc** (18.12): `selectActiveDiscount` → позиции POS; списание меряет headroom от промо-цены; начисление — от промо money part; `discountPercent` позиции = акция+списание от базовой цены МС. Автопатч для loyalty-сетей выключен интейком — двойных скидок нет.
 - **OTP_CONFIRMATION_DISABLED=true на проде** (18.12, временное) — списания без кода; возврат включения в OTP-CONFIRMATION-BYPASS.md.
