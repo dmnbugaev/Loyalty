@@ -638,6 +638,14 @@ export class LoyaltyApiService {
       // System-wide per-receipt ceiling — holds even with no redemption rule.
       candidate = Math.min(candidate, MAX_REDEMPTION_POINTS_PER_CHECK);
       spendPoints = Math.max(0, Math.min(candidate, preferred ?? candidate));
+      // RCALC-DIAG: what the register actually sends when the cashier picks
+      // the spend amount (stepper) — needed to pin down partial-redemption
+      // reports; remove once the flow is confirmed.
+      this.logger.warn(
+        `RCALC-DIAG spend: bonusProgram=${JSON.stringify(bonusProgram)} spending=${spending} preferred=${preferred} candidate=${candidate} spend=${spendPoints}`,
+      );
+    } else if (spending) {
+      this.logger.warn(`RCALC-DIAG spend: SPENDING without member, bonusProgram=${JSON.stringify(bonusProgram)}`);
     }
 
     // ── Per-unit allocation with row splits (the spec allows splitting a
@@ -822,6 +830,9 @@ export class LoyaltyApiService {
 
     const bonusProgram = asRecord(record.bonusProgram) ?? {};
     const spendPoints = Math.max(0, Math.floor(Number(bonusProgram.bonusValueToSpend ?? 0) || 0));
+    // RCALC-DIAG: what the register echoes back at finalize — pairs with the
+    // recalc-side log to trace the cashier's chosen amount end to end.
+    this.logger.warn(`RCALC-DIAG finalize: bonusProgram=${JSON.stringify(bonusProgram)} spend=${spendPoints}`);
     const cashMinor = LoyaltyApiService.toMinor(record.cashSum);
     const noCashMinor = LoyaltyApiService.toMinor(record.noCashSum);
     const moneyMinor = cashMinor + noCashMinor;
