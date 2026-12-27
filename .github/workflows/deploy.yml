@@ -281,12 +281,11 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.journal_tail == 'true'
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
-            "echo '=== first 403 today ==='; journalctl -u loyalty --since '2026-12-27 04:00:00' --no-pager | grep -a 'HTTP 403' | head -3; \
-             echo '=== env file ==='; stat -c '%y %n' /var/www/Loyalty/.env; \
-             grep -c '^MOYSKLAD_TOKEN_PROHOOK=' /var/www/Loyalty/.env; \
-             grep '^MOYSKLAD_TOKEN_PROHOOK=' /var/www/Loyalty/.env | sha256sum; \
-             echo '=== ms api status with server token ==='; cd /var/www/Loyalty && node --env-file=.env -e 'fetch(\"https://api.moysklad.ru/api/remap/1.2/context\",{headers:{Authorization:\"Bearer \"+process.env.MOYSKLAD_TOKEN_PROHOOK}}).then(r=>console.log(\"context HTTP\",r.status)).catch(e=>console.log(\"ERR\",e.message))'; \
-             echo '=== recent warns ==='; journalctl -u loyalty -n 400 --no-pager | grep -aE 'ACC-DIAG|RCALC-DIAG|ms-loyalty|reject|ERROR|WARN' | tail -40"
+            "echo '=== ms 403 body ==='; cd /var/www/Loyalty && node --env-file=.env -e 'fetch(\"https://api.moysklad.ru/api/remap/1.2/context\",{headers:{Authorization:\"Bearer \"+process.env.MOYSKLAD_TOKEN_PROHOOK}}).then(async r=>console.log(\"HTTP\",r.status,\"|\",(await r.text()).slice(0,300))).catch(e=>console.log(\"ERR\",e.message))'; \
+             echo '=== first 403 since yesterday ==='; journalctl -u loyalty --since '2026-12-26 00:00:00' --no-pager | grep -a 'HTTP 403' | head -3; \
+             echo '=== 403 count by hour ==='; journalctl -u loyalty --since '2026-12-27 00:00:00' --no-pager | grep -a 'HTTP 403' | cut -c1-15 | sort | uniq -c | head -30; \
+             echo '=== loyalty flags in env ==='; grep -E 'LOYALTY_API_(TENANTS|INTAKE_EXCLUDE)' /var/www/Loyalty/.env; \
+             echo '=== recent warns ==='; journalctl -u loyalty -n 400 --no-pager | grep -aE 'ACC-DIAG|ms-loyalty|reject|ERROR|WARN' | tail -30"
 
       - name: Bunker returns + POS pilot diagnostics (read-only)
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.bunker_returns_diag == 'true'
