@@ -327,8 +327,8 @@ export class MoySkladClient {
         continue;
       }
       if (response.status !== 429) {
-        if (response.ok) {
-          this.blockedUntilByToken.delete(bearer!);
+        if (response.ok && bearer) {
+          this.blockedUntilByToken.delete(bearer);
         } else if (response.status === 403 && bearer) {
           this.blockedUntilByToken.set(bearer, Date.now() + MS_403_COOLDOWN_MS);
         }

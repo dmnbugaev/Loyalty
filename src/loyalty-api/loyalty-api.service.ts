@@ -196,18 +196,27 @@ export class LoyaltyApiService {
     }
     this.retailStoreCache.set(cacheKey, store);
     // Write through the persisted map (once per process per point — the
-    // in-process cache above absorbs repeats).
-    await this.db
-      .insert(moyskladRetailStores)
-      .values({
-        tenantId: tenant.id,
-        retailStoreMsId: retailStoreId,
-        storeId: store.id,
-      })
-      .onConflictDoUpdate({
-        target: [moyskladRetailStores.tenantId, moyskladRetailStores.retailStoreMsId],
-        set: { storeId: store.id, updatedAt: new Date() },
-      });
+    // in-process cache above absorbs repeats). Bookkeeping must never fail
+    // a checkout: a hiccup here only costs a repeat write later.
+    try {
+      await this.db
+        .insert(moyskladRetailStores)
+        .values({
+          tenantId: tenant.id,
+          retailStoreMsId: retailStoreId,
+          storeId: store.id,
+        })
+        .onConflictDoUpdate({
+          target: [moyskladRetailStores.tenantId, moyskladRetailStores.retailStoreMsId],
+          set: { storeId: store.id, updatedAt: new Date() },
+        });
+    } catch (error) {
+      this.logger.warn(
+        `retailstore map write failed for ${tenant.slug}/${retailStoreId}: ${
+          error instanceof Error ? error.message : "unknown"
+        }`,
+      );
+    }
     return store;
   }
 

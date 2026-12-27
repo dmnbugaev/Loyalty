@@ -141,6 +141,13 @@
       "when": 1797521072484,
       "tag": "0019_lucky_leopardon",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1798371512673,
+      "tag": "0020_flat_mad_thinker",
+      "breakpoints": true
     }
   ]
 }
