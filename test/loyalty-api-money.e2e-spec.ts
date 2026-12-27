@@ -243,6 +243,37 @@ describe("Loyalty API 1.0 receipt money (e2e)", () => {
     expect(earning.body.bonusProgram.agentBonusBalanceAfter).toBe(1070);
   });
 
+  it("recalc accepts preferredBonusToSpend at the request root (register behavior)", async () => {
+    // The real MoySklad register (Энтузиастов 54, 2026-12-27) sends the
+    // cashier's stepper amount at the request ROOT while bonusProgram holds
+    // only transactionType — the spec puts the field inside bonusProgram;
+    // both placements must work.
+    const response = await withToken(
+      request(app.getHttpServer()).post("/v1/ms-loyalty/prohook/retaildemand/recalc"),
+    )
+      .send({
+        retailStore: { meta: { href: "x", id: STORE_MS_ID, type: "retailstore" }, name: "Алексеевская 7Б" },
+        agent: {
+          meta: { href: "x", id: CP_ID, type: "counterparty" },
+          name: "Смирнов Алексей Петрович",
+          phone: "+7 927 100-20-30",
+        },
+        positions: [
+          {
+            assortment: { meta: { href: "x", id: PRODUCT_MS_ID, idType: "native", type: "product" } },
+            quantity: 2,
+            price: 1000.0,
+          },
+        ],
+        bonusProgram: { transactionType: "SPENDING" },
+        preferredBonusToSpend: 200,
+      })
+      .expect(200);
+    expect(response.body.bonusProgram.bonusValueToSpend).toBe(200);
+    expect(response.body.bonusProgram.bonusValueToEarn).toBe(0);
+    expect(response.body.bonusProgram.agentBonusBalanceAfter).toBe(800);
+  });
+
   it("recalc folds promotion price discounts into positions and the earn base", async () => {
     const response = await recalc({
       bonusProgram: { transactionType: "SPENDING", preferredBonusToSpend: 0 },

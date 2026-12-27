@@ -605,7 +605,11 @@ export class LoyaltyApiService {
 
     const bonusProgram = asRecord(record.bonusProgram) ?? {};
     const spending = asString(bonusProgram.transactionType) === "SPENDING";
-    const preferredRaw = bonusProgram.preferredBonusToSpend;
+    // The spec puts preferredBonusToSpend inside bonusProgram, but the real
+    // register sends it at the request ROOT (observed 2026-12-27: РМК Энтузиастов 54,
+    // stepper edits came through as root-level fields while bonusProgram held
+    // only transactionType). Accept both.
+    const preferredRaw = bonusProgram.preferredBonusToSpend ?? record.preferredBonusToSpend;
     const preferred =
       preferredRaw === undefined || preferredRaw === null
         ? null
@@ -837,7 +841,12 @@ export class LoyaltyApiService {
       : null;
 
     const bonusProgram = asRecord(record.bonusProgram) ?? {};
-    const spendPoints = Math.max(0, Math.floor(Number(bonusProgram.bonusValueToSpend ?? 0) || 0));
+    // Same root-level fallback as recalc: the register has been seen carrying
+    // bonus fields outside bonusProgram.
+    const spendPoints = Math.max(
+      0,
+      Math.floor(Number(bonusProgram.bonusValueToSpend ?? record.bonusValueToSpend ?? 0) || 0),
+    );
     // RCALC-DIAG: what the register echoes back at finalize — pairs with the
     // recalc-side log to trace the cashier's chosen amount end to end.
     this.logger.warn(`RCALC-DIAG finalize: bonusProgram=${JSON.stringify(bonusProgram)} spend=${spendPoints}`);
