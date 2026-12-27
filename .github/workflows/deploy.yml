@@ -281,7 +281,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.journal_tail == 'true'
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
-            "journalctl -u loyalty -n 250 --no-pager | grep -aE 'RCALC-DIAG|ACC-DIAG|ms-loyalty|Lognex-Discount|recalc|retaildemand|reject|ERROR|WARN' | tail -80 || tail -80 /var/log/loyalty/*.log 2>/dev/null || echo 'no journal access'"
+            "journalctl -u loyalty -n 1200 --no-pager | grep -aE 'RCALC-DIAG|ACC-DIAG|ms-loyalty|Lognex-Discount|recalc|retaildemand|reject|ERROR|WARN' | tail -200 || tail -80 /var/log/loyalty/*.log 2>/dev/null || echo 'no journal access'"
 
       - name: Bunker returns + POS pilot diagnostics (read-only)
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.bunker_returns_diag == 'true'
