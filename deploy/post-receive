@@ -32,10 +32,11 @@ while read -r oldrev newrev refname; do
   fi
 
   # Миграции читают DATABASE_URL из .env рядом с приложением
-  # (кладёт deploy/bootstrap.sh).
+  # (кладёт deploy/bootstrap.sh). Вывод НЕ глушится: «тихая» миграция
+  # 2026-12-27 (0020) не применилась и никто этого не заметил.
   echo "post-receive: db:migrate"
   set -a; . ./.env; set +a
-  npm run db:migrate >/dev/null
+  npm run db:migrate
 
   echo "post-receive: restart loyalty.service"
   sudo systemctl restart loyalty.service
