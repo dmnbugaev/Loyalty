@@ -125,6 +125,10 @@ const currentTenantName = computed(
       ?.name ?? '',
 );
 const filterStatus = ref('current');
+/** Free-text search: название акции или товар (цель/триггер). */
+const searchQuery = ref('');
+const searchTimer = ref<ReturnType<typeof setTimeout> | undefined>(undefined);
+const searchVersion = ref(0);
 const error = ref('');
 const actionError = ref('');
 const drawerOpen = ref(false);
@@ -313,17 +317,29 @@ async function loadStores(): Promise<void> {
 
 async function load(): Promise<void> {
   try {
-    const params =
-      filterStatus.value && filterStatus.value !== 'current'
-        ? `?status=${filterStatus.value}`
-        : '';
+    const params = new URLSearchParams();
+    if (filterStatus.value && filterStatus.value !== 'current')
+      params.set('status', filterStatus.value);
+    const query = searchQuery.value.trim();
+    if (query) params.set('query', query);
+    const suffix = params.toString() ? `?${params.toString()}` : '';
     [promotions.value, slots.value] = await Promise.all([
-      api.get<Promotion[]>(withTenant(`/v1/promotions${params}`)),
+      api.get<Promotion[]>(withTenant(`/v1/promotions${suffix}`)),
       api.get<SlotsReport>('/v1/promotions/slots'),
     ]);
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Ошибка загрузки';
   }
+}
+
+/** Debounced search: each keystroke re-fetches the list from the API. */
+function onSearchInput(): void {
+  clearTimeout(searchTimer.value);
+  const version = ++searchVersion.value;
+  searchTimer.value = setTimeout(() => {
+    searchTimer.value = undefined;
+    if (searchVersion.value === version) void load();
+  }, 300);
 }
 
 onMounted(async () => {
@@ -830,16 +846,15 @@ const filtered = computed(() => {
           </option>
         </select>
         <template v-if="slots">
-          <span class="muted" style="font-size: 13px"
-            >слоты <b class="num">{{ slots.used }}</b> / {{ slots.max }}</span
+          <span
+            v-for="entry in slots.byTenant"
+            :key="entry.tenantId"
+            class="muted"
+            style="font-size: 13px; white-space: nowrap"
           >
-          <div class="slots">
-            <i
-              v-for="i in slots.max"
-              :key="i"
-              :class="{ used: i <= slots.used }"
-            />
-          </div>
+            {{ slots.byTenant.length > 1 ? `${entry.tenantName}: ` : "" }}слоты
+            <b class="num">{{ entry.active }}</b> / {{ slots.max }}
+          </span>
         </template>
         <button
           v-if="canManage"
@@ -882,6 +897,13 @@ const filtered = computed(() => {
         </select>
         <AppIcon name="chevronDown" :size="16" />
       </span>
+      <input
+        v-model="searchQuery"
+        class="search-input"
+        placeholder="Поиск: название акции или товар…"
+        aria-label="Поиск акций по названию или товару"
+        @input="onSearchInput"
+      />
       <span class="grow" />
       <span class="muted count-note"
         >{{ filtered.length }} из {{ promotions.length }}</span
@@ -991,7 +1013,12 @@ const filtered = computed(() => {
     </div>
     <div v-else class="empty panel">
       <span class="empty-icon"><AppIcon name="tag" :size="20" /></span>
-      Акций нет. Создайте первую — она появится здесь как черновик
+      <template v-if="searchQuery.trim()">
+        Ничего не найдено — проверьте название или товар
+      </template>
+      <template v-else>
+        Акций нет. Создайте первую — она появится здесь как черновик
+      </template>
     </div>
 
     <Drawer
@@ -1565,6 +1592,13 @@ const filtered = computed(() => {
 }
 .count-note {
   font-size: 13px;
+}
+
+/* free-text search: same 44px height as the status select */
+.search-input {
+  height: 44px;
+  min-width: 220px;
+  max-width: 320px;
 }
 
 /* status chips: identical geometry in every row */

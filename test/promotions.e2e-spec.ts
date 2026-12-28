@@ -133,8 +133,8 @@ describe('Promotions: 20 slots, lifecycle, accrual override (e2e)', () => {
       .expect(403);
   });
 
-  it('platform-wide slot limit of 20 active promotions is enforced', async () => {
-    // The default was raised to 50 (18.12); pin the setting to keep testing
+  it('per-network slot limit of 20 active promotions is enforced', async () => {
+    // The default is 100 per network (28.12); pin the setting to keep testing
     // the limit mechanics at a small number.
     const client = postgres(process.env.DATABASE_URL!, { max: 1 });
     await client`update system_settings set value = '{"maxActive": 20}'::jsonb where key = 'promotions.max_active'`;
@@ -227,9 +227,70 @@ describe('Promotions: 20 slots, lifecycle, accrual override (e2e)', () => {
         .expect(409);
     } finally {
       const restore = postgres(process.env.DATABASE_URL!, { max: 1 });
-      await restore`update system_settings set value = '{"maxActive": 50}'::jsonb where key = 'promotions.max_active'`;
+      await restore`update system_settings set value = '{"maxActive": 100}'::jsonb where key = 'promotions.max_active'`;
       await restore.end();
     }
+  });
+
+  it('searches promotions by title and by the products they target or trigger on', async () => {
+    const client = postgres(process.env.DATABASE_URL!, { max: 1 });
+    // Catalog rows for the tenant: the search resolves names/articles to ids.
+    const cartridgeId = 'ms-cartridge-1';
+    const podId = 'ms-pod-2';
+    const liquidId = 'ms-liquid-3';
+    await client`
+      insert into moysklad_products (tenant_id, external_id, name, article, data_hash)
+      values
+        (${prohookId}, ${cartridgeId}, 'Картридж Vaporesso XROS 0.8', 'XR-08', 'h1'),
+        (${prohookId}, ${podId}, 'Под Elf Bar BC5000', 'EB-5000', 'h2'),
+        (${prohookId}, ${liquidId}, 'Жидкость Bad Drip 50мл', 'BD-50', 'h3')`;
+    await client.end();
+
+    const make = async (
+      title: string,
+      body: Record<string, unknown>,
+    ): Promise<string> => {
+      const response = await request(app.getHttpServer())
+        .post('/v1/promotions')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ title, ...body })
+        .expect(201);
+      return response.body.id as string;
+    };
+    const percentTarget = await make('Скидка на картриджи', {
+      rules: [
+        {
+          ruleType: 'discount_percent',
+          parameters: { percent: 10, targetExternalIds: [cartridgeId] },
+        },
+      ],
+    });
+    const trigger = await make('Баллы за поды', {
+      rules: [{ ruleType: 'accrual_fixed', parameters: { points: 200 } }],
+      conditions: { products: { externalIds: [podId], minQtyPerItem: 2 } },
+    });
+    const plain = await make('Обычная акция без товаров', {
+      rules: [{ ruleType: 'accrual_percent', parameters: { percent: 7 } }],
+    });
+
+    const searchIds = async (query: string): Promise<string[]> => {
+      const response = await request(app.getHttpServer())
+        .get(`/v1/promotions?query=${encodeURIComponent(query)}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(200);
+      return response.body.map((row: { id: string }) => row.id as string);
+    };
+
+    // By product name (partial, case-insensitive) → the discount promotion.
+    expect(await searchIds('картридж')).toEqual([percentTarget]);
+    // By article → the trigger promotion.
+    expect(await searchIds('EB-5000')).toEqual([trigger]);
+    // By pasted external id → the discount promotion.
+    expect(await searchIds(cartridgeId)).toEqual([percentTarget]);
+    // By title.
+    expect(await searchIds('обычная')).toEqual([plain]);
+    // Nothing matches.
+    expect(await searchIds('несуществующий товар')).toEqual([]);
   });
 
   it('active promotion overrides the base accrual rule for its stores only', async () => {

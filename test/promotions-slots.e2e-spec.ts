@@ -67,7 +67,7 @@ describe('Slot limit concurrency (BE-13) (e2e)', () => {
 
   afterAll(async () => {
     const restore = postgres(process.env.DATABASE_URL!, { max: 1 });
-    await restore`update system_settings set value = '{"maxActive": 50}'::jsonb where key = 'promotions.max_active'`;
+    await restore`update system_settings set value = '{"maxActive": 100}'::jsonb where key = 'promotions.max_active'`;
     await restore.end();
   });
 
@@ -114,6 +114,68 @@ describe('Slot limit concurrency (BE-13) (e2e)', () => {
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(200);
     expect(slots.body.used).toBe(1);
+  });
+
+  /** 28.12: the limit is per network — one network's promotions never eat
+   *  another network's slots, even at maxActive=1. */
+  it('slots are independent between networks', async () => {
+    const bunkerTenant = (
+      await tenants.create({ slug: 'bunker', name: 'Бункер' })
+    ).id;
+    await employees.create({
+      login: 'bunker-admin',
+      password: PASSWORD,
+      fullName: 'Bunker Admin',
+      role: 'tenant_admin',
+      tenantId: bunkerTenant,
+    });
+    const bunkerToken = await login(app, 'bunker-admin');
+
+    // ProHook's slot is taken.
+    const prohookPromo = await createPromotion('ProHook активная');
+    await activate(prohookPromo).expect(200);
+
+    // Бункер's own activation must succeed despite the full platform count.
+    const bunkerCreate = await request(app.getHttpServer())
+      .post('/v1/promotions')
+      .set('Authorization', `Bearer ${bunkerToken}`)
+      .send({
+        title: 'Бункер активная',
+        rules: [{ ruleType: 'accrual_percent', parameters: { percent: 5 } }],
+      })
+      .expect(201);
+    await request(app.getHttpServer())
+      .patch(`/v1/promotions/${bunkerCreate.body.id}/status`)
+      .set('Authorization', `Bearer ${bunkerToken}`)
+      .send({ status: 'active' })
+      .expect(200);
+
+    // And a second ProHook promotion is still blocked by ProHook's own limit.
+    const secondProhook = await createPromotion('ProHook вторая');
+    const response = await activate(secondProhook);
+    expect(response.status).toBe(409);
+
+    // Each network's scoped report shows only its own usage.
+    const prohookSlots = await request(app.getHttpServer())
+      .get('/v1/promotions/slots')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(prohookSlots.body.max).toBe(1);
+    expect(prohookSlots.body.byTenant).toHaveLength(1);
+    expect(prohookSlots.body.byTenant[0]).toMatchObject({
+      tenantName: 'ProHook',
+      active: 1,
+    });
+
+    const bunkerSlots = await request(app.getHttpServer())
+      .get('/v1/promotions/slots')
+      .set('Authorization', `Bearer ${bunkerToken}`)
+      .expect(200);
+    expect(bunkerSlots.body.byTenant).toHaveLength(1);
+    expect(bunkerSlots.body.byTenant[0]).toMatchObject({
+      tenantName: 'Бункер',
+      active: 1,
+    });
   });
 
   it('records one activation-blocked event per scheduling episode', async () => {

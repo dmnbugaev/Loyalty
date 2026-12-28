@@ -11,6 +11,7 @@ import { and, eq, inArray, lte, sql } from 'drizzle-orm';
 import { AuditService, type AuditActor } from '../audit/audit.service.js';
 import { DB, type Db } from '../database/database.module.js';
 import {
+  moyskladProducts,
   promotionCombinations,
   promotions,
   promotionRules,
@@ -33,7 +34,8 @@ export type PromotionListItem = PromotionRow & {
   ruleType: string | null;
 };
 export const SLOT_SETTINGS_KEY = 'promotions.max_active';
-const SLOT_DEFAULT = 50;
+/** Per-network limit on simultaneously active promotions (28.12: 100). */
+const SLOT_DEFAULT = 100;
 const SYSTEM_ACTOR: AuditActor = { system: true };
 
 const TRANSITIONS: Record<PromotionStatus, PromotionStatus[]> = {
@@ -71,11 +73,11 @@ export class PromotionsService implements OnModuleInit {
       .values({
         key: SLOT_SETTINGS_KEY,
         value: { maxActive: SLOT_DEFAULT },
-        description: 'Одновременный лимит активных акций на платформе',
+        description: 'Одновременный лимит активных акций на одну сеть',
       })
       // Апсерт (а не только конфликт-игнор): если лимит в строке уже был
       // повышен/понижен вручную, при каждом старте выравниваем его на
-      // актуальный дефолт релиза (50 с 18.12).
+      // актуальный дефолт релиза (100 на сеть с 28.12, было 50 на платформу).
       .onConflictDoUpdate({
         target: systemSettings.key,
         set: { value: { maxActive: SLOT_DEFAULT } },
@@ -96,8 +98,14 @@ export class PromotionsService implements OnModuleInit {
     return typeof value === 'number' && value > 0 ? value : SLOT_DEFAULT;
   }
 
+  /**
+   * Slot limit is per network: each tenant may run up to `maxActive`
+   * promotions at once (28.12 fix — the count used to be platform-wide, so
+   * one network's promotions ate the other network's slots).
+   */
   private async activateWithinSlotLimit(
     tx: Db,
+    tenantId: string,
     promotionId: string,
     updatedAt: Date,
   ): Promise<boolean> {
@@ -108,7 +116,12 @@ export class PromotionsService implements OnModuleInit {
     const [row] = await tx
       .select({ count: sql<number>`count(*)::int` })
       .from(promotions)
-      .where(eq(promotions.status, 'active'));
+      .where(
+        and(
+          eq(promotions.status, 'active'),
+          eq(promotions.tenantId, tenantId),
+        ),
+      );
     if ((row?.count ?? 0) >= max) return false;
     // «Акция действует с момента активации» (17.12 приёмка, решение
     // пользователя): активация заполняет startsAt = сейчас, только если даты
@@ -126,6 +139,12 @@ export class PromotionsService implements OnModuleInit {
     return true;
   }
 
+  /**
+   * Slot usage report. `max` is the per-network limit; `used` is the active
+   * count within the requested scope (one network's count when tenantId is
+   * given, the platform-wide sum otherwise — the admin UI renders per-network
+   * chips when the scope covers both networks).
+   */
   async slotsReport(tenantId: string | null = null): Promise<{
     max: number;
     used: number;
@@ -309,11 +328,24 @@ export class PromotionsService implements OnModuleInit {
   async list(
     tenantId: string | null,
     status?: string,
+    query?: string,
   ): Promise<PromotionListItem[]> {
+    const searchIds =
+      query && tenantId
+        ? await this.idsMatchingSearch(tenantId, query)
+        : null;
+    // Nothing matched (or a typo'd query): an honest empty page instead of
+    // an inArray([]) which some drizzle versions refuse outright.
+    if (searchIds !== null && searchIds.length === 0) return [];
     const rows = await this.db
       .select()
       .from(promotions)
-      .where(tenantId ? eq(promotions.tenantId, tenantId) : undefined)
+      .where(
+        and(
+          ...(tenantId ? [eq(promotions.tenantId, tenantId)] : []),
+          ...(searchIds !== null ? [inArray(promotions.id, searchIds)] : []),
+        ),
+      )
       .orderBy(promotions.priority, promotions.createdAt);
     const combinationRows = await this.db
       .select({ promotionId: promotionCombinations.promotionId })
@@ -349,12 +381,73 @@ export class PromotionsService implements OnModuleInit {
     return status ? items.filter((r) => r.status === status) : items;
   }
 
+  /**
+   * Free-text search over promotions (28.12): by title, or by a product the
+   * promotion targets or triggers on. Products are resolved by name/article/
+   * external id in the tenant catalog (moysklad_products), then matched
+   * against the jsonb id lists in promotion_rules.parameters.targetExternalIds
+   * and promotions.conditions.products.externalIds. Returns promotion ids;
+   * an empty array means "no promotion matches".
+   */
+  private async idsMatchingSearch(
+    tenantId: string,
+    rawQuery: string,
+  ): Promise<string[]> {
+    const query = rawQuery.trim();
+    if (!query) return [];
+    const like = `%${query.replace(/[\\%_]/g, '\\$&')}%`;
+
+    // 1. Catalog products matching the text (limit keeps the id list sane).
+    const productRows = await this.db
+      .select({ externalId: moyskladProducts.externalId })
+      .from(moyskladProducts)
+      .where(
+        and(
+          eq(moyskladProducts.tenantId, tenantId),
+          sql`(
+            ${moyskladProducts.name} ilike ${like}
+            or ${moyskladProducts.article} ilike ${like}
+            or ${moyskladProducts.externalId} = ${query}
+          )`,
+        ),
+      )
+      .limit(200);
+    // The raw query itself is a candidate id too: a pasted MoySklad UUID
+    // matches the jsonb lists even when the catalog row is missing/archived.
+    const targets = [
+      ...new Set(productRows.map((row) => row.externalId).concat(query)),
+    ];
+    const idArray = sql`array[${sql.join(
+      targets.map((target) => sql`${target}`),
+      sql`, `,
+    )}]`;
+
+    // 2. Promotions matching by title or referencing any candidate id.
+    const rows = await this.db
+      .select({ id: promotions.id })
+      .from(promotions)
+      .where(
+        and(
+          eq(promotions.tenantId, tenantId),
+          sql`(
+            ${promotions.title} ilike ${like}
+            or exists (
+              select 1 from ${promotionRules} pr
+              where pr.promotion_id = ${promotions.id}
+                and pr.parameters -> 'targetExternalIds' ?| ${idArray}
+            )
+            or ${promotions.conditions} -> 'products' -> 'externalIds' ?| ${idArray}
+          )`,
+        ),
+      );
+    return rows.map((row) => row.id);
+  }
+
   async update(
     id: string,
     dto: UpdatePromotionDto,
     context?: PromotionMutationContext,
-  ): Promise<PromotionDetail> {
-    return this.db.transaction(async (tx) => {
+  ): Promise<PromotionDetail> {    return this.db.transaction(async (tx) => {
       const current = await this.readById(tx, id, true);
       if (current.status === 'archived') {
         throw new ConflictException('Archived promotions cannot be edited');
@@ -485,6 +578,7 @@ export class PromotionsService implements OnModuleInit {
       if (status === 'active') {
         const activated = await this.activateWithinSlotLimit(
           tx,
+          current.tenantId,
           id,
           new Date(),
         );
@@ -575,7 +669,12 @@ export class PromotionsService implements OnModuleInit {
         ) {
           return 'unchanged' as const;
         }
-        const hasSlot = await this.activateWithinSlotLimit(tx, current.id, now);
+        const hasSlot = await this.activateWithinSlotLimit(
+          tx,
+          current.tenantId,
+          current.id,
+          now,
+        );
         if (!hasSlot) {
           await this.audit.recordTx(tx, {
             actor: SYSTEM_ACTOR,

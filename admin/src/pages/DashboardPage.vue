@@ -22,7 +22,16 @@ interface Overview {
   redemptionPoints: number;
   outstandingBalance: number;
   activePromotions: number;
-  slots: { max: number; used: number };
+  slots: {
+    max: number;
+    used: number;
+    byTenant: {
+      tenantId: string;
+      tenantName: string;
+      active: number;
+      scheduled: number;
+    }[];
+  };
   dailySeries?: DailyPoint[];
   recentEntries: { id: string; entryType: string; points: number; createdAt: string; phone: string }[];
 }
@@ -211,16 +220,27 @@ const slotsShare = computed(() => {
             <span class="label"><AppIcon name="tag" :size="15" /> Активных акций</span>
             <span class="value">{{ overview.activePromotions }}</span>
           </div>
-          <div class="stat-line">
-            <span class="label"><AppIcon name="calendar" :size="15" /> Занято слотов</span>
-            <span class="value">{{ overview.slots.used }} / {{ overview.slots.max }}</span>
-          </div>
-          <div class="progress" style="margin: 6px 0 12px;">
-            <i :style="{ width: `${Math.round(slotsShare * 100)}%` }" />
-          </div>
-          <div class="slots" style="margin-bottom: 16px;">
-            <i v-for="i in overview.slots.max" :key="i" :class="{ used: i <= overview.slots.used }" />
-          </div>
+          <!-- Лимит слотов действует на каждую сеть отдельно; у супер-админа
+               показываем занятость по сетям, у сети — её занятость и прогресс. -->
+          <template v-if="overview.slots.byTenant.length > 1">
+            <div
+              v-for="entry in overview.slots.byTenant"
+              :key="entry.tenantId"
+              class="stat-line"
+            >
+              <span class="label"><AppIcon name="calendar" :size="15" /> {{ entry.tenantName }}</span>
+              <span class="value num">{{ entry.active }} / {{ overview.slots.max }}</span>
+            </div>
+          </template>
+          <template v-else>
+            <div class="stat-line">
+              <span class="label"><AppIcon name="calendar" :size="15" /> Занято слотов</span>
+              <span class="value">{{ overview.slots.used }} / {{ overview.slots.max }}</span>
+            </div>
+            <div class="progress" style="margin: 6px 0 12px;">
+              <i :style="{ width: `${Math.round(slotsShare * 100)}%` }" />
+            </div>
+          </template>
           <div v-if="hasFullAccess" class="stat-line" style="border-top: 1px solid var(--border); padding-top: 12px;">
             <span class="label"><AppIcon name="sliders" :size="15" /> Правила начисления</span>
             <router-link to="/rules" class="btn link sm">Настроить</router-link>
