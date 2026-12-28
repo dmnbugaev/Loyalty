@@ -1,4 +1,15 @@
-import { IsIn, IsOptional, IsString, Length, Matches, MaxLength } from "class-validator";
+import {
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  Length,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+} from "class-validator";
+import { MAX_CASHBACK_PERCENT } from "../../ledger/rules-engine.js";
 
 export class CreateMemberDto {
   @IsString()
@@ -51,6 +62,16 @@ export class UpdateMemberDto {
   @IsOptional()
   @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: "birthDate must be YYYY-MM-DD" })
   birthDate?: string | null;
+
+  /**
+   * Personal fixed cashback override, percent 0..MAX_CASHBACK_PERCENT.
+   * null resets the member to the tiered-by-spend percent.
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(MAX_CASHBACK_PERCENT)
+  fixedCashbackPercent?: number | null;
 }
 
 export class SetMemberStatusDto {

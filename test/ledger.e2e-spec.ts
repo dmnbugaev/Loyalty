@@ -521,6 +521,52 @@ describe("Ledger engine (e2e)", () => {
     });
   });
 
+  it("fixed cashback override replaces the tiered percent", async () => {
+    await activateTieredRule();
+
+    // Personal fixed 10% beats the tiered 3% base (1500 ₽ → 150 points).
+    await request(app.getHttpServer())
+      .patch(`/v1/members/${memberId}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ fixedCashbackPercent: 10 })
+      .expect(200);
+
+    const accrualResponse = await request(app.getHttpServer())
+      .post("/v1/ops/accruals")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId, amountMinor: 150_000, externalRef: "ФИКС-001" })
+      .expect(201);
+    expect(accrualResponse.body.points).toBe(150);
+    expect(accrualResponse.body.entry.ruleSnapshot.cashback).toMatchObject({
+      cashbackPercent: 10,
+      fixedCashbackPercent: 10,
+    });
+
+    // The cashier preview mirrors the accrual.
+    const preview = await request(app.getHttpServer())
+      .post("/v1/ops/accruals/preview")
+      .set("Authorization", `Bearer ${cashierToken}`)
+      .send({ memberId, storeId, amountMinor: 100_000 })
+      .expect(200);
+    expect(preview.body.cashbackPercent).toBe(10);
+
+    // Resetting to null returns the member to the tiered percent (3% base).
+    await request(app.getHttpServer())
+      .patch(`/v1/members/${memberId}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ fixedCashbackPercent: null })
+      .expect(200);
+    const base = await accrueViaApi(100_000, "ФИКС-002");
+    expect(base.points).toBe(30);
+
+    // Out-of-range values are rejected by validation.
+    await request(app.getHttpServer())
+      .patch(`/v1/members/${memberId}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ fixedCashbackPercent: 31 })
+      .expect(400);
+  });
+
   it("replayed receipt does not double-count the monthly spend", async () => {
     await activateTieredRule();
 

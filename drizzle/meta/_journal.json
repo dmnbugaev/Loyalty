@@ -148,6 +148,13 @@
       "when": 1798371512673,
       "tag": "0020_flat_mad_thinker",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1798462656659,
+      "tag": "0021_wealthy_felicia_hardy",
+      "breakpoints": true
     }
   ]
 }

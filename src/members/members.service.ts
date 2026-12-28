@@ -544,7 +544,10 @@ export class MembersService {
       const monthSpend = spendByMember.get(member.id) ?? 0;
       return {
         ...member,
-        cashbackPercent: params ? computeCashbackPercent(monthSpend, params) : null,
+        // Admin-set fixed percent wins over the tiered computation.
+        cashbackPercent:
+          member.fixedCashbackPercent ??
+          (params ? computeCashbackPercent(monthSpend, params) : null),
         purchasesCount,
         totalSpendMinor,
         avgCheckMinor: purchasesCount > 0 ? Math.round(totalSpendMinor / purchasesCount) : null,
@@ -567,6 +570,11 @@ export class MembersService {
           ...(dto.firstName !== undefined ? { firstName: dto.firstName } : {}),
           ...(dto.middleName !== undefined ? { middleName: dto.middleName } : {}),
           ...(dto.birthDate !== undefined ? { birthDate: dto.birthDate } : {}),
+          // null resets to the tiered percent (validated 0..30 in the DTO,
+          // bounded again by members_fixed_cashback_percent_range).
+          ...(dto.fixedCashbackPercent !== undefined
+            ? { fixedCashbackPercent: dto.fixedCashbackPercent }
+            : {}),
           updatedAt: new Date(),
         })
         .where(eq(members.id, id));

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import QRCode from "qrcode";
 import AppLayout from "../components/AppLayout.vue";
@@ -29,6 +29,7 @@ interface Card {
     status: string;
     createdAt: string;
     anonymizedAt: string | null;
+    fixedCashbackPercent: number | null;
   };
   account: { id: string; balancePoints: number; status: string };
   identities: { provider: string; verifiedAt: string }[];
@@ -70,6 +71,7 @@ interface ExpiryMonth { earnedPeriod: string; points: number; expiresAt: string 
 interface Progress {
   tier: { key: string; name: string } | null;
   cashback: { percent: number; nextStepProgress: number | null } | null;
+  fixedCashbackPercent: number | null;
   expiry: ExpiryMonth[];
   monthSpendMinor: number;
   previousMonthSpendMinor: number;
@@ -78,6 +80,40 @@ interface Progress {
 const adjustPoints = ref("");
 const adjustReason = ref("");
 const progress = ref<Progress | null>(null);
+
+/* Фиксированный кешбэк: персональный процент вместо начисления по тратам. */
+const fixedCashbackInput = ref("");
+const fixedCashbackBusy = ref(false);
+const fixedCashbackError = ref("");
+const fixedCashbackNote = ref("");
+const fixedCashbackInvalid = computed(() => {
+  const raw = fixedCashbackInput.value.trim();
+  if (raw === "") return false;
+  const value = Number(raw);
+  return !Number.isInteger(value) || value < 0 || value > 30;
+});
+
+async function saveFixedCashback(): Promise<void> {
+  if (!card.value || fixedCashbackInvalid.value || fixedCashbackBusy.value) return;
+  fixedCashbackError.value = "";
+  fixedCashbackNote.value = "";
+  fixedCashbackBusy.value = true;
+  try {
+    const raw = fixedCashbackInput.value.trim();
+    await api.patch(`/v1/members/${props.id}`, {
+      fixedCashbackPercent: raw === "" ? null : Number(raw),
+    });
+    await load();
+    fixedCashbackNote.value =
+      raw === ""
+        ? "Кешбэк возвращён к начислению по тратам"
+        : `Фиксированный кешбэк ${raw}% сохранён`;
+  } catch (e) {
+    fixedCashbackError.value = e instanceof Error ? e.message : "Ошибка сохранения";
+  } finally {
+    fixedCashbackBusy.value = false;
+  }
+}
 
 /* Data tab edit form. */
 const editPhone = ref("");
@@ -106,6 +142,12 @@ async function load(): Promise<void> {
     editFirstName.value = card.value.member.firstName ?? "";
     editMiddleName.value = card.value.member.middleName ?? "";
     editBirthDate.value = card.value.member.birthDate ?? "";
+    fixedCashbackInput.value =
+      card.value.member.fixedCashbackPercent !== null
+        ? String(card.value.member.fixedCashbackPercent)
+        : "";
+    fixedCashbackNote.value = "";
+    fixedCashbackError.value = "";
   } catch (e) {
     error.value = e instanceof Error ? e.message : "Ошибка загрузки";
   }
@@ -473,6 +515,7 @@ async function anonymize(): Promise<void> {
               <h2>Статус и кешбэк</h2>
               <p>по тратам прошлого месяца</p>
             </div>
+            <span v-if="progress.fixedCashbackPercent !== null" class="chip" title="Персональный фиксированный процент">фикс. {{ progress.fixedCashbackPercent }}%</span>
             <span v-if="progress.tier" class="chip active" style="font-size: 13px;">{{ progress.tier.name }}</span>
           </div>
           <template v-if="progress.cashback">
@@ -500,6 +543,45 @@ async function anonymize(): Promise<void> {
           <p v-else class="muted" style="margin: 0; font-size: 13.5px;">
             Правило «Личный кешбэк» не настроено — проценты и статусы не считаются.
           </p>
+        </div>
+
+        <div class="panel" v-if="canManage()">
+          <div class="panel-head">
+            <div>
+              <h2>Фиксированный кешбэк</h2>
+              <p>персональный процент вместо начисления по тратам</p>
+            </div>
+          </div>
+          <div class="field">
+            <label for="fixed-cashback">Процент 0–30 (пусто — обычный, по тратам)</label>
+            <input
+              id="fixed-cashback"
+              v-model="fixedCashbackInput"
+              type="number"
+              inputmode="numeric"
+              min="0"
+              max="30"
+              step="1"
+              class="num"
+              placeholder="например 10"
+            />
+          </div>
+          <p class="muted" style="margin: -6px 0 12px; font-size: 12.5px;">
+            начисления и превью на кассе считают именно этот процент; акции
+            начисления остаются сильнее него
+          </p>
+          <div v-if="fixedCashbackInvalid" class="error-note" role="alert">
+            Процент — целое число от 0 до 30.
+          </div>
+          <div v-if="fixedCashbackError" class="error-note" role="alert">{{ fixedCashbackError }}</div>
+          <div v-if="fixedCashbackNote" class="ok-note"><AppIcon name="check" :size="15" />{{ fixedCashbackNote }}</div>
+          <button
+            type="button"
+            :disabled="fixedCashbackInvalid || fixedCashbackBusy"
+            @click="saveFixedCashback"
+          >
+            {{ fixedCashbackBusy ? "Сохраняем…" : "Сохранить процент" }}
+          </button>
         </div>
 
         <div>

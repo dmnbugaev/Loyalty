@@ -451,6 +451,15 @@ export class LedgerService {
         period: stats.period,
         spendSoFarMinor: stats.spendMinor,
       };
+      // Personal fixed cashback (admin-set override): replaces the tiered
+      // percent everywhere the base rule computes it; promotions still take
+      // over when one applies.
+      const fixedCashbackPercent = await this.fixedCashbackPercent(
+        tx,
+        input.memberId,
+      );
+      if (fixedCashbackPercent !== null)
+        cashbackSnapshot.fixedCashbackPercent = fixedCashbackPercent;
       // Each stacked promotion computes its own points (its own rounding and
       // cap for percents, a fixed grant for accrual_fixed — ADR 0023). The
       // percent sum may never exceed 100% of the purchase amount — with
@@ -480,7 +489,8 @@ export class LedgerService {
         // Personal percent includes the current purchase: the very purchase
         // that completes a step is already paid out at the higher percent.
         const ruleParams = rule.parameters as TieredCashbackParams;
-        const percent = computeCashbackPercent(stats.spendMinor, ruleParams);
+        const percent =
+          fixedCashbackPercent ?? computeCashbackPercent(stats.spendMinor, ruleParams);
         points = computeAccrualPoints(input.amountMinor, {
           ruleType: 'accrual_percent',
           percent,
@@ -492,8 +502,11 @@ export class LedgerService {
         const params = rule.parameters as AccrualParams;
         points = computeAccrualPoints(input.amountMinor, {
           ...params,
-          percent: clampCashbackPercent(params.percent),
+          percent:
+            fixedCashbackPercent ?? clampCashbackPercent(params.percent),
         });
+        cashbackSnapshot.cashbackPercent =
+          fixedCashbackPercent ?? clampCashbackPercent(params.percent);
       }
 
       if (points === 0) {
@@ -683,9 +696,17 @@ export class LedgerService {
       }
       if (rule.ruleType === 'tiered_cashback') {
         const ruleParams = rule.parameters as TieredCashbackParams;
-        const spendMinor =
-          (await this.peekPeriodSpend(tx, input.memberId)) + input.amountMinor;
-        const percent = computeCashbackPercent(spendMinor, ruleParams);
+        const fixedCashbackPercent = await this.fixedCashbackPercent(
+          tx,
+          input.memberId,
+        );
+        const percent =
+          fixedCashbackPercent ??
+          computeCashbackPercent(
+            (await this.peekPeriodSpend(tx, input.memberId)) +
+              input.amountMinor,
+            ruleParams,
+          );
         const points = computeAccrualPoints(input.amountMinor, {
           ruleType: 'accrual_percent',
           percent,
@@ -703,7 +724,9 @@ export class LedgerService {
         };
       }
       const params = rule.parameters as AccrualParams;
-      const percent = clampCashbackPercent(params.percent);
+      const percent =
+        (await this.fixedCashbackPercent(tx, input.memberId)) ??
+        clampCashbackPercent(params.percent);
       const points = computeAccrualPoints(input.amountMinor, {
         ...params,
         percent,
@@ -2076,6 +2099,22 @@ export class LedgerService {
       .orderBy(loyaltyRules.priority)
       .limit(1);
     return row ?? null;
+  }
+
+  /**
+   * Admin-set fixed cashback override for the member, or null when the
+   * percent should come from the tiered rule (DB CHECK bounds it 0..30).
+   */
+  private async fixedCashbackPercent(
+    tx: Db,
+    memberId: string,
+  ): Promise<number | null> {
+    const [row] = await tx
+      .select({ percent: members.fixedCashbackPercent })
+      .from(members)
+      .where(eq(members.id, memberId))
+      .limit(1);
+    return row?.percent ?? null;
   }
 
   /**

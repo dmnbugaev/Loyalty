@@ -182,6 +182,13 @@ export const members = pgTable(
     externalRefs: jsonb()
       .notNull()
       .default(sql`'{}'::jsonb`),
+    /**
+     * Personal fixed cashback override, percent 0..30 (the system-wide
+     * ceiling, rules-engine.MAX_CASHBACK_PERCENT); NULL = tiered by spend.
+     * When set it replaces the computed percent in accruals, previews and
+     * client surfaces; an active accrual promotion still overrides it.
+     */
+    fixedCashbackPercent: integer(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -191,6 +198,10 @@ export const members = pgTable(
     index('members_tenant_status_idx').on(t.tenantId, t.status),
     check('members_phone_format', sql`${t.phone} ~ '^7[0-9]{10}$'`),
     check('members_status', sql`${t.status} in ('active', 'blocked')`),
+    check(
+      'members_fixed_cashback_percent_range',
+      sql`${t.fixedCashbackPercent} is null or ${t.fixedCashbackPercent} between 0 and 30`,
+    ),
     check(
       'members_source',
       sql`${t.source} in ('miniapp_telegram', 'miniapp_max', 'website', 'admin_panel', 'cashier_panel', 'import_teyca', 'import_moysklad', 'manual')`,

@@ -1,7 +1,7 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { and, asc, eq, gt } from "drizzle-orm";
 import { DB, type Db } from "../database/database.module.js";
-import { loyaltyRules, memberPeriodStats, pointLots } from "../database/schema.js";
+import { loyaltyRules, memberPeriodStats, members, pointLots } from "../database/schema.js";
 import { periodOf, previousPeriod } from "./period.js";
 import {
   cashbackStepProgress,
@@ -21,6 +21,8 @@ export interface TierProgress {
   tier: { key: string; name: string } | null;
   /** Live cashback state for the running month. Client-safe: no amounts. */
   cashback: { percent: number; nextStepProgress: number | null } | null;
+  /** Admin-set fixed percent override (members.fixed_cashback_percent). */
+  fixedCashbackPercent: number | null;
   /** Active lots grouped by earned month, soonest expiry first. */
   expiry: ExpiryMonth[];
   /** Spend of the running month, kopecks — for admin surfaces only. */
@@ -44,7 +46,7 @@ export class TierProgressService {
     const period = periodOf(new Date());
     const previous = previousPeriod(period);
 
-    const [currentStats, previousStats, ruleRow, lots] = await Promise.all([
+    const [currentStats, previousStats, ruleRow, lots, memberRow] = await Promise.all([
       this.db
         .select({ spendMinor: memberPeriodStats.spendMinor })
         .from(memberPeriodStats)
@@ -84,10 +86,16 @@ export class TierProgressService {
           ),
         )
         .orderBy(asc(pointLots.expiresAt)),
+      this.db
+        .select({ fixedCashbackPercent: members.fixedCashbackPercent })
+        .from(members)
+        .where(eq(members.id, memberId))
+        .limit(1),
     ]);
 
     const monthSpendMinor = Number(currentStats[0]?.spendMinor ?? 0);
     const previousMonthSpendMinor = Number(previousStats[0]?.spendMinor ?? 0);
+    const fixedCashbackPercent = memberRow[0]?.fixedCashbackPercent ?? null;
 
     let tier: TierProgress["tier"] = null;
     let cashback: TierProgress["cashback"] = null;
@@ -95,10 +103,15 @@ export class TierProgressService {
     if (params) {
       const resolved = tierFromSpend(previousMonthSpendMinor, params.tiers);
       tier = resolved ? { key: resolved.key, name: resolved.name } : null;
-      cashback = {
-        percent: computeCashbackPercent(monthSpendMinor, params),
-        nextStepProgress: cashbackStepProgress(monthSpendMinor, params),
-      };
+      if (fixedCashbackPercent !== null) {
+        // Fixed override: no step progress — nothing to grow towards.
+        cashback = { percent: fixedCashbackPercent, nextStepProgress: null };
+      } else {
+        cashback = {
+          percent: computeCashbackPercent(monthSpendMinor, params),
+          nextStepProgress: cashbackStepProgress(monthSpendMinor, params),
+        };
+      }
     }
 
     const byMonth = new Map<string, ExpiryMonth>();
@@ -115,6 +128,7 @@ export class TierProgressService {
     return {
       tier,
       cashback,
+      fixedCashbackPercent,
       expiry: [...byMonth.values()],
       monthSpendMinor,
       previousMonthSpendMinor,

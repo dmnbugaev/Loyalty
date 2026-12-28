@@ -1,0 +1,2 @@
+ALTER TABLE "members" ADD COLUMN "fixed_cashback_percent" integer;--> statement-breakpoint
+ALTER TABLE "members" ADD CONSTRAINT "members_fixed_cashback_percent_range" CHECK ("members"."fixed_cashback_percent" is null or "members"."fixed_cashback_percent" between 0 and 30);
