@@ -72,6 +72,7 @@ export class PromotionsController {
     return this.promotionsService.list(
       listTenantFilter(actor, query.tenantId),
       query.status,
+      query.query,
     );
   }
 

@@ -225,4 +225,10 @@ export class PromotionListQueryDto {
   @IsOptional()
   @IsIn(PROMOTION_STATUSES)
   status?: PromotionStatus;
+
+  /** Free-text search: promotion title or a product (name/article/external id). */
+  @IsOptional()
+  @IsString()
+  @Length(1, 100)
+  query?: string;
 }
