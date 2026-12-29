@@ -59,7 +59,8 @@ async function listAll(token, entity, filter, expand) {
 
 const money = (v) => ((v ?? 0) / 100).toFixed(2);
 const OLD_DESC = 'Изъятие выручки (сверка касс Лоя, 2026-12-28)';
-const NEW_DESC = 'Выплата выручки (сверка касс Лоя, 2026-12-29)';
+const NEW_PREFIX = 'Выплата выручки (сверка касс Лоя';
+const NEW_DESC = `${NEW_PREFIX}, ${new Date().toISOString().slice(0, 10)})`;
 const FROM = dateArgs[0] ?? '2026-12-24 00:00:00';
 const TO = dateArgs[1] ?? '2026-12-28 00:00:00';
 
@@ -88,6 +89,14 @@ for (const { slug, token } of tenants) {
   const demands = await listAll(token, 'retaildemand', `moment%3E=${FROM};moment%3C=${TO}`);
   const returns = await listAll(token, 'retailsalesreturn', `moment%3E=${FROM};moment%3C=${TO}`);
   const cashIns = await listAll(token, 'cashin', `moment%3E=${FROM};moment%3C=${TO}`);
+  // skip shifts that already carry one of our payouts (rerun safety)
+  const priorPayouts = await listAll(token, 'retaildrawercashout', `moment%3E=${FROM};moment%3C=${TO}`);
+  const alreadyPaid = new Set(
+    priorPayouts.filter((p) => p.description?.startsWith(NEW_PREFIX)).map((p) => p.retailShift?.meta?.href?.split('/').pop()),
+  );
+  const skipped = shifts.filter((s) => alreadyPaid.has(s.id)).length;
+  if (skipped) console.log(`Смен с нашей выплатой уже есть (пропускаются): ${skipped}`);
+  const shiftsTodo = shifts.filter((s) => !alreadyPaid.has(s.id));
 
   // day net cash per store|day (cash receipts − cash returns + ins)
   const net = new Map();
@@ -98,7 +107,7 @@ for (const { slug, token } of tenants) {
 
   // group shifts by store|day, ordered by moment
   const byStoreDay = new Map();
-  for (const s of shifts) {
+  for (const s of shiftsTodo) {
     const storeId = s.retailStore?.meta?.href?.split('/').pop();
     if (!storeId) { console.log(`Смена ${s.id} без точки — пропущена`); continue; }
     const k = `${storeId}|${s.moment.slice(0, 10)}`;
