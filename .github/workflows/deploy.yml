@@ -360,7 +360,7 @@ jobs:
           DIGEST_BOT_TOKEN: ${{ secrets.TELEGRAM_REGISTER_AUDIT_BOT_TOKEN }}
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
-            "cd /var/www/Loyalty && node scripts/enable-register-digest.mjs --token '${DIGEST_BOT_TOKEN}' --chats '6939112736,1107248048' && \
+            "cd /var/www/Loyalty && node scripts/enable-register-digest.mjs --token '${DIGEST_BOT_TOKEN}' --chats '6939112736' && \
              grep -c '^TELEGRAM_REGISTER_AUDIT' .env && \
              (sudo -n systemctl restart loyalty 2>/dev/null && echo 'service restarted' || \
               echo 'NOTE: restart needs the next deploy (post-receive) to pick the env up')"
