@@ -332,26 +332,10 @@ jobs:
       - name: Register audit run now + stored checks
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.register_audit_run == 'true'
         run: |
-          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 '
-            cd /var/www/Loyalty
-            PORT=$(grep -E "^PORT=" .env | cut -d= -f2 | tr -d "\r" ); PORT=${PORT:-3007}
-            for NET in prohook bunker; do
-              # CSV fields are quoted: "login","fullName",…,"password"
-              LINE=$(grep -h "^\"${NET}.admin\"" /var/backups/loyalty/*.csv 2>/dev/null | head -1)
-              if [ -z "$LINE" ]; then echo "no credentials for ${NET}.admin"; continue; fi
-              PASS=$(printf "%s" "$LINE" | cut -d, -f7 | tr -d '"' | tr -d "\r")
-              TOK=$(curl -s -X POST "http://127.0.0.1:${PORT}/v1/auth/login" \
-                -H "Content-Type: application/json" \
-                -d "{\"login\":\"${NET}.admin\",\"password\":\"${PASS}\"}" \
-                | node -e "let d=\"\";process.stdin.on(\"data\",c=>d+=c).on(\"end\",()=>{try{console.log(JSON.parse(d).accessToken||\"NO_TOKEN\")}catch{console.log(\"BAD_LOGIN:\"+d.slice(0,120))}})")
-              echo "=== register audit ${NET} ==="
-              curl -s -X POST "http://127.0.0.1:${PORT}/v1/admin/register-audit/run" \
-                -H "Authorization: Bearer ${TOK}" | head -c 6000
-              echo
-            done
-            echo "=== stored system_checks (register_audit) ==="
-            node --env-file=.env scripts/list-register-checks.mjs 4
-          '
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/run-register-audit-http.mjs && \
+             echo '=== stored system_checks (register_audit) ===' && \
+             node --env-file=.env scripts/list-register-checks.mjs 4"
 
       - name: MS-deleted receipts tails (dry)
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.register_tails == 'dry'
