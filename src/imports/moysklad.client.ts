@@ -88,6 +88,44 @@ export interface MsStore {
   address?: string | null;
 }
 
+/** A retail shift row as MoySklad returns it (cash-register audit walks). */
+export interface MsRetailShift {
+  id: string;
+  name?: string;
+  moment?: string;
+  /** Absent while the shift is still open. */
+  closeDate?: string | null;
+  /** Cash takings of the shift, kopecks. */
+  proceedsCash?: number;
+  retailStore?: { meta?: { href?: string } } | null;
+}
+
+/** A shift-bound drawer operation: retaildrawercashout / retaildrawercashin. */
+export interface MsRetailDrawerOperation {
+  id: string;
+  name?: string;
+  moment?: string;
+  /** Kopecks. */
+  sum?: number;
+  retailShift?: { meta?: { href?: string } } | null;
+}
+
+/**
+ * A retail receipt (retaildemand) with the payment split the register audit
+ * needs: `cashSum` / `noCashSum` are only present on retail documents.
+ */
+export interface MsRetailDemandReceipt {
+  id: string;
+  name?: string;
+  moment?: string;
+  updated?: string;
+  /** Document total, kopecks. */
+  sum?: number;
+  cashSum?: number;
+  noCashSum?: number;
+  retailStore?: { meta?: { href?: string } } | null;
+}
+
 /** What Loya sends when it registers a member as a MoySklad counterparty (ADR 0014). */
 export interface MsCounterpartyCreateInput {
   name: string;
@@ -464,6 +502,48 @@ export class MoySkladClient {
         `https://api.moysklad.ru/api/remap/1.2/entity/${entity}` +
         `?limit=${limit}&offset=${offset}` +
         `&filter=${encodeURIComponent(`updated>=${sinceMs}`)}`;
+      const response = await this.fetchWithRetry(url, {
+        Authorization: `Bearer ${token}`,
+      });
+      if (!response.ok) {
+        throw new ServiceUnavailableException(
+          `МойСклад API вернул HTTP ${response.status}`,
+        );
+      }
+      const body = JSON.parse(await response.text()) as { rows?: T[] };
+      const rows = body.rows ?? [];
+      if (rows.length === 0) break;
+      for (const row of rows) yield row;
+      if (rows.length < limit) break;
+    }
+  }
+
+  /**
+   * Lists any cash-register entity page by page with a raw filter expression
+   * (read-only walks for the nightly register audit; the filter is usually a
+   * `moment>=…;moment<=…` window). Shares the 429/5xx/403 behaviour of the
+   * other walkers.
+   */
+  async *listEntity<T>(
+    slug: string,
+    entity:
+      | 'retailshift'
+      | 'retaildrawercashout'
+      | 'retaildrawercashin'
+      | 'retaildemand'
+      | 'retailsalesreturn'
+      | 'retailstore',
+    filter?: string,
+    expand?: string,
+  ): AsyncGenerator<T> {
+    const token = moyskladToken(slug);
+    const limit = 100;
+    for (let offset = 0; ; offset += limit) {
+      const url =
+        `https://api.moysklad.ru/api/remap/1.2/entity/${entity}` +
+        `?limit=${limit}&offset=${offset}` +
+        (filter ? `&filter=${encodeURIComponent(filter)}` : '') +
+        (expand ? `&expand=${expand}` : '');
       const response = await this.fetchWithRetry(url, {
         Authorization: `Bearer ${token}`,
       });

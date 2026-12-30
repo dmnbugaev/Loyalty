@@ -11,6 +11,8 @@ import { MoyskladPollerService } from './moysklad-poller.service.js';
 import { MoyskladRedemptionService } from './moysklad-redemption.service.js';
 import { MoyskladRetryController } from './moysklad-retry.controller.js';
 import { MoyskladStoreSyncService } from './moysklad-store-sync.service.js';
+import { RegisterAuditAdminController } from './register-audit.controller.js';
+import { RegisterAuditService } from './register-audit.service.js';
 import {
   MoyskladBalancePushAdminController,
   MoyskladCounterpartyAdminController,
@@ -37,6 +39,7 @@ import { MoyskladWebhookService } from './moysklad-webhook.service.js';
     MoyskladStoreSyncAdminController,
     MoyskladBalancePushAdminController,
     MoyskladRetryController,
+    RegisterAuditAdminController,
   ],
   providers: [
     MoyskladCounterpartySyncService,
@@ -46,6 +49,7 @@ import { MoyskladWebhookService } from './moysklad-webhook.service.js';
     MoyskladWebhookService,
     MoyskladPollerService,
     MoyskladBalancePushService,
+    RegisterAuditService,
   ],
   exports: [
     MoyskladCounterpartySyncService,

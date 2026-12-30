@@ -9,7 +9,8 @@
  * compare the amount; flag missing receipts and amount mismatches. Refunds
  * (purchase_refunds) are paired with retailsalesreturn by store+amount+day.
  *
- * Run: node --env-file=/var/www/Loyalty/.env scripts/reconcile-ms-db-2026-12-23.mjs
+ * Run: node --env-file=/var/www/Loyalty/.env scripts/reconcile-ms-db-2026-12-23.mjs [FROM] [TO]
+ *   FROM/TO — MSK calendar days, default 2026-12-16 .. 2026-12-24 (TO exclusive).
  */
 import pg from 'postgres';
 
@@ -43,13 +44,18 @@ async function listAll(token, entity, filter) {
 
 const money = (v) => ((v ?? 0) / 100).toFixed(2);
 
+// Window args: [FROM] [TO], MSK calendar days (default 2026-12-16 .. 2026-12-24).
+const dateArg = (raw) => (/^\d{4}-\d{2}-\d{2}$/.test(raw ?? '') ? raw : null);
+const FROM = dateArg(process.argv[2]) ?? '2026-12-16';
+const TO_EXCLUSIVE = dateArg(process.argv[3]) ?? '2026-12-24';
+
 const purchases = await sql`
   select p.id, p.external_ref, p.amount_minor, p.purchased_at, st.external_id as ms_store,
          st.name as store_name, t.slug as tenant
   from purchases p
   join stores st on st.id = p.store_id
   join tenants t on t.id = p.tenant_id
-  where p.purchased_at >= '2026-12-16' and p.purchased_at < '2026-12-24'
+  where p.purchased_at >= ${FROM} and p.purchased_at < ${TO_EXCLUSIVE}
   order by p.purchased_at`;
 const refunds = await sql`
   select r.id, r.amount_minor, r.created_at, p.external_ref, st.external_id as ms_store,
@@ -58,9 +64,9 @@ const refunds = await sql`
   join purchases p on p.id = r.purchase_id
   join stores st on st.id = p.store_id
   join tenants t on t.id = p.tenant_id
-  where r.created_at >= '2026-12-16' and r.created_at < '2026-12-24'`;
+  where r.created_at >= ${FROM} and r.created_at < ${TO_EXCLUSIVE}`;
 
-console.log(`DB: purchases ${purchases.length}, refunds ${refunds.length} за неделю`);
+console.log(`DB: purchases ${purchases.length}, refunds ${refunds.length} за ${FROM}..${TO_EXCLUSIVE}`);
 
 const tenants = [
   { slug: 'prohook', token: process.env.MOYSKLAD_TOKEN_PROHOOK },
@@ -70,8 +76,9 @@ const msById = new Map(); // slug|uuid -> demand
 const msReturns = [];
 for (const t of tenants) {
   if (!t.token) continue;
-  const demands = await listAll(t.token, 'retaildemand', 'filter=moment>=2026-12-16 00:00:00;moment<=2026-12-24 00:00:00');
-  const returns = await listAll(t.token, 'retailsalesreturn', 'filter=moment>=2026-12-16 00:00:00;moment<=2026-12-24 00:00:00');
+  const windowFilter = `filter=moment>=${FROM} 00:00:00;moment<=${TO_EXCLUSIVE} 00:00:00`;
+  const demands = await listAll(t.token, 'retaildemand', windowFilter);
+  const returns = await listAll(t.token, 'retailsalesreturn', windowFilter);
   for (const d of demands) msById.set(`${t.slug}|${d.id}`, d);
   for (const r of returns) msReturns.push({ ...r, tenant: t.slug });
 }
