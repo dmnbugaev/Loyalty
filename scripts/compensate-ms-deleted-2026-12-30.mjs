@@ -48,35 +48,50 @@ const rows = await sql`
   where p.external_ref like 'ms:%'
     and p.purchased_at >= ${FROM} and p.purchased_at < ${TO}`;
 
-console.log(`покупок в окне ${FROM}..${TO}: ${rows.length}; проверяю наличие в МС…`);
+console.log(`покупок в окне ${FROM}..${TO}: ${rows.length}; листаю чеки МС одним проходом…`);
 
-async function msGet(token, path) {
-  for (let attempt = 1; attempt <= 5; attempt += 1) {
-    try {
-      const response = await fetch(`${MS}${path}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (response.status === 429 || response.status >= 500) {
+/** Walks retaildemand pages for the window; ~90 requests instead of one per purchase. */
+async function listMsDemandIds(token) {
+  const ids = new Set();
+  const filter = encodeURIComponent(`moment>=${FROM} 00:00:00;moment<${TO} 00:00:00`);
+  for (let offset = 0; ; offset += 100) {
+    let page = null;
+    for (let attempt = 1; attempt <= 6; attempt += 1) {
+      try {
+        const response = await fetch(
+          `${MS}/entity/retaildemand?offset=${offset}&limit=100&filter=${filter}`,
+          { headers: { Authorization: `Bearer ${token}` } },
+        );
+        if (response.status === 429 || response.status >= 500) {
+          await sleep(attempt * 2000);
+          continue;
+        }
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        page = await response.json();
+        break;
+      } catch (error) {
+        if (String(error.message).startsWith("HTTP")) throw error;
         await sleep(attempt * 2000);
-        continue;
       }
-      return response.status;
-    } catch {
-      await sleep(attempt * 2000);
     }
+    if (!page) throw new Error("retries exhausted");
+    for (const row of page.rows ?? []) ids.add(row.id);
+    if (offset + 100 >= (page.meta?.size ?? 0)) break;
+    await sleep(300);
   }
-  return 0;
+  return ids;
 }
 
-const deleted = [];
-for (const row of rows) {
-  const tenant = tenants.find((t) => t.slug === row.slug);
-  if (!tenant?.token) continue;
-  const uuid = row.external_ref.replace(/^ms:[a-z]+:/, "");
-  const status = await msGet(tenant.token, `/entity/retaildemand/${uuid}`);
-  if (status === 404) deleted.push(row);
-  await sleep(250);
+const msIdsBySlug = new Map();
+for (const tenant of tenants) {
+  if (!tenant.token) continue;
+  msIdsBySlug.set(tenant.slug, await listMsDemandIds(tenant.token));
+  console.log(`  ${tenant.slug}: ${msIdsBySlug.get(tenant.slug).size} чеков в МС`);
 }
+
+const deleted = rows.filter(
+  (row) => !msIdsBySlug.get(row.slug)?.has(row.external_ref.replace(/^ms:[a-z]+:/, "")),
+);
 
 console.log(`удалено в МС: ${deleted.length}${apply ? " — ПРИМЕНЯЮ" : " — dry"}`);
 let totalPoints = 0;
