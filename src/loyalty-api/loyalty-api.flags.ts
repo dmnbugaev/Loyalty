@@ -49,3 +49,22 @@ export function loyaltyApiIntakeExcludedStores(): Set<string> {
 export function isPartiallyCutOverTenant(slug: string): boolean {
   return isLoyaltyApiTenant(slug) && loyaltyApiIntakeExcludedStores().size > 0;
 }
+
+/**
+ * Kill switch: networks with the whole program temporarily off
+ * (LOYALTY_DISABLED_TENANTS, comma-separated slugs). For those the POS flow
+ * is pass-through: recalc returns no discounts and no redemption, finalize
+ * still records the purchase (monthly-spend stats keep counting for the
+ * resume) but earns and burns nothing. Returns keep compensating past
+ * accruals, so balances stay consistent for the re-enable. 2026-12-30:
+ * prohook paused by owner request.
+ */
+export function isLoyaltyDisabledTenant(slug: string): boolean {
+  const raw = process.env.LOYALTY_DISABLED_TENANTS?.trim();
+  if (!raw) return false;
+  return raw
+    .split(",")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean)
+    .includes(slug.toLowerCase());
+}

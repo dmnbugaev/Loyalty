@@ -33,6 +33,7 @@ import {
   selectActiveDiscount,
   targetPositionPriceMinor,
 } from "../promotions/discount-engine.js";
+import { isLoyaltyDisabledTenant } from "./loyalty-api.flags.js";
 import { loyaltyApiError, missingParameter } from "./loyalty-api.errors.js";
 import { MS_FETCH, type MsFetchLike } from "./loyalty-api.fetch.js";
 import {
@@ -610,26 +611,32 @@ export class LoyaltyApiService {
       .filter((p) => p.assortmentId !== null)
       .map((p) => ({ externalId: p.assortmentId!, quantity: p.quantity }));
 
+    // Kill switch (LOYALTY_DISABLED_TENANTS): the whole program is paused
+    // for this network — no discounts, no redemption, no earn preview.
+    const programOn = !isLoyaltyDisabledTenant(tenant.slug);
+
     // ── Layer 1: promotion price discounts.
     let discountSelection: Awaited<ReturnType<typeof selectActiveDiscount>> = {
       percent: 0,
       promotions: [],
       rejected: [],
     };
-    try {
-      discountSelection = await selectActiveDiscount(
-        this.db,
-        tenant.id,
-        store.id,
-        new Date(),
-        { memberId: member?.member.id ?? null, items },
-      );
-    } catch (error) {
-      this.logger.warn(
-        `recalc discount selection failed for ${tenant.slug}: ${
-          error instanceof Error ? error.message : "unknown"
-        }`,
-      );
+    if (programOn) {
+      try {
+        discountSelection = await selectActiveDiscount(
+          this.db,
+          tenant.id,
+          store.id,
+          new Date(),
+          { memberId: member?.member.id ?? null, items },
+        );
+      } catch (error) {
+        this.logger.warn(
+          `recalc discount selection failed for ${tenant.slug}: ${
+            error instanceof Error ? error.message : "unknown"
+          }`,
+        );
+      }
     }
     /** Position price after promotion discounts, kopecks (base when n/a). */
     const promoPriceMinor = (position: PosPosition): number => {
@@ -683,7 +690,7 @@ export class LoyaltyApiService {
         minPrices.set(row.id, row.minPriceMinor);
       }
     }
-    if (spending && member) {
+    if (spending && member && programOn) {
       const cap = minPriceCapPoints(basketLines, minPrices);
       let candidate = Math.min(balance, cap);
       const params = await this.redemptionCapParams(tenant.id);
@@ -754,7 +761,7 @@ export class LoyaltyApiService {
     // points earns nothing (ADR 0028): no preview, no earn line on the
     // receipt — the finalize records the sale without an accrual.
     let earnPoints = 0;
-    if (spendPoints === 0 && member) {
+    if (spendPoints === 0 && member && programOn) {
       try {
         const preview = await this.ledger.previewAccrual({
           tenantId: tenant.id,
@@ -882,12 +889,18 @@ export class LoyaltyApiService {
       : null;
 
     const bonusProgram = asRecord(record.bonusProgram) ?? {};
+    // Kill switch (LOYALTY_DISABLED_TENANTS): the purchase is still recorded
+    // (monthly-spend stats keep counting), but nothing is burned or earned —
+    // the resume stays consistent because returns keep compensating.
+    const programOn = !isLoyaltyDisabledTenant(tenant.slug);
     // Same root-level fallback as recalc: the register has been seen carrying
     // bonus fields outside bonusProgram.
-    const spendPoints = Math.max(
-      0,
-      Math.floor(Number(bonusProgram.bonusValueToSpend ?? record.bonusValueToSpend ?? 0) || 0),
-    );
+    const spendPoints = programOn
+      ? Math.max(
+          0,
+          Math.floor(Number(bonusProgram.bonusValueToSpend ?? record.bonusValueToSpend ?? 0) || 0),
+        )
+      : 0;
     const cashMinor = LoyaltyApiService.toMinor(record.cashSum);
     const noCashMinor = LoyaltyApiService.toMinor(record.noCashSum);
     const moneyMinor = cashMinor + noCashMinor;
@@ -986,7 +999,12 @@ export class LoyaltyApiService {
     // member's redemption in rubles — burn exactly that many points (capped
     // at the balance), so the ledger matches what the buyer actually paid.
     // Opt-out: LOYALTY_API_MANUAL_REDEMPTION=false.
-    if (spendPoints === 0 && redemptionRequestId === null && manualRedemptionEnabled()) {
+    if (
+      spendPoints === 0 &&
+      redemptionRequestId === null &&
+      programOn &&
+      manualRedemptionEnabled()
+    ) {
       let manualPoints = await this.manualRedemptionPoints(
         tenant,
         member.account.balancePoints,
@@ -1037,7 +1055,7 @@ export class LoyaltyApiService {
       employeeId: null,
       amountMinor: moneyMinor,
       externalRef: `ms:loyaltyapi:${receiptId}`,
-      skipAccrual: redemptionRequestId !== null,
+      skipAccrual: redemptionRequestId !== null || !programOn,
       basket: basketLines,
       items: positions
         .filter((p) => p.assortmentId !== null)
@@ -1054,6 +1072,8 @@ export class LoyaltyApiService {
     // counting — the autopatch path does the same for the networks it
     // serves, and without this the LoyaltyAPI networks would have limits
     // that never fill. Bookkeeping must never fail a checkout.
+    if (!programOn) return;
+
     try {
       await this.recordDiscountApplications(
         tenant,
