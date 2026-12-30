@@ -19,6 +19,7 @@ import {
   MoySkladClient,
   hasMoyskladToken,
 } from "./moysklad.client.js";
+import { telegramPost } from "../verification/telegram-transport.js";
 
 export const REGISTER_AUDIT_KIND = "register_audit";
 
@@ -91,6 +92,54 @@ export interface RegisterAuditReport {
   };
 }
 
+const rubles = (minor: number) => (minor / 100).toFixed(2);
+
+/** How many attention stores make it into the digest (Telegram length cap). */
+const DIGEST_MAX_STORES = 8;
+
+/**
+ * Plain-text morning digest for the owner/managers: per network the drawer
+ * residuals that need a human and how many days the store went without a
+ * recorded cash-out. Null when there is nothing to report at all.
+ */
+export function formatRegisterAuditDigest(
+  results: Record<string, RegisterAuditReport>,
+): string | null {
+  const slugs = Object.keys(results).sort();
+  if (slugs.length === 0) return null;
+  const day = (results[slugs[0]]?.windowTo ?? "").slice(0, 10);
+  const lines: string[] = [`🧾 Кассы ProHook/Бункер — ${day}`];
+  let anyAttention = false;
+  for (const slug of slugs) {
+    const report = results[slug];
+    const label = slug === "prohook" ? "ProHook" : slug === "bunker" ? "Бункер" : slug;
+    const attention = report.stores
+      .filter((store) => store.violations.length > 0)
+      .sort((a, b) => b.residualMinor - a.residualMinor);
+    if (attention.length === 0) {
+      lines.push(`${label}: ✅ замечаний нет (смена закрыта, изъятия оформлены)`);
+      continue;
+    }
+    anyAttention = true;
+    const residualTotal = report.totals.residualMinor;
+    lines.push(
+      `${label}: ${attention.length} из ${report.stores.length} точек — остаток всего ${rubles(residualTotal)} ₽`,
+    );
+    for (const store of attention.slice(0, DIGEST_MAX_STORES)) {
+      const days = store.daysWithCashNoCashout.length;
+      lines.push(
+        `• ${store.storeName} — ${rubles(store.residualMinor)} ₽` +
+          (days > 0 ? ` (${days} дн. без изъятий)` : ""),
+      );
+    }
+    if (attention.length > DIGEST_MAX_STORES) {
+      lines.push(`… и ещё ${attention.length - DIGEST_MAX_STORES} точек`);
+    }
+  }
+  if (!anyAttention) lines.push("✅ по всем точкам обеих сетей замечаний нет");
+  return lines.join("\n");
+}
+
 /**
  * Nightly cash-register audit against MoySklad (the only source of truth for
  * drawer money — Loya keeps no cash tables). Per store it reconstructs the
@@ -143,7 +192,33 @@ export class RegisterAuditService {
         });
       }
     }
+    await this.notifyTelegram(results);
     return results;
+  }
+
+  /**
+   * Morning digest to the owner/managers chat. Opt-in: only when both
+   * TELEGRAM_REGISTER_AUDIT_BOT_TOKEN and TELEGRAM_REGISTER_AUDIT_CHAT_ID
+   * are set (the network bots keep their own chats). Best-effort — a failed
+   * send never fails the audit itself.
+   */
+  private async notifyTelegram(
+    results: Record<string, RegisterAuditReport>,
+  ): Promise<void> {
+    const chatId = process.env.TELEGRAM_REGISTER_AUDIT_CHAT_ID?.trim();
+    const botToken = process.env.TELEGRAM_REGISTER_AUDIT_BOT_TOKEN?.trim();
+    if (!chatId || !botToken) return;
+    const text = formatRegisterAuditDigest(results);
+    if (!text) return;
+    const response = await telegramPost(
+      `/bot${botToken}/sendMessage`,
+      JSON.stringify({ chat_id: chatId, text }),
+    );
+    if (!response.ok) {
+      this.logger.error(
+        `register audit digest not delivered: HTTP ${response.status} ${response.body.slice(0, 160)}`,
+      );
+    }
   }
 
   /** Latest stored audit rows (newest first) for the admin endpoint. */

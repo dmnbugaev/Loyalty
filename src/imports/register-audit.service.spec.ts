@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { RegisterAuditService } from './register-audit.service.js';
+import {
+  formatRegisterAuditDigest,
+  RegisterAuditService,
+  type RegisterAuditReport,
+} from './register-audit.service.js';
 
 /* ---------------------------------------------------------------- */
 /* Minimal Drizzle-shaped fakes (no database).                       */
@@ -53,6 +57,62 @@ function fakeMsClient(byEntity: Record<string, Row[]>) {
 
 const STORE_HREF = (id: string) => ({ meta: { href: `https://x/entity/retailstore/${id}` } });
 const SHIFT_HREF = (id: string) => ({ meta: { href: `https://x/entity/retailshift/${id}` } });
+
+function digestReport(partial: Partial<RegisterAuditReport>): RegisterAuditReport {
+  return {
+    windowFrom: '2026-12-28 00:00:00',
+    windowTo: '2026-12-30 18:00:00',
+    stores: [],
+    totals: { residualMinor: 0, proceedsCashMinor: 0, receipts: 0, attentionStores: 0 },
+    ...partial,
+  };
+}
+
+describe('formatRegisterAuditDigest', () => {
+  it('lists attention stores with residuals and no-cashout days, sorted by residual', () => {
+    const text = formatRegisterAuditDigest({
+      bunker: digestReport({
+        stores: [
+          {
+            storeId: 's1', storeName: 'Магазин Техническая', shifts: 3, openShifts: 0, closedShifts: 3,
+            proceedsCashMinor: 2_337_500, cashoutMinor: 0, cashinMinor: 0, residualMinor: 2_337_500,
+            receipts: 98, returns: 0, cashReturnMinor: 0, daysWithCashNoCashout: ['2026-12-28', '2026-12-29'],
+            violations: ['ОСТАТОК В ЯЩИКЕ 23375.00 ₽ за 3 дня — изъятия не записаны?'],
+          },
+          {
+            storeId: 's2', storeName: 'Магазин Чапаева', shifts: 3, openShifts: 0, closedShifts: 3,
+            proceedsCashMinor: 867_100, cashoutMinor: 0, cashinMinor: 110_000, residualMinor: 977_100,
+            receipts: 39, returns: 0, cashReturnMinor: 0, daysWithCashNoCashout: [],
+            violations: [],
+          },
+        ],
+        totals: { residualMinor: 3_314_600, proceedsCashMinor: 3_204_600, receipts: 137, attentionStores: 1 },
+      }),
+    });
+    expect(text).toContain('Кассы ProHook/Бункер — 2026-12-30');
+    expect(text).toContain('Бункер: 1 из 2 точек — остаток всего 33146.00 ₽');
+    expect(text).toContain('• Магазин Техническая — 23375.00 ₽ (2 дн. без изъятий)');
+    // Clean stores never appear in the digest lines.
+    expect(text).not.toContain('Чапаева');
+  });
+
+  it('reports a clean network and returns null for no results', () => {
+    const text = formatRegisterAuditDigest({
+      prohook: digestReport({
+        stores: [
+          {
+            storeId: 's1', storeName: 'Точка', shifts: 1, openShifts: 0, closedShifts: 1,
+            proceedsCashMinor: 100, cashoutMinor: 100, cashinMinor: 0, residualMinor: 0,
+            receipts: 1, returns: 0, cashReturnMinor: 0, daysWithCashNoCashout: [], violations: [],
+          },
+        ],
+        totals: { residualMinor: 0, proceedsCashMinor: 100, receipts: 1, attentionStores: 0 },
+      }),
+    });
+    expect(text).toContain('ProHook: ✅ замечаний нет');
+    expect(formatRegisterAuditDigest({})).toBeNull();
+  });
+});
 
 function makeService(byEntity: Record<string, Row[]>) {
   const db = fakeDb();
