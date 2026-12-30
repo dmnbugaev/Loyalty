@@ -29,11 +29,6 @@ on:
         required: false
         default: false
         type: boolean
-      stroiteley_diag:
-        description: Stroiteley 15 diagnostics (store, MS receipts, ledger, service log)
-        required: false
-        default: false
-        type: boolean
       bunker_diag:
         description: Bunker bonus-program diagnostics (read-only)
         required: false
@@ -44,21 +39,6 @@ on:
         required: false
         default: false
         type: boolean
-      test_bunker_bonuspoints:
-        description: "Probe: does Bunker MS persist counterparty bonusPoints (writes and restores)"
-        required: false
-        default: false
-        type: boolean
-      fix_lyudmila:
-        description: Enable bonus flag for Lyudmila + re-trigger receipt 01571 accrual (writes to MS)
-        required: false
-        default: false
-        type: boolean
-      create_lyudmila_member:
-        description: Create the Loya member for Lyudmila counterparty (writes to DB)
-        required: false
-        default: false
-        type: boolean
       assign_buyers:
         description: Assign buyers to the receipts so the intake accrues them (writes to MS)
         required: false
@@ -66,11 +46,6 @@ on:
         type: boolean
       enable_prohook_bonus:
         description: Enable bonus flags on ALL ProHook counterparties (writes, 1-3 hours)
-        required: false
-        default: false
-        type: boolean
-      cash_loyalty_diag:
-        description: Cash-register + promotions diagnostics 16-19.12 (read-only)
         required: false
         default: false
         type: boolean
@@ -94,11 +69,6 @@ on:
           - 'apply'
       journal_tail:
         description: Tail the service journal for POS loyalty calls (read-only)
-        required: false
-        default: false
-        type: boolean
-      bunker_returns_diag:
-        description: Bunker returns + POS pilot diagnostics (read-only)
         required: false
         default: false
         type: boolean
