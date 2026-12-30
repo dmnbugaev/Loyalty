@@ -327,9 +327,10 @@ jobs:
             cd /var/www/Loyalty
             PORT=$(grep -E "^PORT=" .env | cut -d= -f2 | tr -d "\r" ); PORT=${PORT:-3007}
             for NET in prohook bunker; do
-              LINE=$(grep -h "^${NET}.admin," /var/backups/loyalty/*.csv 2>/dev/null | head -1)
+              # CSV fields are quoted: "login","fullName",…,"password"
+              LINE=$(grep -h "^\"${NET}.admin\"" /var/backups/loyalty/*.csv 2>/dev/null | head -1)
               if [ -z "$LINE" ]; then echo "no credentials for ${NET}.admin"; continue; fi
-              PASS=$(printf "%s" "$LINE" | cut -d, -f7 | tr -d "\r")
+              PASS=$(printf "%s" "$LINE" | cut -d, -f7 | tr -d '"' | tr -d "\r")
               TOK=$(curl -s -X POST "http://127.0.0.1:${PORT}/v1/auth/login" \
                 -H "Content-Type: application/json" \
                 -d "{\"login\":\"${NET}.admin\",\"password\":\"${PASS}\"}" \
