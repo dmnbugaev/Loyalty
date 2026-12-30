@@ -126,6 +126,11 @@ on:
           - 'off'
           - 'dry'
           - 'apply'
+      register_digest_setup:
+        description: "Write the Telegram digest env (bot token from GH secret) and restart the service"
+        required: false
+        default: false
+        type: boolean
       phantom_scan:
         description: Scan surviving phantom discounts of 16-17.12 (read-only)
         required: false
@@ -348,6 +353,17 @@ jobs:
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
             "cd /var/www/Loyalty && COMPENSATE_APPLY=1 node --env-file=.env scripts/compensate-ms-deleted-2026-12-30.mjs"
+
+      - name: Telegram digest env setup + service restart
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.register_digest_setup == 'true'
+        env:
+          DIGEST_BOT_TOKEN: ${{ secrets.TELEGRAM_REGISTER_AUDIT_BOT_TOKEN }}
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node scripts/enable-register-digest.mjs --token '${DIGEST_BOT_TOKEN}' --chats '6939112736,1107248048' && \
+             grep -c '^TELEGRAM_REGISTER_AUDIT' .env && \
+             (sudo -n systemctl restart loyalty 2>/dev/null && echo 'service restarted' || \
+              echo 'NOTE: restart needs the next deploy (post-receive) to pick the env up')"
 
       - name: Surviving phantom discounts scan (read-only)
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.phantom_scan == 'true'

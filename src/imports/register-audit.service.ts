@@ -197,27 +197,32 @@ export class RegisterAuditService {
   }
 
   /**
-   * Morning digest to the owner/managers chat. Opt-in: only when both
+   * Morning digest to the owner/managers chats. Opt-in: only when both
    * TELEGRAM_REGISTER_AUDIT_BOT_TOKEN and TELEGRAM_REGISTER_AUDIT_CHAT_ID
-   * are set (the network bots keep their own chats). Best-effort — a failed
+   * (a single id or a comma-separated list) are set. Best-effort — a failed
    * send never fails the audit itself.
    */
   private async notifyTelegram(
     results: Record<string, RegisterAuditReport>,
   ): Promise<void> {
-    const chatId = process.env.TELEGRAM_REGISTER_AUDIT_CHAT_ID?.trim();
+    const chatIds = (process.env.TELEGRAM_REGISTER_AUDIT_CHAT_ID ?? "")
+      .split(",")
+      .map((id) => id.trim())
+      .filter(Boolean);
     const botToken = process.env.TELEGRAM_REGISTER_AUDIT_BOT_TOKEN?.trim();
-    if (!chatId || !botToken) return;
+    if (chatIds.length === 0 || !botToken) return;
     const text = formatRegisterAuditDigest(results);
     if (!text) return;
-    const response = await telegramPost(
-      `/bot${botToken}/sendMessage`,
-      JSON.stringify({ chat_id: chatId, text }),
-    );
-    if (!response.ok) {
-      this.logger.error(
-        `register audit digest not delivered: HTTP ${response.status} ${response.body.slice(0, 160)}`,
+    for (const chatId of chatIds) {
+      const response = await telegramPost(
+        `/bot${botToken}/sendMessage`,
+        JSON.stringify({ chat_id: chatId, text }),
       );
+      if (!response.ok) {
+        this.logger.error(
+          `register audit digest not delivered to chat ${chatId}: HTTP ${response.status} ${response.body.slice(0, 160)}`,
+        );
+      }
     }
   }
 
