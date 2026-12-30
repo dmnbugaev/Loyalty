@@ -29,6 +29,11 @@ on:
         required: false
         default: false
         type: boolean
+      stroiteley_diag:
+        description: Stroiteley 15 diagnostics (store, MS receipts, ledger, service log)
+        required: false
+        default: false
+        type: boolean
       bunker_diag:
         description: Bunker bonus-program diagnostics (read-only)
         required: false
@@ -39,6 +44,21 @@ on:
         required: false
         default: false
         type: boolean
+      test_bunker_bonuspoints:
+        description: "Probe: does Bunker MS persist counterparty bonusPoints (writes and restores)"
+        required: false
+        default: false
+        type: boolean
+      fix_lyudmila:
+        description: Enable bonus flag for Lyudmila + re-trigger receipt 01571 accrual (writes to MS)
+        required: false
+        default: false
+        type: boolean
+      create_lyudmila_member:
+        description: Create the Loya member for Lyudmila counterparty (writes to DB)
+        required: false
+        default: false
+        type: boolean
       assign_buyers:
         description: Assign buyers to the receipts so the intake accrues them (writes to MS)
         required: false
@@ -46,6 +66,11 @@ on:
         type: boolean
       enable_prohook_bonus:
         description: Enable bonus flags on ALL ProHook counterparties (writes, 1-3 hours)
+        required: false
+        default: false
+        type: boolean
+      cash_loyalty_diag:
+        description: Cash-register + promotions diagnostics 16-19.12 (read-only)
         required: false
         default: false
         type: boolean
@@ -69,6 +94,11 @@ on:
           - 'apply'
       journal_tail:
         description: Tail the service journal for POS loyalty calls (read-only)
+        required: false
+        default: false
+        type: boolean
+      bunker_returns_diag:
+        description: Bunker returns + POS pilot diagnostics (read-only)
         required: false
         default: false
         type: boolean
@@ -143,6 +173,159 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Set up SSH
+        run: |
+          mkdir -p "$HOME/.ssh"
+          install -m 600 /dev/null "$HOME/.ssh/deploy_key"
+          printf '%s\n' "${{ secrets.DEPLOY_KEY }}" > "$HOME/.ssh/deploy_key"
+          printf '%s\n' "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > "$HOME/.ssh/known_hosts"
+
+      - name: Push to production (post-receive builds, migrates and restarts)
+        env:
+          GIT_SSH_COMMAND: ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes
+        run: |
+          git remote add production "ssh://admin@5.63.158.22:22222/home/admin/repos/loyalty.git"
+          git push production main
+
+      - name: Reset staff accounts (explicit destructive operation)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.reset_staff == 'true'
+        env:
+          GIT_SSH_COMMAND: ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes
+        run: |
+          stamp="$(date +%Y%m%d-%H%M%S)"
+          ssh admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/reset-staff-production.mjs \
+            --confirm-production-reset \
+            --backup-file /var/backups/loyalty/loyalty-manual-20261215-094520.dump \
+            --credentials-output /var/backups/loyalty/staff-production-credentials-${stamp}.csv"
+
+      - name: Sync store directory (owner-approved names/cities/addresses)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.sync_stores == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/sync-store-directory.mjs && \
+             node --env-file=.env scripts/sync-store-directory.mjs --apply"
+
+      - name: List MoySklad warehouses (read-only diagnostic)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.list_ms_stores == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/list-moysklad-stores.mjs"
+
+      - name: Live verify Лоя↔МойСклад (test member, self-cleaning)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.live_verify == 'true'
+        env:
+          LV_PHONE: '79000000012'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/live-verify-xros.mjs"
+
+      - name: Stroiteley 15 / Lyudmila accrual diagnostics (read-only)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.stroiteley_diag == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/diag-lyudmila-coverage.mjs"
+
+      - name: Bunker bonus diagnostics (read-only)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.bunker_diag == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/diag-bunker.mjs"
+
+      - name: Fix Bunker aliases + balance push (writes to DB and .env)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.bunker_fix == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/fix-bunker-aliases.mjs --apply && \
+             cp .env .env.bak-\$(date +%s) && \
+             sed -i 's/^MOYSKLAD_BALANCE_PUSH_TENANTS=.*/MOYSKLAD_BALANCE_PUSH_TENANTS=prohook,bunker/' .env && \
+             grep '^MOYSKLAD_BALANCE_PUSH_TENANTS' .env"
+
+      - name: Enable Bunker bonus flags on all counterparties (long, ~20 min)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.bunker_fix == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/enable-bunker-bonus.mjs --apply"
+
+      - name: Probe Bunker bonusPoints persistence (writes then restores)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.test_bunker_bonuspoints == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/test-bunker-bonuspoints.mjs --apply"
+
+      - name: Fix Lyudmila accrual (enables bonus flag, touches receipt 01571)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.fix_lyudmila == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/fix-lyudmila-accrual.mjs --apply"
+
+      - name: Create Lyudmila member (writes to DB)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.create_lyudmila_member == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/fix-lyudmila-member.mjs --apply"
+
+      - name: Assign buyers to receipts (writes to MS)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.assign_buyers == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/fix-buyer-accruals.mjs && \
+             echo '=== APPLY ===' && node --env-file=.env scripts/fix-buyer-accruals.mjs --apply"
+
+      - name: Enable bonus flags on ProHook counterparties (long, 1-3 hours)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.enable_prohook_bonus == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/enable-prohook-bonus.mjs --apply"
+
+      - name: Enable bonus flags tail pass (walks the range from the end, parallel-safe)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.enable_prohook_bonus == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/enable-prohook-bonus-tail.mjs --apply"
+
+      - name: Cash-register + promotions diagnostics (read-only)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.cash_loyalty_diag == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/diag-cash-loyalty-2026-12-20.mjs"
+
+      - name: Scope receipt-wide discount percents (dry)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.promo_scope == 'dry'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/fix-promo-receipt-wide-percent.mjs"
+
+      - name: Scope receipt-wide discount percents (apply)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.promo_scope == 'apply'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/fix-promo-receipt-wide-percent.mjs --apply"
+
+      - name: Archive duplicate percent promotions (dry)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.promo_dedup == 'dry'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/fix-promo-duplicate-targets.mjs"
+
+      - name: Archive duplicate percent promotions (apply)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.promo_dedup == 'apply'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/fix-promo-duplicate-targets.mjs --apply"
+
+      - name: Tail the service journal for POS loyalty calls (read-only)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.journal_tail == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "journalctl -u loyalty -n 1200 --no-pager | grep -aE 'ACC-DIAG|RCALC-DIAG|ms-loyalty|Lognex-Discount|recalc|retaildemand|reject|ERROR|WARN' | tail -80 || tail -80 /var/log/loyalty/*.log 2>/dev/null || echo 'no journal access'"
+
+      - name: Bunker returns + POS pilot diagnostics (read-only)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.bunker_returns_diag == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/diag-bunker-returns-2026-12-20.mjs"
 
       - name: Cash-drawer reconciliation report (read-only)
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.drawer_report == 'true'
