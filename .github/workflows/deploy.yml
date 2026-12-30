@@ -136,6 +136,15 @@ on:
         required: false
         default: false
         type: boolean
+      promo_archive_test:
+        description: "Archive leftover LIVE-VERIFY/ПРИЁМКА test promotions (dry/apply)"
+        required: false
+        default: 'off'
+        type: choice
+        options:
+          - 'off'
+          - 'dry'
+          - 'apply'
       phantom_scan:
         description: Scan surviving phantom discounts of 16-17.12 (read-only)
         required: false
@@ -375,6 +384,18 @@ jobs:
         run: |
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
             "cd /var/www/Loyalty && node --env-file=.env scripts/list-active-promotions.mjs"
+
+      - name: Archive test promotions (dry)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.promo_archive_test == 'dry'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/archive-test-promotions.mjs"
+
+      - name: Archive test promotions (apply)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.promo_archive_test == 'apply'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/archive-test-promotions.mjs --apply"
 
       - name: Surviving phantom discounts scan (read-only)
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.phantom_scan == 'true'

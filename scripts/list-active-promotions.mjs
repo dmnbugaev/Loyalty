@@ -33,21 +33,26 @@ for (const p of promos) {
   console.log(`  период: ${p.starts_at?.toISOString?.() ?? "?"} .. ${p.ends_at?.toISOString?.() ?? "∞"} | режим ${p.combination_mode}`);
   console.log(`  создал: ${p.created_by_name ?? "—"} | создано: ${p.created_at?.toISOString?.() ?? "?"}`);
   console.log(`  точек: ${p.store_count}${Number(p.store_count) === 0 ? " (ВСЕ точки сети)" : ""}${p.store_names ? `: ${p.store_names.slice(0, 400)}` : ""}`);
+  const targets = [];
   for (const r of rules) {
-    console.log(`  правило ${r.rule_type}: ${JSON.stringify(r.parameters ?? {}).slice(0, 300)}`);
+    const params = r.parameters ?? {};
+    console.log(`  правило ${r.rule_type}: ${JSON.stringify({ ...params, ...(Array.isArray(params.targetExternalIds) ? { targetExternalIds: `[${params.targetExternalIds.length} шт]` } : {}) }).slice(0, 300)}`);
+    if (Array.isArray(params.targetExternalIds)) targets.push(...params.targetExternalIds);
   }
   const conditions = p.conditions ?? {};
-  const targets = conditions.products?.externalIds;
-  if (Array.isArray(targets) && targets.length > 0) {
-    console.log(`  таргеты (${targets.length} товаров):`);
+  if (Array.isArray(conditions.products?.externalIds)) {
+    targets.push(...conditions.products.externalIds);
+  }
+  if (targets.length > 0) {
+    console.log(`  таргеты (${targets.length}):`);
     const products = await sql`
       select external_id, name from moysklad_products
-      where external_id = any(${sql.array(targets.map(String))})`;
+      where external_id = any(${targets.map(String)})`;
     for (const product of products.slice(0, 12)) {
       console.log(`    • ${product.name} (${product.external_id.slice(0, 8)})`);
     }
     if (targets.length > 12) console.log(`    … ещё ${targets.length - 12}`);
-  } else if (conditions.products) {
+  } else if (Object.keys(conditions).length > 0) {
     console.log(`  условия: ${JSON.stringify(conditions).slice(0, 300)}`);
   }
 }
