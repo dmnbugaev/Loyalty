@@ -131,6 +131,11 @@ on:
         required: false
         default: false
         type: boolean
+      promo_check:
+        description: "List active promotions with rules, targets, store scope and author (read-only)"
+        required: false
+        default: false
+        type: boolean
       phantom_scan:
         description: Scan surviving phantom discounts of 16-17.12 (read-only)
         required: false
@@ -364,6 +369,12 @@ jobs:
              grep -c '^TELEGRAM_REGISTER_AUDIT' .env && \
              (sudo -n systemctl restart loyalty 2>/dev/null && echo 'service restarted' || \
               echo 'NOTE: restart needs the next deploy (post-receive) to pick the env up')"
+
+      - name: List active promotions (read-only)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.promo_check == 'true'
+        run: |
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes admin@5.63.158.22 -p 22222 \
+            "cd /var/www/Loyalty && node --env-file=.env scripts/list-active-promotions.mjs"
 
       - name: Surviving phantom discounts scan (read-only)
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.phantom_scan == 'true'

@@ -243,7 +243,12 @@ export class RegisterAuditService {
       .from(tenantsTable)
       .where(eq(tenantsTable.id, tenantId));
     if (!tenant) throw new NotFoundException(`Tenant ${tenantId} not found`);
-    return this.runForTenant(tenant.id, tenant.slug);
+    const report = await this.runForTenant(tenant.id, tenant.slug);
+    // A manual run delivers the digest too — the workflow trigger logs in as
+    // a network admin, and without this the "run now" button silently sent
+    // nothing (observed 30.12: the owner pressed run, no message arrived).
+    await this.notifyTelegram({ [tenant.slug]: report });
+    return report;
   }
 
   /**
