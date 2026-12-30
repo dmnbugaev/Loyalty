@@ -61,8 +61,12 @@
 
 ```
 TELEGRAM_REGISTER_AUDIT_BOT_TOKEN=<токен бота>
-TELEGRAM_REGISTER_AUDIT_CHAT_ID=<chat_id>
+TELEGRAM_REGISTER_AUDIT_CHAT_ID=<chat_id или список через запятую>
 ```
+
+Включено 30.12.2026: бот «Мониторинг расхождений МС» (@ms_vape_monitoring_bot),
+получатели — Дмитрий и Кристина (владелец). Получатели должны нажать /start
+у бота, иначе Telegram отвечает «chat not found».
 
 Отправка best-effort: недоставленное сообщение не роняет аудит. Транспорт
 тот же, что у OTP (`TELEGRAM_API_URL`-туннель работает и здесь).
