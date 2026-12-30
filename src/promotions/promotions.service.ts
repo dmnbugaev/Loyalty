@@ -21,7 +21,11 @@ import {
   tenants,
 } from '../database/schema.js';
 import type { CombinationMode } from './promotion-combination.js';
-import { discountTargetingError } from './discount-targeting.js';
+import {
+  discountTargetingError,
+  discountTargetOverlapConflicts,
+  type TargetedDiscountLike,
+} from './discount-targeting.js';
 import type {
   CreatePromotionDto,
   PromotionStatus,
@@ -498,6 +502,15 @@ export class PromotionsService implements OnModuleInit {
         candidate.rules,
         candidate.conditions as Record<string, unknown>,
       );
+      if (current.status === 'active' || current.status === 'scheduled') {
+        await this.assertNoTargetOverlap(tx, current.tenantId, {
+          id: current.id,
+          startsAt: candidate.startsAt,
+          endsAt: candidate.endsAt,
+          rules: candidate.rules,
+          storeIds: candidate.storeIds,
+        });
+      }
       const changedFields = this.changedFields(current, candidate);
       if (changedFields.length === 0) return current;
 
@@ -587,6 +600,13 @@ export class PromotionsService implements OnModuleInit {
             'Лимит одновременно активных акций исчерпан (освободите слот)',
           );
         }
+        await this.assertNoTargetOverlap(tx, current.tenantId, {
+          id: current.id,
+          startsAt: current.startsAt,
+          endsAt: current.endsAt,
+          rules: current.rules,
+          storeIds: current.storeIds,
+        });
       } else {
         await tx
           .update(promotions)
@@ -687,6 +707,35 @@ export class PromotionsService implements OnModuleInit {
               from: current.status,
               to: 'active',
               reason: 'active_slot_limit',
+              version: current.version,
+            },
+          });
+          return 'blocked' as const;
+        }
+        const overlapMessage = await this.targetOverlapMessage(
+          tx,
+          current.tenantId,
+          {
+            id: current.id,
+            startsAt: current.startsAt,
+            endsAt: current.endsAt,
+            rules: current.rules,
+            storeIds: current.storeIds,
+          },
+        );
+        if (overlapMessage !== null) {
+          await this.audit.recordTx(tx, {
+            actor: SYSTEM_ACTOR,
+            tenantId: current.tenantId,
+            action: 'promotion.activation_blocked',
+            entityType: 'promotion',
+            entityId: current.id,
+            eventKey: `promotion.activation_blocked:${current.id}:${current.updatedAt.toISOString()}`,
+            details: {
+              from: current.status,
+              to: 'active',
+              reason: 'target_overlap',
+              message: overlapMessage,
               version: current.version,
             },
           });
@@ -842,6 +891,148 @@ export class PromotionsService implements OnModuleInit {
   ): void {
     const message = discountTargetingError(rules, conditions);
     if (message !== null) throw new BadRequestException(message);
+  }
+
+  /**
+   * Stacked-target guard (incident 2026-12-30): targeted percents of
+   * different promotions add per position, so two active rules covering the
+   * same product in the same store discount it at the SUM — a Sprite can was
+   * punched at −80% (50% + 30%). Blocking, not a warning: the panel is
+   * shared by admins, marketers and SMM, and such a stack is never
+   * intentional.
+   */
+  /** Human-readable conflict message, or null when the targets are clean. */
+  private async targetOverlapMessage(
+    tx: Db,
+    tenantId: string,
+    self: {
+      id: string;
+      startsAt: Date | null;
+      endsAt: Date | null;
+      rules: PromotionDetail['rules'];
+      storeIds: string[];
+    },
+  ): Promise<string | null> {
+    const selfTargets = [
+      ...new Set(
+        self.rules.flatMap((rule) =>
+          rule.ruleType === 'discount_percent' &&
+          Array.isArray(rule.parameters?.targetExternalIds)
+            ? (rule.parameters.targetExternalIds as unknown[]).filter(
+                (target): target is string => typeof target === 'string',
+              )
+            : [],
+        ),
+      ),
+    ];
+    if (selfTargets.length === 0) return null;
+
+    const ruleRows = await tx
+      .select({
+        id: promotions.id,
+        title: promotions.title,
+        startsAt: promotions.startsAt,
+        endsAt: promotions.endsAt,
+        targets: sql<string[]>`${promotionRules.parameters} -> 'targetExternalIds'`,
+      })
+      .from(promotions)
+      .innerJoin(promotionRules, eq(promotionRules.promotionId, promotions.id))
+      .where(
+        and(
+          eq(promotions.tenantId, tenantId),
+          inArray(promotions.status, ['active', 'scheduled']),
+          eq(promotionRules.ruleType, 'discount_percent'),
+        ),
+      );
+    // One row per rule; keep the first discount row per promotion.
+    const byId = new Map<string, (typeof ruleRows)[number]>();
+    for (const row of ruleRows) if (!byId.has(row.id)) byId.set(row.id, row);
+
+    const promoIds = [...byId.keys(), self.id];
+    const storeRows = await tx
+      .select({
+        promotionId: promotionStores.promotionId,
+        storeId: promotionStores.storeId,
+      })
+      .from(promotionStores)
+      .where(inArray(promotionStores.promotionId, promoIds));
+    const storesByPromo = new Map<string, string[]>();
+    for (const row of storeRows) {
+      const list = storesByPromo.get(row.promotionId) ?? [];
+      list.push(row.storeId);
+      storesByPromo.set(row.promotionId, list);
+    }
+    const toLike = (row: (typeof ruleRows)[number]): TargetedDiscountLike => ({
+      id: row.id,
+      title: row.title,
+      startsAt: row.startsAt,
+      endsAt: row.endsAt,
+      targets: row.targets,
+      storeIds: storesByPromo.get(row.id) ?? [],
+    });
+
+    const conflicts = discountTargetOverlapConflicts(
+      {
+        id: self.id,
+        title: '',
+        startsAt: self.startsAt,
+        endsAt: self.endsAt,
+        targets: selfTargets,
+        storeIds: self.storeIds,
+      },
+      [...byId.values()].map(toLike),
+    );
+    if (conflicts.length === 0) return null;
+
+    const sharedIds = [
+      ...new Set(
+        conflicts.flatMap((other) =>
+          other.targets!.filter((target) => selfTargets.includes(target)),
+        ),
+      ),
+    ];
+    const productRows = await tx
+      .select({
+        externalId: moyskladProducts.externalId,
+        name: moyskladProducts.name,
+      })
+      .from(moyskladProducts)
+      .where(
+        and(
+          eq(moyskladProducts.tenantId, tenantId),
+          inArray(moyskladProducts.externalId, sharedIds),
+        ),
+      );
+    const nameById = new Map(productRows.map((p) => [p.externalId, p.name]));
+    const lines = conflicts.map((other) => {
+      const shared = other
+        .targets!.filter((target) => selfTargets.includes(target))
+        .map((target) => nameById.get(target) ?? target.slice(0, 8))
+        .join(', ');
+      return `«${other.title}» — товары: ${shared}`;
+    });
+    return (
+      'Таргетная скидка пересекается с другой активной/запланированной акцией, ' +
+      'и проценты СКЛАДЫВАЮТСЯ на позиции (инцидент 2026-12-30: Sprite ' +
+      'списали −80% как 50%+30%): ' +
+      lines.join('; ') +
+      '. Уберите товар из таргетов одной из акций или сузьте её точки/сроки.'
+    );
+  }
+
+  private async assertNoTargetOverlap(
+    tx: Db,
+    tenantId: string,
+    self: {
+      id: string;
+      startsAt: Date | null;
+      endsAt: Date | null;
+      rules: PromotionDetail['rules'];
+      storeIds: string[];
+    },
+  ): Promise<void> {
+    const message = await this.targetOverlapMessage(tx, tenantId, self);
+    if (message !== null) throw new ConflictException(message);
   }
 
   private validateRules(

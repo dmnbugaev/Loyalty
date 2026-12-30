@@ -39,3 +39,50 @@ export function discountTargetingError(
   }
   return null;
 }
+
+/**
+ * Stacked-target guard (incident 2026-12-30): targeted percents of different
+ * promotions add per position (discount-engine.ts positionPercentDiscount),
+ * so two active rules that cover the same product in the same store discount
+ * it at the SUM — Sprite was punched at −80% (50% + 30%) and one item at
+ * Энтузиастов 26 reached −100%. Receipt-wide percents are out of scope here:
+ * they already discount the whole receipt and cannot be scoped per product.
+ */
+export interface TargetedDiscountLike {
+  id: string;
+  title: string;
+  startsAt: Date | null;
+  endsAt: Date | null;
+  /** External ids the rule targets; null = receipt-wide (excluded). */
+  targets: string[] | null;
+  /** Store ids; empty list = all stores. */
+  storeIds: string[];
+}
+
+/** Other promotions whose targets overlap `self` by product, store and time. */
+export function discountTargetOverlapConflicts(
+  self: TargetedDiscountLike,
+  others: TargetedDiscountLike[],
+): TargetedDiscountLike[] {
+  if (self.targets === null || self.targets.length === 0) return [];
+  return others.filter((other) => {
+    if (other.id === self.id) return false;
+    if (other.targets === null || other.targets.length === 0) return false;
+    if (!other.targets.some((target) => self.targets!.includes(target))) {
+      return false;
+    }
+    const timeOverlap =
+      (other.startsAt === null ||
+        self.endsAt === null ||
+        other.startsAt <= self.endsAt) &&
+      (other.endsAt === null ||
+        self.startsAt === null ||
+        other.endsAt >= self.startsAt);
+    if (!timeOverlap) return false;
+    return (
+      other.storeIds.length === 0 ||
+      self.storeIds.length === 0 ||
+      other.storeIds.some((storeId) => self.storeIds.includes(storeId))
+    );
+  });
+}
