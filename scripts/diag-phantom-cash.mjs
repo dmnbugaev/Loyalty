@@ -138,7 +138,9 @@ const kinds = {};
 for (const row of rows) kinds[row.kind ?? row.status] = (kinds[row.kind ?? row.status] ?? 0) + 1;
 console.log('\nkind counts:', JSON.stringify(kinds));
 
+// Timestamped output — a rerun (e.g. to verify a fix) must never overwrite
+// the pre-fix snapshot the fix script is verified against.
 await (await import('node:fs/promises')).writeFile(
-  '/tmp/phantom-cash-result.json',
+  `/tmp/phantom-cash-result-${new Date().toISOString().replace(/[:.]/g, '-')}.json`,
   JSON.stringify({ rows: rows.map(({ docId, ...rest }) => ({ docId, ...rest })), byStore: [...byStore] }, null, 2),
 );
